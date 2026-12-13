@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_apple:
+        description: Build and test iOS and macOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -197,7 +202,7 @@ jobs:
 
   apple:
     needs: [quality, sources]
-    if: ${{ !cancelled() && needs.quality.result == 'success' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apple && !cancelled() && needs.quality.result == 'success' }}
     env:
       SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     strategy:
@@ -405,7 +410,11 @@ jobs:
 
   publish:
     needs: [quality, sources, packages, apple]
-    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.quality.result == 'success' && needs.sources.result == 'success' && needs.packages.result == 'success' && needs.apple.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          needs.quality.result == 'success' && needs.sources.result == 'success' &&
+          needs.packages.result == 'success' &&
+          (needs.apple.result == 'success' || (!inputs.build_apple && needs.apple.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

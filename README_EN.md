@@ -70,7 +70,7 @@ Obtain the package for the target platform from the release page. Official relea
 | Android 7.0 and later | Universal APK | ARM64, ARMv7 and x86-64, with ADB installation |
 | Ubuntu 24.04 x64 | DEB | Installation, asset verification and application launch |
 | Web | ZIP | Flutter frontend, Rust Wasm and offline application shell |
-| macOS and iOS | CI builds | macOS application, iOS simulator tests and unsigned iOS device build |
+| macOS and iOS | Optional manual CI builds, disabled by default | macOS application, iOS simulator tests and unsigned iOS device build |
 
 Local builds use Flutter `3.50.2`, Dart `3.14.2` and Rust `1.99.1`. Windows requires the Visual Studio desktop C++ workload, x64 Visual C++ runtime and Inno Setup 6. Android requires JDK 17, the project’s Android SDK and NDK, and Platform Tools for deployment. [Local builds](docs/development.en.md#local-builds) · [Toolchain setup](.github/actions/setup/action.yml)
 

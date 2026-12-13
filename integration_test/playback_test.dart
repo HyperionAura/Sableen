@@ -14,7 +14,9 @@ import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/episode_media.dart';
 import 'package:sableen/episode_picker.dart';
 import 'package:sableen/home.dart';
+import 'package:sableen/hongguo_playback.dart';
 import 'package:sableen/library.dart';
+import 'package:sableen/native_stream.dart' show systemMediaRoute;
 import 'package:sableen/offline.dart' hide prepareCencPlayback;
 import 'package:sableen/playback.dart';
 import 'package:sableen/playback_chrome.dart';
@@ -22,6 +24,7 @@ import 'package:sableen/playback_source.dart';
 import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_open.dart';
 import 'package:sableen/preferences.dart';
+import 'package:sableen/publisher_sources.dart';
 import 'package:sableen/src/rust/api/library.dart'
     show Drama, Episode, Progress;
 import 'package:sableen/src/rust/frb_generated.dart';
@@ -79,6 +82,19 @@ Future<int> _loopbackStatus(Uri uri) async {
   }
 }
 
+Finder _dramaCard(String id) => find.descendant(
+  of: find.byType(DramaShelf),
+  matching: find.byKey(ValueKey(id)),
+);
+
+Future<void> _tapDramaCard(WidgetTester tester, String id) async {
+  // Editions can share a title. The card's touch target overlays its text.
+  final card = _dramaCard(id);
+  await Scrollable.ensureVisible(tester.element(card), alignment: .35);
+  await tester.pumpAndSettle();
+  await tester.tap(card.hitTestable());
+}
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -123,6 +139,138 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_PREFETCH')) {
+    testWidgets('Hongguo reuses the staged session on automatic advance', (
+      tester,
+    ) async {
+      final disk = _TestPreferences();
+      final library = Library(disk);
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      const series = Drama(
+        id: '7706110640078736408',
+        title: '预缓冲回归',
+        tags: [],
+        episodes: [
+          Episode(id: '7706112726304558105', title: '第1集', url: ''),
+          Episode(id: '7706112723335007257', title: '第2集', url: ''),
+          Episode(id: '7706112299437657113', title: '第3集', url: ''),
+          Episode(id: '7706112729819384857', title: '第4集', url: ''),
+        ],
+      );
+      final sessions = <String>[];
+      final opened = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Theater(
+            library: library,
+            drama: series,
+            initial: 0,
+            openCenc: (episode, local, request) async {
+              final clock = Stopwatch()..start();
+              try {
+                final result = await prepareCencPlayback(
+                  episode,
+                  local,
+                  request,
+                );
+                opened.add(episode.id);
+                sessions.add(result!.url);
+                debugPrint(
+                  'Prepared ${episode.id} in ${clock.elapsedMilliseconds} ms',
+                );
+                return result;
+              } catch (error) {
+                // The bridge can throw a String. Only log known status codes
+                // and transport categories, never source addresses or tokens.
+                final reason =
+                    error is String &&
+                        RegExp(
+                          r'^(?:Hongguo playback HTTP \d{3}|publisher range HTTP \d{3}|playback service code -?\d+|(?:playback|publisher|registration) request failed \([A-Za-z]+\))$',
+                        ).hasMatch(error)
+                    ? error
+                    : error.runtimeType;
+                debugPrint(
+                  'Preparation of ${episode.id} failed after ${clock.elapsedMilliseconds} ms ($reason)',
+                );
+                rethrow;
+              }
+            },
+          ),
+        ),
+      );
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      Future<void> until(bool Function() ready) async {
+        final clock = Stopwatch()..start();
+        while (!ready()) {
+          if (clock.elapsed > const Duration(seconds: 60)) {
+            fail(
+              'Prefetch at ${player.state.position}/${player.state.duration}, '
+              'buffer ${player.state.buffer}, opened $opened',
+            );
+          }
+          await tester.pump(const Duration(milliseconds: 80));
+        }
+      }
+
+      await until(
+        () =>
+            player.state.position.inSeconds >= 2 &&
+            (player.state.width ?? 0) > 0 &&
+            !player.state.buffering &&
+            player.state.duration.inSeconds > 10,
+      );
+      expect(sessions, hasLength(1));
+      final duration = player.state.duration;
+      await player.seek(duration * .51);
+      await until(() => opened.contains(series.episodes.last.id));
+      expect(
+        opened,
+        series.episodes.map((e) => e.id),
+        reason: 'playhead ${player.state.position} of $duration',
+      );
+      expect(
+        player.state.playlist.medias.single.uri == sessions.first,
+        isTrue,
+        reason:
+            'future episodes opened at ${player.state.position} of $duration',
+      );
+      final point = player.state.position;
+      await until(
+        () => player.state.position - point > const Duration(seconds: 3),
+      );
+      await player.seek(duration * .81);
+      await until(() => player.state.position >= duration * .86);
+      await player.seek(duration - const Duration(seconds: 2));
+      final watch = Stopwatch();
+      final completed = player.stream.completed
+          .where((done) => done)
+          .listen((_) => watch.start());
+      await until(
+        () =>
+            player.state.playlist.medias.firstOrNull?.uri == sessions[1] &&
+            player.state.position > Duration.zero &&
+            player.state.position < const Duration(seconds: 5) &&
+            (player.state.width ?? 0) > 0 &&
+            !player.state.buffering,
+      );
+      watch.stop();
+      await completed.cancel();
+      expect(sessions, hasLength(series.episodes.length));
+      expect(watch.elapsed, greaterThan(Duration.zero));
+      final native = player.platform as NativePlayer;
+      debugPrint(
+        'Prefetched session advanced in ${watch.elapsedMilliseconds} ms, '
+        'hwdec=${await native.getProperty('hwdec-current')}',
+      );
+      await until(() => player.state.position.inSeconds >= 3);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 600));
+      for (final session in sessions) {
+        expect(await _loopbackStatus(Uri.parse(session)), 404);
+      }
+    }, timeout: const Timeout(Duration(minutes: 4)));
+  }
   testWidgets('Channel ranking uses real watch time across publishers', (
     _,
   ) async {
@@ -165,6 +313,41 @@ void main() {
     expect((await library.ranked()).first.id, 'similar');
   });
   if (const bool.fromEnvironment('SABLEEN_VERIFY_LIVE_QUALITY')) {
+    testWidgets(
+      'Live Hongguo mirror keeps the requested quality after a disconnect',
+      (tester) async {
+        // A closed local proxy makes only the first media connection fail.
+        // Guest API requests and the publisher's mirror use their system routes.
+        final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final disconnected = 'PROXY 127.0.0.1:${proxy.port}';
+        await proxy.close();
+        final routes = <Uri>[];
+        final source = await openHongguoMedia(
+          const Episode(id: '7706112726304558105', title: '第1集', url: ''),
+          PlaybackRequest(() => true, shortEdge: 480, exact: true),
+          route: (uri) async {
+            routes.add(uri);
+            if (routes.length == 2) return disconnected;
+            return systemMediaRoute(uri);
+          },
+        );
+        final media = Uri.parse(source.url);
+        try {
+          expect(routes.length, inInclusiveRange(3, 4));
+          expect(routes[1] != routes[2], isTrue);
+          if (routes.length == 4) {
+            expect(routes.last.scheme, 'https');
+            expect(routes.last.host, endsWith('.bdcgslb.com'));
+          }
+          expect(source.selected, 480);
+          expect(await _loopbackStatus(media), 200);
+        } finally {
+          await closeCencPlayback(url: source.url);
+        }
+        expect(await _loopbackStatus(media), 404);
+      },
+    );
+
     testWidgets('Live Hongguo quality switches keep position, rate and pause', (
       tester,
     ) async {
@@ -186,6 +369,7 @@ void main() {
         ],
       );
       final unavailable = Completer<PlaybackSource?>();
+      var simulateFailure = false;
       Object? preparationError;
       await tester.pumpWidget(
         MaterialApp(
@@ -195,7 +379,9 @@ void main() {
             drama: series,
             initial: 0,
             openCenc: (episode, local, request) async {
-              if (request.exact && request.shortEdge == 540) {
+              if (simulateFailure &&
+                  request.exact &&
+                  request.shortEdge == 540) {
                 return unavailable.future;
               }
               preparationError = null;
@@ -213,9 +399,9 @@ void main() {
       final player = video.player;
       final native = player.platform as NativePlayer;
       Uri currentMedia() => Uri.parse(player.state.playlist.medias.single.uri);
-      Future<void> until(bool Function() ready, String step) async {
+      Future<void> until(FutureOr<bool> Function() ready, String step) async {
         final clock = Stopwatch()..start();
-        while (!ready()) {
+        while (!await ready()) {
           if (find.text('分辨率切换失败').evaluate().isNotEmpty) {
             fail(
               'Could not prepare $step at ${player.state.position}. '
@@ -233,11 +419,14 @@ void main() {
       }
 
       Future<void> decoded(int height) async {
+        // The dimensions can arrive while mpv is still configuring its output.
         await until(
-          () =>
+          () async =>
               player.state.height == height &&
               player.state.position.inMilliseconds > 800 &&
-              !player.state.buffering,
+              !player.state.buffering &&
+              await native.getProperty('vo-configured') == 'yes' &&
+              await native.getProperty('height') == '$height',
           '${height}P',
         );
         expect(player.state.rate, 1.5);
@@ -245,7 +434,6 @@ void main() {
           tester.widget<Video>(find.byType(Video)).controller,
           same(video),
         );
-        expect(await native.getProperty('vo-configured'), 'yes');
         debugPrint(
           'Decoded ${player.state.width}×${player.state.height} at ${player.state.position}, playing=${player.state.playing}, rate=${player.state.rate}, hwdec=${await native.getProperty('hwdec-current')}, dropped=${await native.getProperty('frame-drop-count')}',
         );
@@ -287,7 +475,6 @@ void main() {
       }
 
       await decoded(1080);
-      final firstSource = currentMedia();
       await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
       await until(() => !player.state.playing, 'pause');
       // A delayed pause can leave a pre-seek position beyond the target.
@@ -302,22 +489,28 @@ void main() {
         'seek to $target',
       );
       final paused = player.state.position;
-      await choose(720);
-      await decoded(720);
-      if (firstSource.host == '127.0.0.1') {
-        expect(await _loopbackStatus(firstSource), 404);
+      // Resizing the Android video surface repeatedly while paused used to
+      // let a late seek to zero replace the requested frame.
+      for (final height in [720, 540, 360]) {
+        final previous = currentMedia();
+        await choose(height);
+        await decoded(height);
+        if (previous.host == '127.0.0.1') {
+          expect(await _loopbackStatus(previous), 404);
+        }
+        expect(player.state.playing, isFalse);
+        expect(
+          (player.state.position - paused).inMilliseconds.abs(),
+          lessThan(1000),
+        );
       }
-      expect(player.state.playing, isFalse);
-      expect(
-        (player.state.position - paused).inMilliseconds.abs(),
-        lessThan(1000),
-      );
       await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
       await until(
         () => player.state.playing && player.state.position > paused,
         'resume',
       );
       final playingSource = currentMedia();
+      simulateFailure = true;
       await choose(540);
       final preparing = player.state.position;
       await until(
@@ -333,7 +526,7 @@ void main() {
       );
       expect(currentMedia(), playingSource);
       expect(player.state.playing, isTrue);
-      expect(player.state.height, 720);
+      expect(player.state.height, 360);
       ScaffoldMessenger.of(tester.element(find.byType(Theater)))
           .removeCurrentSnackBar();
       await tester.pump();
@@ -380,6 +573,18 @@ void main() {
       final last = first.boundaryEpisode(first: false)!;
       final preferences = Preferences(disk);
       await preferences.save('playbackRate', '1.5');
+      const staged = bool.fromEnvironment('SABLEEN_VERIFY_PREFETCH');
+      final sessions = <String>[];
+      Future<PlaybackSource?> trackSession(
+        Episode episode,
+        String? local,
+        PlaybackRequest request,
+      ) async {
+        final source = await prepareCencPlayback(episode, local, request);
+        if (request.active() && source != null) sessions.add(source.url);
+        return source;
+      }
+
       await tester.pumpWidget(
         MaterialApp(
           home: Theater(
@@ -387,12 +592,34 @@ void main() {
             drama: first,
             initial: last,
             preferences: preferences,
+            openCenc: trackSession,
           ),
         ),
       );
       var player = tester.widget<Video>(find.byType(Video)).controller.player;
       PlaybackChrome chrome() =>
           tester.widget<PlaybackChrome>(find.byType(PlaybackChrome));
+      Future<String?> stagePremiere() async {
+        if (!staged) return null;
+        final original = player.state.playlist.medias.single.uri;
+        final start = sessions.indexOf(original);
+        expect(start, greaterThanOrEqualTo(0));
+        await player.seek(player.state.duration * .51);
+        final clock = Stopwatch()..start();
+        while (sessions.length <= start + 1) {
+          if (clock.elapsed > const Duration(seconds: 60) ||
+              player.state.playlist.medias.firstOrNull?.uri != original) {
+            fail('Premiere was not prepared during the finale');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(
+          player.state.playlist.medias.firstOrNull?.uri == original,
+          isTrue,
+        );
+        return sessions[start + 1];
+      }
+
       Future<void> decoded(String label, bool Function() expected) async {
         final time = Stopwatch()..start();
         while (!expected() ||
@@ -417,6 +644,7 @@ void main() {
         () => player.state.duration.inSeconds > 2,
       );
       final original = player.state.playlist.medias.single.uri;
+      final premiere = await stagePremiere();
       await player
           .seek(player.state.duration - const Duration(seconds: 3))
           .timeout(const Duration(seconds: 15));
@@ -430,6 +658,9 @@ void main() {
             player.state.position.inSeconds < 10 &&
             player.state.playing,
       );
+      if (staged) {
+        expect(player.state.playlist.medias.single.uri == premiere, isTrue);
+      }
       final next = library.neighboringSeason(first, 1)!;
       expect(next.title, '$title第二季');
       expect(
@@ -449,6 +680,7 @@ void main() {
             drama: next,
             initial: next.boundaryEpisode(first: false)!,
             preferences: restored,
+            openCenc: trackSession,
           ),
         ),
       );
@@ -457,6 +689,7 @@ void main() {
         'Season two finale',
         () => player.state.duration.inSeconds > 3,
       );
+      final related = await stagePremiere();
       await player
           .seek(player.state.duration - const Duration(seconds: 3))
           .timeout(const Duration(seconds: 15));
@@ -467,6 +700,9 @@ void main() {
             player.state.playing &&
             player.state.position.inSeconds < 10,
       );
+      if (staged) {
+        expect(player.state.playlist.medias.single.uri == related, isTrue);
+      }
       expect(chrome().title, isNot(first.title));
       debugPrint(
         '${next.title} ${next.episodes.last.title} → ${chrome().title} ${chrome().episode}, ${player.state.width}×${player.state.height}',
@@ -674,7 +910,10 @@ void main() {
       } finally {
         releaseSecond.complete();
       }
+      // The second session may already exist while the first is playing.
       while (sessions.length < 2 ||
+          player.state.playlist.medias.firstOrNull?.uri !=
+              sessions.last.toString() ||
           player.state.width != 48 ||
           player.state.position.inMilliseconds == 0) {
         if (sessionError != null) {
@@ -915,7 +1154,13 @@ void main() {
           final library = Library(disk);
           await library.restore();
           final original = library.byId[catalogId]!;
-          final drama = library.guestEdition(original);
+          final source = (await PublisherSource.sources).singleWhere(
+            (entry) => entry.catalogId == catalogId,
+          );
+          final drama = library.byId[source.editionId]!;
+          for (final episode in drama.episodes.take(2)) {
+            expect(episode.url, startsWith(source.pageBase));
+          }
           await tester.pumpWidget(
             MaterialApp(
               locale: hans,
@@ -940,8 +1185,16 @@ void main() {
               isEmpty,
             );
           }
-          await tester.tap(find.text(drama.title).last);
-          await tester.pump(const Duration(milliseconds: 500));
+          await _tapDramaCard(tester, drama.id);
+          final opening = Stopwatch()..start();
+          while (find.byType(Video).evaluate().isEmpty &&
+              opening.elapsed < const Duration(seconds: 10)) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            tester.widget<Theater>(find.byType(Theater)).drama.id,
+            drama.id,
+          );
           final player = tester
               .widget<Video>(find.byType(Video))
               .controller
@@ -974,10 +1227,21 @@ void main() {
           }
 
           await verifyPlayback(1, 12000);
+          const staged = bool.fromEnvironment('SABLEEN_VERIFY_PREFETCH');
+          if (staged) {
+            final midpoint = player.state.duration * .51;
+            await player.seek(midpoint);
+            await verifyPlayback(1, midpoint.inMilliseconds + 12000);
+          }
           final target = player.state.duration - const Duration(seconds: 4);
           await player.seek(target);
           await verifyPlayback(1, target.inMilliseconds);
           await verifyPlayback(2, 6000);
+          if (staged) {
+            final playing = Uri.parse(player.state.playlist.medias.single.uri);
+            expect(playing.host, '127.0.0.1');
+            expect(playing.pathSegments.last, 'index.m3u8');
+          }
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump();
           await library.pendingWrites;
@@ -998,7 +1262,11 @@ void main() {
               downloading.elapsed < const Duration(seconds: 75)) {
             await tester.pump(const Duration(milliseconds: 100));
           }
-          expect(job.state, DownloadState.saved, reason: job.error);
+          expect(
+            job.state,
+            DownloadState.saved,
+            reason: '${job.received}/${second.bytes} bytes. ${job.error}',
+          );
           final restored = DownloadQueue(
             directory: () async => directory,
             route: (_) => throw StateError('Offline'),
@@ -1007,6 +1275,26 @@ void main() {
           final path = await restored.localPath(second);
           expect(path, endsWith('.ts'));
           expect(await File(path!).length(), second.bytes);
+          final paths = await Future.wait([
+            restored.playbackPath(second),
+            restored.playbackPath(second),
+          ]);
+          final manifest = File('$path.m3u8');
+          expect(
+            paths,
+            everyElement(Platform.isAndroid ? manifest.path : path),
+          );
+          if (Platform.isAndroid) {
+            final lines = await manifest.readAsLines();
+            final segments = lines.where((s) => !s.startsWith('#')).toList();
+            expect(segments.length, greaterThan(1));
+            expect(segments, everyElement('${second.sha256}.ts'));
+            expect(lines.last, '#EXT-X-ENDLIST');
+          }
+          await restored.remove(restored.jobs[second.sha256]!);
+          expect(await File(path).exists(), isFalse);
+          expect(await manifest.exists(), isFalse);
+          expect(await restored.playbackPath(second), isNull);
         },
         timeout: const Timeout(Duration(minutes: 4)),
       );
@@ -1035,13 +1323,12 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final title = find.text(drama.title);
         await tester.scrollUntilVisible(
-          title,
+          _dramaCard(drama.id),
           240,
           scrollable: find.byType(Scrollable).first,
         );
-        await tester.tap(title);
+        await _tapDramaCard(tester, drama.id);
         await tester.pumpAndSettle();
         if (find.byType(Theater).evaluate().isNotEmpty) {
           await tester.tap(find.byTooltip('选集'));
@@ -1121,7 +1408,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.history_outlined));
         await tester.pumpAndSettle();
-        await tester.tap(find.text(drama.title));
+        await _tapDramaCard(tester, drama.id);
         await until(
           'History reopened the player',
           () => find.byType(Video).evaluate().isNotEmpty,
@@ -1203,13 +1490,7 @@ void main() {
         unavailable.title,
       );
       await tester.pumpAndSettle();
-      final title = find.descendant(
-        of: find.byType(DramaShelf),
-        matching: find.text(unavailable.title),
-      );
-      await Scrollable.ensureVisible(tester.element(title), alignment: .35);
-      await tester.pumpAndSettle();
-      await tester.tap(title.hitTestable());
+      await _tapDramaCard(tester, unavailable.id);
       await tester.pumpAndSettle();
       expect(find.text('全 ${unavailable.episodeCount} 集'), findsOneWidget);
       expect(find.text('官网观看'), findsNothing);
@@ -1295,16 +1576,7 @@ void main() {
       final name = source.byId[id]!.title;
       await tester.enterText(find.byType(EditableText).first, name);
       await tester.pumpAndSettle();
-      final title = find.descendant(
-        of: find.byType(DramaShelf),
-        matching: find.text(name),
-      );
-      final card = find
-          .ancestor(of: title, matching: find.byType(InkWell))
-          .first;
-      await Scrollable.ensureVisible(tester.element(card), alignment: .35);
-      await tester.pumpAndSettle();
-      await tester.tap(card);
+      await _tapDramaCard(tester, id);
       final deadline = Stopwatch()..start();
       while (find.byType(Video).evaluate().isEmpty &&
           deadline.elapsed < const Duration(seconds: 5)) {

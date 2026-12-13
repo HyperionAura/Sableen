@@ -32,8 +32,8 @@ function prepare(root) {
     const portrait = category === 'comic';
     drama.title = portrait ? '竖屏播放测试样片' : '横屏播放测试样片';
     drama.episodes = [];
-    // Two consecutive landscape episodes cover autoplay and both swipe directions.
-    for (let i = 0; i < (portrait ? 1 : 2); i++) {
+    // Distinct audio tracks give each upcoming episode its own content URL.
+    for (let i = 0; i < (portrait ? 1 : 4); i++) {
       const sizes = i === 0 ? [[854, 480], [640, 360]] : [[854, 480]];
       const files = sizes.map(([w, h]) => portrait
         ? render(directory, h, w, 660)
@@ -59,7 +59,12 @@ try {
   fs.cpSync(source, copy, { recursive: true, filter: file => !file.endsWith('.mp4') });
   prepare(copy);
   execFileSync(process.execPath, [path.join(__dirname, 'web.cjs'), copy], {
-    env: { ...process.env, SABLEEN_VERIFY_PLAYBACK: 'true', SABLEEN_VERIFY_PREVIEWS: 'false' },
+    env: {
+      ...process.env,
+      SABLEEN_VERIFY_PLAYBACK: 'true',
+      SABLEEN_VERIFY_PREVIEWS: 'false',
+      SABLEEN_VERIFY_PREFETCH: 'true',
+    },
     stdio: 'inherit',
   });
   console.log('Verified H.264/AAC episode changes, quality, downloads and offline playback.');

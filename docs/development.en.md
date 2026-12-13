@@ -4,7 +4,7 @@
 
 ## Local builds
 
-CI pins Flutter `3.47.9`, Dart `3.13.7`, Rust `1.99.1` and flutter_rust_bridge `2.13.0`. The Rust `sableen-ci` tool checks versions, verifies packages, and publishes releases. The existing media maintenance scripts and their tests use Python 3.11 or later. Restore the Flutter and Cargokit dependencies from their lockfiles at the repository root. CI checks release version alignment across Flutter, Rust, the FFI plugin and Apple pods. The application build number comes from `pubspec.yaml`. [Toolchain setup](../.github/actions/setup/action.yml)
+CI pins Flutter `3.50.2`, Dart `3.14.2`, Rust `1.99.1` and flutter_rust_bridge `2.13.0`. The Rust `sableen-ci` tool checks versions, verifies packages, and publishes releases. The existing media maintenance scripts and their tests use Python 3.11 or later. Restore the Flutter and Cargokit dependencies from their lockfiles at the repository root. CI checks release version alignment across Flutter, Rust, the FFI plugin and Apple pods. The application build number comes from `pubspec.yaml`. [Toolchain setup](../.github/actions/setup/action.yml)
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -26,6 +26,8 @@ Install Visual Studio with the Desktop development with C++ workload and Inno Se
 flutter build windows --release --no-pub
 ```
 
+Windows debug and release builds in one checkout share `windows/flutter/ephemeral`. Run debug integration tests and release builds sequentially. Before packaging, compare the SHA-256 of `Release/flutter_windows.dll` with `bin/cache/artifacts/engine/windows-x64-release/flutter_windows.dll` in the active Flutter SDK.
+
 In debug mode, `media_kit` 1.2.6 stores a native pointer for Dart hot restarts in a temporary file keyed by process ID. Windows can reuse a process ID after exit. The debug runner removes the matching file at process startup and on normal exit so a new process cannot load a stale pointer. Hot restarts within that process retain the record. [Windows runner](../windows/runner/main.cpp)
 
 ### Android
@@ -41,6 +43,18 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
 To build only for ARM64, run `flutter build apk --release --target-platform android-arm64 --split-per-abi`. The output is `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`. Flutter adds an offset to the version code for each ABI. For `1.0.4+6`, the ARM64 APK has `versionCode` 2006 and the universal APK has 6. An in-place update also requires a version code at least as high as the installed one. When given an APK, `verify-assets` checks for all three architectures in the universal build.
+
+After a cold start, `sableen-ci android-catalog` checks the selected chip and visible cards in For You and both Hongguo channels. Once the publisher audit passes, CI runs `android-offline` on a dedicated emulator. The test locates each title by name and downloads the selected episode. It disconnects the emulator, restarts the app and opens the same episode from Downloads. It checks for the absence of a default network before and after playback.
+
+On Android, background SHA-256 verification of a FlickReels download also records MPEG-TS video access points and timestamps. Opening the verified episode creates a local HLS byte-range playlist that references only the adjacent `.ts` file. This lets the decoder start at the preceding keyframe when resuming or seeking, without transcoding or copying the media. Removing the download also removes the playlist. [Download queue](../lib/download_queue.dart) · [Local HLS index](../lib/offline_hls.dart)
+
+The local playlists for the first episodes of *少夫人来自东北3* and *十八岁太奶奶驾到，重整家族荣耀第五部* measured 2,179 and 1,941 bytes respectively. Both preserved the audio and video stream hashes, packet sizes and timestamps. Using FFmpeg `-copyts` to retain source timestamps, the check sampled 11 positions per episode, including 42 ms, 5.282 seconds and both sides of the 10-second segment boundary. Three consecutive frames at each position matched the corresponding sequential decode after scaling to 96×168.
+
+The test compares online and offline playback with publisher reference frames. For FlickReels HLS, it checks the byte count and SHA-256 of the concatenated segments against the catalog before extracting the reference frames. During offline playback it also pauses, rewinds to the start, resumes and checks for two distinct frames again. [Android checks](../tool/ci/android-smoke.sh) · [Offline playback verification](../tool/ci-rs/src/android/media.rs)
+
+On an Android 17 x86-64 emulator, the universal APK (SHA-256 prefix `6f591c6ca2cbbc32`) played episode 1 of *少夫人来自东北3* after an offline cold start. After a paused seek to 1:29, screenshots matched the source at 89.0 and 95.0 seconds. After exiting and cold-starting offline again, screenshots matched 101.6 and 113.6 seconds. Both runs resumed after rewinding to the start and held no active decoder seven seconds after leaving the player.
+
+To check the short drama channel alone, launch a fresh installation on a dedicated emulator. With `adb`, `curl`, `ffmpeg` and `ffprobe` on `PATH`, run `cargo run --locked --manifest-path tool/ci-rs/Cargo.toml --features android-offline -- android-offline hongguo`. Use `comic` for the animation channel or omit the channel name to check both. The first title in each selected catalog must have a verified, downloadable full episode. The check temporarily disables Wi-Fi and mobile data on the emulator.
 
 ## Home recommendations
 
@@ -70,13 +84,36 @@ Cards prompt viewers to open a title to load its episodes when native episode lo
 
 Tap the center to play or pause. Tap the surrounding area or press `C` to toggle the controls. They hide after three idle seconds during playback, and buffering and playback events do not restart the timer. Controls stay up while playback is paused, the timeline is being dragged, or a panel is open. The More menu and accessibility actions can hide them on demand. Autoplay keeps the controls hidden and waits for an open panel to close before advancing. [Playback state](../lib/playback.dart) · [Player controls](../lib/playback_chrome.dart)
 
-Playback starting with a Hongguo on-demand stream on an Android handset requests `mediacodec` decoding and direct `mediacodec_embed` output. If audio advances without video dimensions, recovery can switch to GPU output within the existing retry budget. On Android 12 and later, the target cadence is the video frame rate multiplied by playback speed. Eligible seamless display modes retain the resolution and start at 60 Hz. The app clears the request on pause or when leaving the foreground. Android selects the final mode. [Android display mode handling](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
+Hongguo on-demand playback on Android handsets requests `mediacodec` decoding and direct `mediacodec_embed` output. During a quality change, the player sizes the video surface for the selected rendition before opening it at the current position. This prevents a first-frame resize from resetting the playhead. If audio advances without video dimensions, recovery can switch to GPU output within the existing retry budget. [Video surface](../lib/playback_window.dart) · [Stream switching](../lib/playback.dart)
+
+On Android 12 and later, the target cadence is the video frame rate multiplied by playback speed. Eligible seamless display modes retain the resolution and start at 60 Hz. The app clears the request on pause or when leaving the foreground. Android selects the final mode. [Android display mode handling](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
 
 Compact portrait layouts place the title, episode picker and timeline in the bottom safe area. Side actions have 48 dp targets with 12 dp gaps and move into the footer when height is limited. The landscape shortcut follows the bottom edge of the video. It waits for system rotation and falls back to local rotation if the window stays in portrait. The episode picker opens in a side panel in landscape when the usable area is at least 840 dp wide and 480 dp high. A reported hinge or half-open fold keeps the player and panels within one continuous display area. [Viewport](../lib/playback_window.dart) · [Player panels](../lib/player_sheet.dart)
 
 On mobile, Permissions and Features opens the OS app settings. Android devices with picture-in-picture support can also toggle the player shortcut and manage system authorization from that page. The system authorization status refreshes on return. [Permission settings](../lib/device_access_settings.dart)
 
 Routine episode and quality changes reuse the player and video widget. With disk caching disabled, libmpv limits forward and backward buffers to 8 MiB and 1 MiB on mobile and 16 MiB and 4 MiB on desktop. Flutter’s mobile image cache holds up to 48 entries and 16 MiB. Poster decode sizes use the display width and a pixel ratio capped at 2.5. Decoded frames, textures and platform resources contribute separately to process memory. The comment overlay reuses up to 64 text layouts and interpolates media time for up to 400 ms between samples near active cues. Scrolling stops on pause, buffering and reduced motion. [Buffer limits](../lib/player_open.dart) · [Comment overlays](../lib/danmaku.dart)
+
+The [prefetch queue](../lib/playback_prefetch.dart) follows autoplay across episodes, seasons and related titles. At 50% of the current full episode, it targets the first 30%, 20% and 10% of the next three episodes by duration. At 80% it extends those prefixes to 50%, 40% and 30%. The queue can run one source lookup alongside one media block request. After each block it checks playback progress and prioritizes missing data for the nearest episode. Playback takes ownership of the prepared session and keeps subsequent entries in order. If a source lookup is still pending, playback waits up to two seconds before opening the episode normally.
+
+Prefetching uses no additional decoders. When the player reports a buffered range, the queue reserves about two seconds of playback at the current speed unless the rest of the episode is already buffered. Pausing, seeking and buffering suspend new block requests. Pending entries expire after five minutes. Backgrounding, switching source quality and exit release pending media. Playback from Downloads and standalone previews skip prefetching.
+
+The [MP4 index](../rust/src/mp4.rs) maps audio and video sample times to file offsets. Native clients store 256 KiB blocks in anonymous temporary files and keep encrypted media encrypted. Publisher HLS uses complete segments based on cumulative `EXTINF` durations. The local server reads cached segments and streams the rest on demand. Each native episode has a 64 MiB temporary storage limit. Web clients use up to 32 MiB of Blob data per MP4 when CORS exposes byte ranges. The page’s service worker reads the remaining range. Cache misses and preparation failures fall back to ordinary playback. [Native implementation](../lib/playback_prefetch_native.dart) · [Web implementation](../lib/playback_prefetch_web.dart)
+
+### Android prefetch measurements
+
+The 1.0.4 universal release APK (build 6, SHA-256 prefix `b941a91bfe04438e`) played *极限营救，谁也别碰我女儿* at 1080P on an Android 17 x86_64 emulator (720 × 1600, SwiftShader). The run used one process, with seeks in episode 1 followed by resumed playback and automatic advance to episode 2. The table reports `TOTAL PSS` from `dumpsys meminfo` and the count of active video decoders for the process from `dumpsys media.resource_manager`.
+
+| Sample | PSS (KiB) | Decoders |
+| --- | ---: | ---: |
+| Home | 159565 | 0 |
+| Episode 1 at 0:25 / 2:29, paused | 176302 | 1 |
+| Episode 1 at 1:45 / 2:29, paused | 179906 | 1 |
+| Episode 1 at 2:06 / 2:29, paused | 179878 | 1 |
+| Episode 2 at 0:08 / 2:22, paused | 178624 | 1 |
+| 7 seconds after leaving the player | 179989 | 0 |
+
+All playback samples reported `c2.goldfish.hevc.decoder`. These process-wide measurements from a single emulator run cannot isolate cache memory or establish hardware decoder performance on a handset.
 
 ### Android handset measurements
 
@@ -89,9 +126,19 @@ The release APKs played *宝鼎少年传* at 1080P on a PLK110 running Android 1
 | 1.0.4 (2006, `nextjson` 0.1.6, 1×) | 235582 | 269098 | 269137 | 272985 | 242390 |
 | 1.0.4 (2006, `nextjson` 0.1.6, 1.5×) | 230079 | 267372 | 268166 | 266207 | 237201 |
 
-The APK SHA-256 prefixes for build 2006 are `ae51315e30c1089a` (0.1.5) and `eaf9722cdf53bc39` (0.1.6). At 1× the 0.1.6 build used 81.2 and 81.7 MiB less PSS than build 2004 after the two swipes and 5.7 MiB more after exit. Resume points and sampling times on the home screen and in episode 1 varied across runs. In a separate cold start with 0.1.6, home PSS measured 227373, 197546 and 196667 KiB at 7, 15 and 30 seconds. The `.apk mmap` contribution dropped from 71413 to 38045 KiB. Use the same delay after a cold start for home screen comparisons.
+Both build 2006 APKs in the table predate the addition of same-quality mirrors. Their SHA-256 prefixes are `ae51315e30c1089a` (0.1.5) and `eaf9722cdf53bc39` (0.1.6). The handset frame intervals and decoder observations below also refer to `eaf9722cdf53bc39`.
+
+At 1× the 0.1.6 build used 81.2 and 81.7 MiB less PSS than build 2004 after the two swipes and 5.7 MiB more after exit. Resume points and sampling times on the home screen and in episode 1 varied across runs. In a separate cold start with 0.1.6, home PSS measured 227373, 197546 and 196667 KiB at 7, 15 and 30 seconds. The `.apk mmap` contribution dropped from 71413 to 38045 KiB. Use the same delay after a cold start for home screen comparisons.
 
 Read actual presentation timestamps for the playback SurfaceView with `adb -s SERIAL shell dumpsys SurfaceFlinger --latency LAYER`. All three playback samples with 0.1.6 at 1× had a median interval of about 33.2 ms. Intervals above 50.5 ms accounted for 0/61, 0/62 and 1/61 respectively. These short samples cover one handset and source. [Playback integration tests](../integration_test/playback_test.dart) · [Presentation tests](../test/playback_presentation_test.dart)
+
+### Android emulator measurements
+
+The universal APK (SHA-256 prefix `6f591c6ca2cbbc32`) played *搭讪之王* at 1080P and 1× on an Android 17 x86-64 emulator. Home PSS was sampled 15 seconds after a cold start. Each playback sample was taken 12 seconds after opening or switching episodes, before pausing to confirm the episode number. No decoder was active at either post-exit sample. The emulator used SwiftShader and reported zero `Graphics` memory in `dumpsys meminfo`. Compare these values only within the same emulator environment.
+
+| Metric | Home | Episode 1 | Episode 2 | Back to episode 1 | 7 s after exit | 20 s after exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TOTAL PSS (KiB) | 164162 | 175201 | 175256 | 176525 | 170622 | 169646 |
 
 ## Native CENC
 
@@ -105,12 +152,16 @@ For entries with only a Hongguo page or preview, the native client loads the epi
 
 Quality labels use the shorter video dimension and show the full pixel dimensions alongside it. Only renditions available for the current episode appear. A single source displays its dimensions. Manual selection requires an exact match. The original source stays active if preparation fails. Later episodes use the next lower quality when the selected one is missing, or the lowest available if all are higher. Closing the player clears this preference. [Source selection](../rust/src/hongguo/playback.rs) · [Quality picker](../lib/video_quality.dart)
 
+While preparing encrypted media, the client can try one publisher-provided HTTPS mirror of the same rendition if the connection drops or times out, the file is unavailable, or the primary server cannot serve the requested byte range. Each source URL permits one HTTPS 302 redirect from `*.qznovelvod.com` to `*.bdcgslb.com`. The client ignores other redirect targets. Each new address gets a separate system proxy lookup and a single-use token within the same 30-second deadline. HTTP 403, 429 and errors with `Retry-After` stop the handoff. Once open, a session reads from a single address. [Request handling](../rust/src/http.rs) · [Session management](../rust/src/hongguo/api.rs)
+
 On the PLK110, `adb shell dumpsys media.resource_manager` reported `c2.qti.hevc.decoder` for all five sizes of *宝鼎少年传* episode 1 (1920×1080, 1280×720, 960×540, 854×480 and 640×360). Build 2006 with `nextjson` 0.1.6 stayed paused at 1:51 through every change and carried 360P over to episode 2. The process held no active decoder 7 seconds after exit. After an app restart, episode 2 opened at 1080P and retained the 1.5× playback speed.
 
-The Windows regression uses the first two episodes of *搭讪之王*, starting with `7706112726304558105`. It checks changes while paused and playing, preparation failure, revocation of the previous session and the next episode’s quality. It requires the tested renditions to be available online.
+On the same emulator, build `6f591c6ca2cbbc32` stayed paused at 0:38 throughout a switch from 1080P to 720P, 540P, 480P and 360P in episode 1 of *搭讪之王*. The dimensions reported by `c2.goldfish.hevc.decoder` matched the quality picker. Episode 2 opened at 360P. The process held no active decoder 7 seconds after exit. On the earlier universal build `d86ad7b91023dfc2`, a failed first switch to 480P preserved the paused 540P stream at 0:16. Selecting 480P again succeeded.
+
+The native regression uses the first two episodes of *搭讪之王*, starting with `7706112726304558105`. It pauses at 12 seconds and switches to 720P, 540P and 360P in sequence. After resuming, it checks playback during a failed switch, a successful change to 480P, revocation of the previous session and the next episode’s quality. A separate test routes the primary request through a closed local proxy port and checks the 480P mirror and session cleanup. Keep the app in the foreground. The tested renditions and mirror must be available online. To test Android, replace `windows` with a device ID from `flutter devices`.
 
 ```powershell
-flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_QUALITY=true '--name=Live Hongguo quality' integration_test/playback_test.dart
+flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_QUALITY=true '--name=Live Hongguo (quality|mirror)' integration_test/playback_test.dart
 ```
 
 Native clients cache episode lists for up to 12 titles for 12 hours. Progress, favorites and recent search history are stored on the device. Web builds use the catalog’s public previews and verified media. Available resolutions depend on the files supplied for each episode.
@@ -137,7 +188,7 @@ Run `npm ci` in `tool/ci` to install the Chrome test dependencies. From the proj
 SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs build/web
 ```
 
-When the publisher audit is disabled, the Web workflow generates portrait and landscape clips in a temporary copy of the unpacked release and recomputes the offline asset digests. Chrome checks autoplay, swiping in both directions, episode selection, quality changes while paused, resume, download SHA-256 and decoded dimensions after reopening offline. The test removes the temporary copy on exit. To run it locally, put `sableen-ci` and FFmpeg with `libx264` and AAC support on `PATH`. Full-episode verification still requires a verified publisher feed. [Test media](../tool/ci/web-playback.cjs) · [Chrome checks](../tool/ci/web.cjs)
+When the publisher audit is disabled, the Web workflow generates portrait and landscape clips in a temporary copy of the unpacked release and recomputes the offline asset digests. At 51% and 81% of episode 1, Chrome checks that the byte ranges for the next three episodes grow without gaps or overlaps. On autoplay it checks that the next request for episode 2 starts at the end of the cached prefix. The test also covers swiping in both directions, episode selection, quality changes while paused, resume, download SHA-256 and decoded dimensions after reopening offline. The test removes the temporary copy on exit. To run it locally, put `sableen-ci` and FFmpeg with `libx264` and AAC support on `PATH`. Full-episode verification still requires a verified publisher feed. [Test media](../tool/ci/web-playback.cjs) · [Chrome checks](../tool/ci/web.cjs)
 
 ```sh
 node tool/ci/web-playback.cjs build/web
@@ -164,7 +215,15 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 
 Use `--season-metadata` to refresh verified series relationships and season numbers, and `--guest-pages` to refresh official episode links. For SDR ByteVC2 media with a compatible decoder, the conversion tool can create an H.264 rendition and verify frame counts, dimensions and track boundaries. [Catalog refresh](../tool/refresh_catalogs.py) · [Compatibility conversion](../tool/transcode_bytevc2.py)
 
-The native HLS integration test checks first-episode decoding, seeking, autoplay and download integrity. Results depend on the publisher endpoint and CDN availability. Replace `DEVICE` with an identifier reported by `flutter devices`. [Playback integration test](../integration_test/playback_test.dart)
+The [prefetch tests](../test/playback_prefetch_test.dart) cover both thresholds, season and title boundaries, manual skips, cancellation, capacity limits and duplicate HLS requests. The live Hongguo test checks that sessions for episodes 2 through 4 open in order during episode 1, autoplay reuses the session for episode 2 and all four addresses are revoked on exit. It measures from completion to the first sample with a positive playhead, video dimensions and no buffering on the next episode. Replace `DEVICE` with an identifier reported by `flutter devices`.
+
+```sh
+flutter test --no-pub test/playback_prefetch_test.dart
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PREFETCH=true --name="Hongguo reuses" integration_test/playback_test.dart -d DEVICE
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PREFETCH=true --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true --name="Live Hongguo index" integration_test/playback_test.dart -d DEVICE
+```
+
+The native HLS test opens each FlickReels title by edition ID, plays at least 12 seconds of episode 1 and seeks to four seconds before the end. Add `--dart-define=SABLEEN_VERIFY_PREFETCH=true` to play another 12 seconds from the 51% mark and check that episode 2 uses the local streaming playlist. The test also checks saved progress, download integrity, concurrent opens and cleanup. On Android it verifies that the offline playlist references only the verified file. The test needs a reachable publisher endpoint and CDN. [Playback integration test](../integration_test/playback_test.dart)
 
 ```sh
 flutter test --no-pub --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name="Guest plays past ten seconds" integration_test/playback_test.dart -d DEVICE

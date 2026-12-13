@@ -5,8 +5,9 @@ use super::profile::Profile;
 use super::sign;
 use super::spade;
 use super::tt;
+use crate::api::hongguo::HongguoMedia;
 use crate::api::library::valid_address;
-use crate::http::{api_clients, routed_clients_with};
+use crate::http::{RangeRedirect, api_clients, can_try_mirror, request_range, routed_clients_with};
 use courierust::courierust_body::Body;
 use courierust::courierust_http::header::HeaderName;
 use courierust::courierust_http::response::Response;
@@ -14,7 +15,7 @@ use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -29,6 +30,7 @@ const DEVICE_ATTEMPTS: usize = 3;
 
 struct Pending {
     url: String,
+    backup_url: Option<String>,
     size: u32,
     key: Option<Zeroizing<[u8; 16]>>,
     created: Instant,
@@ -622,52 +624,44 @@ fn reading_request(now: i64) -> String {
     format!("{now}-{random}")
 }
 
-pub fn size(url: &str, route: &str) -> Result<u32, String> {
+fn size(url: &str, route: &str) -> io::Result<u32> {
     if !valid_address(url) {
-        return Err("resolved media URL is not a public HTTPS address".into());
+        return Err(io::Error::other(
+            "resolved media URL is not a public HTTPS address",
+        ));
     }
-    let mut error = String::new();
+    let mut last = None;
     for client in routed_clients_with(route, 64 << 10, Duration::from_secs(10)) {
-        let request = client
-            .request(url, courierust::courierust_http::method::Method::GET)
-            .header("range", "bytes=0-0")
-            .header("accept-encoding", "identity")
-            .header("cache-control", "no-store");
-        match request.send() {
-            Ok(response) => {
-                let status = response.status.as_u16();
-                if status != 206 {
-                    if matches!(status, 429 | 500..=599) {
-                        error = format!("media size probe HTTP {status}");
-                        continue;
-                    }
-                    return Err("publisher did not answer the size probe".into());
-                }
-                let range = response
-                    .headers
-                    .get("content-range")
-                    .and_then(|value| value.to_str().ok())
-                    .ok_or("publisher omitted Content-Range")?;
-                let total = range
-                    .rsplit_once('/')
-                    .and_then(|(_, total)| total.trim().parse::<u64>().ok())
-                    .ok_or("publisher returned an invalid Content-Range")?;
-                let total = u32::try_from(total).map_err(|_| "media is too large")?;
-                if !(1..=MAX_MEDIA).contains(&total) {
-                    return Err("media size is outside the supported range".into());
-                }
-                return Ok(total);
+        let response = match request_range(&client, url, "0-0", None) {
+            Ok(response) => response,
+            Err(error) if can_try_mirror(&error) => {
+                last = Some(error);
+                continue;
             }
-            Err(value) => error = format!("media size probe failed ({:?})", value.kind),
-        }
+            Err(error) => return Err(error),
+        };
+        return response
+            .headers
+            .get("content-range")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("bytes 0-0/"))
+            .and_then(|total| total.parse::<u32>().ok())
+            .filter(|total| (1..=MAX_MEDIA).contains(total))
+            .ok_or_else(|| io::Error::other("invalid media size probe Content-Range"));
     }
-    Err(error)
+    Err(last.unwrap_or_else(|| io::Error::other("no supported system proxy route")))
 }
 
-fn token() -> Result<String, String> {
+fn store_pending(pending: Pending) -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "secure random unavailable")?;
-    Ok(hex::encode(bytes))
+    let token = hex::encode(bytes);
+    let mut sessions = PENDING
+        .lock()
+        .map_err(|_| "Hongguo session lock poisoned")?;
+    sessions.retain(|_, value| value.created.elapsed() < Duration::from_secs(120));
+    sessions.insert(token.clone(), pending);
+    Ok(token)
 }
 
 pub struct Prepared {
@@ -699,13 +693,13 @@ pub fn prepare(
         .collect();
     let stream = streams.swap_remove(index);
     let selected = stream.short_edge();
-    let token = token()?;
     let profile_json = profile.to_json()?;
     let stream_url = stream.url;
     let size = stream.size;
     let encrypted = stream.encrypted;
-    let pending = Pending {
+    let token = store_pending(Pending {
         url: stream_url.clone(),
+        backup_url: stream.backup_url,
         size,
         key: if encrypted {
             Some(spade::derive(stream.key_material.as_str())?)
@@ -713,13 +707,7 @@ pub fn prepare(
             None
         },
         created: Instant::now(),
-    };
-    let mut sessions = PENDING
-        .lock()
-        .map_err(|_| "Hongguo session lock poisoned")?;
-    sessions.retain(|_, value| value.created.elapsed() < Duration::from_secs(120));
-    sessions.insert(token.clone(), pending);
-    drop(sessions);
+    })?;
     Ok(Prepared {
         token,
         profile_json,
@@ -732,9 +720,9 @@ pub fn prepare(
     })
 }
 
-/// Consumes a prepared session and returns the loopback URL. A token is
-/// single-use; failure still drops the content key.
-pub fn start(token: &str, route: &str) -> Result<String, String> {
+/// Consume the token before network I/O. Each origin can dispatch to its CDN
+/// once. Changing hosts requires a fresh proxy lookup and preserves the TTL.
+pub fn start(token: &str, route: &str) -> Result<HongguoMedia, String> {
     let pending = {
         let mut sessions = PENDING
             .lock()
@@ -745,18 +733,42 @@ pub fn start(token: &str, route: &str) -> Result<String, String> {
     if pending.created.elapsed() > Duration::from_secs(120) {
         return Err("Hongguo playback session expired".into());
     }
-    let Some(key) = pending.key else {
-        return Ok(pending.url);
+    let Some(key) = pending.key.as_ref() else {
+        return Ok(HongguoMedia {
+            url: pending.url,
+            retry_token: None,
+        });
     };
-    let size = if pending.size == 0 {
-        size(&pending.url, route)?
-    } else {
-        pending.size
+    let bytes = match pending.size {
+        0 => size(&pending.url, route),
+        1..=MAX_MEDIA => Ok(pending.size),
+        _ => return Err("media size is outside the supported range".into()),
     };
-    if !(1..=MAX_MEDIA).contains(&size) {
-        return Err("media size is outside the supported range".into());
+    match bytes.and_then(|size| crate::cenc::open_with_key(pending.url, size, key, route)) {
+        Ok(url) => Ok(HongguoMedia {
+            url,
+            retry_token: None,
+        }),
+        Err(error) => {
+            let (url, backup_url) = if can_try_mirror(&error) {
+                (pending.backup_url.ok_or_else(|| error.to_string())?, None)
+            } else {
+                let RangeRedirect(url) = error
+                    .downcast::<RangeRedirect>()
+                    .map_err(|e| e.to_string())?;
+                (url, pending.backup_url)
+            };
+            let retry_token = store_pending(Pending {
+                url: url.clone(),
+                backup_url,
+                ..pending
+            })?;
+            Ok(HongguoMedia {
+                url,
+                retry_token: Some(retry_token),
+            })
+        }
     }
-    crate::cenc::open_with_key(pending.url, size, &key, route).map_err(|error| error.to_string())
 }
 
 pub fn discard(token: &str) {
@@ -768,6 +780,31 @@ pub fn discard(token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disconnected_origin_can_hand_off_once_without_renewing_the_session() {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let route = format!("PROXY {}", proxy.local_addr().unwrap());
+        drop(proxy);
+        let created = Instant::now();
+        let mirror = "https://mirror.example/episode";
+        let token = store_pending(Pending {
+            url: "https://origin.example/episode".into(),
+            backup_url: Some(mirror.into()),
+            size: 4096,
+            key: Some(Zeroizing::new([0; 16])),
+            created,
+        })
+        .unwrap();
+        let next = start(&token, &route).unwrap();
+        assert_eq!(next.url, mirror);
+        let retry = next.retry_token.unwrap();
+        assert_ne!(token, retry);
+        assert!(start(&token, &route).is_err());
+        assert_eq!(PENDING.lock().unwrap()[&retry].created, created);
+        assert!(start(&retry, &route).is_err());
+        assert!(!PENDING.lock().unwrap().contains_key(&retry));
+    }
 
     #[test]
     fn series_replaces_synopsis_titles_with_episode_numbers() {

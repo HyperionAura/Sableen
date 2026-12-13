@@ -9,6 +9,7 @@ import 'playback_source.dart';
 import 'publisher_stream.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
+import 'src/rust/api/theater.dart';
 
 final _routes = <Uri, Future<String>>{};
 
@@ -34,11 +35,6 @@ Future<String> _resolveRoute(Uri uri) async {
   }
   return result.toFindProxyString();
 }
-
-bool prefetchableMedia(Episode episode) =>
-    episode.clearKeyUrl == null &&
-    !episode.needsHongguoAppStream &&
-    isPublisherEpisode(episode);
 
 Future<PlaybackSource?> prepareCencPlayback(
   Episode episode,
@@ -75,10 +71,18 @@ Future<PlaybackSource?> prepareCencPlayback(
   return PlaybackSource(url);
 }
 
-final _playlists = <(String, int?), Future<String>>{};
+typedef PublisherPlaylist = ({
+  Uri uri,
+  List<PublisherSegment> segments,
+  String proxy,
+});
+final _playlists = <(String, int?), Future<PublisherPlaylist>>{};
 
-Future<String> mediaUrl(Episode episode) {
-  if (!isPublisherEpisode(episode)) return Future.value(episode.url);
+Future<String> mediaUrl(Episode episode) async => isPublisherEpisode(episode)
+    ? (await resolvePlaylist(episode)).uri.toString()
+    : episode.url;
+
+Future<PublisherPlaylist> resolvePlaylist(Episode episode) {
   // A prefetch can still be resolving when the viewer skips to the episode.
   final key = (episode.url, episode.durationMs);
   return _playlists.putIfAbsent(
@@ -89,13 +93,14 @@ Future<String> mediaUrl(Episode episode) {
   );
 }
 
-Future<String> _playlistUrl(Episode episode) async {
+Future<PublisherPlaylist> _playlistUrl(Episode episode) async {
   final proxy = await systemMediaRoute(Uri.parse(episode.url));
   final playlist = await publisherPlaylist(proxy, episode);
-  await publisherSegments(
-    await systemMediaRoute(playlist),
+  final route = await systemMediaRoute(playlist);
+  final segments = await publisherSegments(
+    route,
     playlist,
     episode.durationMs!,
   );
-  return playlist.toString();
+  return (uri: playlist, segments: segments, proxy: route);
 }

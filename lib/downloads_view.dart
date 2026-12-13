@@ -23,7 +23,7 @@ Widget downloadsPage(
 
 Future<String?> offlinePath(Episode episode) async {
   try {
-    return await _downloads.localPath(episode);
+    return await _downloads.playbackPath(episode);
   } catch (_) {
     return null;
   }
@@ -33,7 +33,9 @@ void releaseOfflinePath(String? path) => _downloads.releasePath(path);
 
 Future<String> playbackUrl(Episode episode) async => mediaUrl(episode);
 
-bool canPrefetchPlayback(Episode episode) => prefetchableMedia(episode);
+bool hasPlaybackDownload(Episode episode) =>
+    episode.sha256 != null &&
+    _downloads.jobs[episode.sha256]?.state == DownloadState.saved;
 
 Widget downloadButton(
   List<Drama> catalog, {

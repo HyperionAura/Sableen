@@ -11,8 +11,6 @@ import 'episode_media.dart';
 import 'playback_source.dart';
 import 'src/rust/api/library.dart';
 
-bool prefetchableMedia(Episode episode) => false;
-
 Future<PlaybackSource?> prepareCencPlayback(
   Episode episode,
   String? local,
@@ -70,7 +68,7 @@ class DownloadQueue extends ChangeNotifier {
     return (await sha256.bind(chunks()).first).toString() == episode.sha256;
   }
 
-  Future<String?> localPath(Episode episode) async {
+  Future<String?> playbackPath(Episode episode) async {
     if (episode.sha256 == null) return null;
     final cache = await _cache;
     final key = _key(episode).toJS;

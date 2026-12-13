@@ -5,6 +5,8 @@ import 'season_identity.dart';
 
 final _hongguoEpisodeId = RegExp(r'^\d{4,25}$');
 
+typedef EpisodeChoice = ({Drama season, int index});
+
 String playbackClock(int ms) {
   final seconds = ms ~/ 1000;
   return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';

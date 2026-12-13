@@ -121,11 +121,17 @@ pub fn fetch_publisher_playlist(
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub struct PublisherSegment {
+    pub url: String,
+    pub seconds: f64,
+}
+
 pub fn fetch_publisher_segments(
     playlist: String,
     duration_ms: u32,
     proxy_route: String,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PublisherSegment>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let uri = public_media_url(&playlist, ".m3u8").ok_or("publisher playlist URL")?;
@@ -220,7 +226,7 @@ pub fn parse_publisher_segments(
     text: String,
     playlist: String,
     duration_ms: u32,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PublisherSegment>, String> {
     let playlist = public_media_url(&playlist, ".m3u8").ok_or("publisher playlist URL")?;
     if text.len() > 256 << 10 || duration_ms == 0 {
         return Err("publisher playlist size".into());
@@ -278,8 +284,12 @@ pub fn parse_publisher_segments(
         if !paths.insert(uri.path().to_owned()) {
             return Err("duplicate media segment".into());
         }
-        seconds += pending.take().ok_or("missing segment duration")?;
-        segments.push(uri.to_string());
+        let duration = pending.take().ok_or("missing segment duration")?;
+        seconds += duration;
+        segments.push(PublisherSegment {
+            url: uri.to_string(),
+            seconds: duration,
+        });
     }
     if pending.is_some()
         || segments.is_empty()
@@ -316,8 +326,16 @@ mod tests {
         assert_eq!(
             parse(manifest.into(), 15480).unwrap(),
             [
-                "https://zshipricf.farsunpteltd.net/playlet-hls/first.ts?token=first",
-                "https://zshipricf.farsunpteltd.net/playlet-hls/second.ts?token=second",
+                PublisherSegment {
+                    url: "https://zshipricf.farsunpteltd.net/playlet-hls/first.ts?token=first"
+                        .into(),
+                    seconds: 10.0
+                },
+                PublisherSegment {
+                    url: "https://zshipricf.farsunpteltd.net/playlet-hls/second.ts?token=second"
+                        .into(),
+                    seconds: 5.48
+                },
             ]
         );
         assert!(parse(manifest.into(), 120000).is_err());

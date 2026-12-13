@@ -765,6 +765,28 @@ class Library extends ChangeNotifier {
         : null;
   }
 
+  Future<EpisodeChoice?> followingEpisode(
+    EpisodeChoice from,
+    Set<String> played,
+    bool Function() active,
+  ) async {
+    final drama = from.season;
+    final next = drama.nextEpisodeIndex(from.index);
+    if (next != null) return (season: drama, index: next);
+    if (!drama.endsSeasonAt(from.index) || !active()) return null;
+    Drama? series;
+    try {
+      series = await followingSeason(drama);
+    } catch (_) {
+      // A locally available recommendation can still follow a season lookup failure.
+    }
+    if (!active()) return null;
+    series ??= await nextDrama(drama, played, active: active);
+    final first = series?.startingIndex();
+    if (first == null || series == null || !active()) return null;
+    return (season: series, index: first);
+  }
+
   Future<Drama> resumeSeason(Drama drama) async {
     while (true) {
       final last = latestPlayable(drama);

@@ -19,6 +19,13 @@ pub struct HongguoQuality {
     pub height: u32,
 }
 
+/// A ready player URL, or a validated CDN address requiring a proxy lookup.
+/// Only a pending request has a fresh single-use token.
+pub struct HongguoMedia {
+    pub url: String,
+    pub retry_token: Option<String>,
+}
+
 pub struct HongguoEpisode {
     pub id: String,
     pub number: u32,
@@ -137,8 +144,8 @@ pub fn load_hongguo_series(
     }
 }
 
-/// Starts the loopback CENC proxy for a resolved session and returns its URL.
-pub fn start_hongguo_playback(token: String, proxy_route: String) -> Result<String, String> {
+/// Starts the loopback proxy or returns the next URL for this representation.
+pub fn start_hongguo_playback(token: String, proxy_route: String) -> Result<HongguoMedia, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         api::start(&token, &proxy_route)

@@ -5,7 +5,7 @@ runs:
   steps:
     - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
       with:
-        flutter-version: 3.47.9
+        flutter-version: 3.50.2
         channel: stable
         cache: false
     - uses: ./.github/actions/ci-tools
@@ -13,7 +13,7 @@ runs:
       run: |
         set -euo pipefail
         flutter --version
-        flutter --version --machine | sableen-ci flutter-revision c197ca5199e9ee5661e865596c9c07294dfab51c
+        flutter --version --machine | sableen-ci flutter-revision 7ba05ddf9b7af365a5d690bd7c42718d74a17a75
         rustup default 1.99.1
         flutter pub get --enforce-lockfile
         cargo fetch --locked --manifest-path rust/Cargo.toml

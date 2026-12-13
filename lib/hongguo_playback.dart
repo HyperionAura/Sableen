@@ -33,6 +33,7 @@ Future<PlaybackSource> openHongguoMedia(
     url,
     qualities: resolution.qualities,
     selected: resolution.selected,
+    bytes: resolution.bytes,
   );
   var token = resolution.token;
   try {
@@ -41,18 +42,34 @@ Future<PlaybackSource> openHongguoMedia(
       throw const FormatException('Selected resolution is no longer available');
     }
     if (!resolution.encrypted) return source(resolution.streamUrl);
-    final mediaRoute = await route(Uri.parse(resolution.streamUrl));
-    request.checkActive();
-    final url = await startHongguoPlayback(token: token, proxyRoute: mediaRoute)
-        .withPlaybackDeadline(
-          const Duration(seconds: 30),
-          (url) => closeCencPlayback(url: url),
-        );
-    token = '';
-    return source(url);
+    var address = resolution.streamUrl;
+    const limit = Duration(seconds: 30);
+    final clock = Stopwatch()..start();
+    while (true) {
+      request.checkActive();
+      final mediaRoute = await route(Uri.parse(address))
+          .timeout(limit - clock.elapsed);
+      request.checkActive();
+      final media = await startHongguoPlayback(
+        token: token,
+        proxyRoute: mediaRoute,
+      ).withPlaybackDeadline(limit - clock.elapsed, _releaseLateMedia);
+      token = media.retryToken ?? '';
+      if (token.isEmpty) return source(media.url);
+      // A same-rendition mirror or validated CDN redirect has its own route.
+      // Neither extends the original deadline.
+      address = media.url;
+    }
   } finally {
     if (token.isNotEmpty) await discardHongguoPlayback(token: token);
   }
+}
+
+Future<void> _releaseLateMedia(HongguoMedia media) {
+  final token = media.retryToken;
+  return token == null
+      ? closeCencPlayback(url: media.url)
+      : discardHongguoPlayback(token: token);
 }
 
 /// Forgets the current anonymous installation. The next playback registers a

@@ -4,7 +4,7 @@
 
 ## 本地构建
 
-CI 固定 Flutter `3.47.9`、Dart `3.13.7`、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。版本检查、验包和发布由 `sableen-ci` 执行。现有片源维护脚本及其测试使用 Python 3.11 或更高版本。在仓库根目录按锁文件恢复 Flutter 和 Cargokit 依赖。Flutter、Rust crate、FFI 插件和 Apple Pod 的发行版本由 CI 核对，应用构建号以 `pubspec.yaml` 为准。[工具链配置](../.github/actions/setup/action.yml)
+CI 固定 Flutter `3.50.2`、Dart `3.14.2`、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。版本检查、验包和发布由 `sableen-ci` 执行。现有片源维护脚本及其测试使用 Python 3.11 或更高版本。在仓库根目录按锁文件恢复 Flutter 和 Cargokit 依赖。Flutter、Rust crate、FFI 插件和 Apple Pod 的发行版本由 CI 核对，应用构建号以 `pubspec.yaml` 为准。[工具链配置](../.github/actions/setup/action.yml)
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -26,6 +26,8 @@ python -m unittest discover -s tool/ci -p 'test_*.py'
 flutter build windows --release --no-pub
 ```
 
+同一工作目录中的 Windows 调试构建和发行构建共用 `windows/flutter/ephemeral`。请按顺序运行调试集成测试和发行构建。打包时可将 `Release/flutter_windows.dll` 的 SHA-256 与当前 Flutter SDK 下的 `bin/cache/artifacts/engine/windows-x64-release/flutter_windows.dll` 对照。
+
 `media_kit` 1.2.6 调试版为 Dart 热重启保存原生指针，临时文件名只含进程号。为避免 Windows 复用进程号后读取失效指针，调试版在进程启动和正常退出时清理当前进程号对应的文件。同一进程内的热重启仍可复用该记录。[Windows 启动代码](../windows/runner/main.cpp)
 
 ### Android
@@ -41,6 +43,18 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
 仅构建 ARM64 时，运行 `flutter build apk --release --target-platform android-arm64 --split-per-abi`，输出为 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`。Flutter 为分架构包添加版本号偏移。以 `1.0.4+6` 为例，ARM64 包的 `versionCode` 为 2006，通用包为 6。覆盖安装还需确保新包的 `versionCode` 不低于已安装版本。`verify-assets` 直接检查 APK 时要求通用包包含上述三种架构。
+
+`sableen-ci android-catalog` 在应用冷启动后核对「猜你喜欢」及两个红果频道的选中状态和可见剧目。通过片方正片审计后，CI 在独立模拟器上运行 `android-offline`，按剧名定位作品并下载指定分集。模拟器断网后，测试冷启动应用，从「下载」页打开同一集，在回放前后确认系统均无默认网络。
+
+Android 在后台校验 FlickReels 下载文件的 SHA-256 时，同步记录 MPEG-TS 的视频随机访问点和时间戳。打开已校验的分集时，应用生成仅引用同目录 `.ts` 文件的本地 HLS 字节范围清单。续播或拖动时间轴时，解码器可从目标位置之前的关键帧开始读取。原文件无需转码或复制，删除下载时一并清理清单。[下载队列](../lib/download_queue.dart) · [本地 HLS 索引](../lib/offline_hls.dart)
+
+《少夫人来自东北3》和《十八岁太奶奶驾到，重整家族荣耀第五部》首集的本地清单分别为 2,179 和 1,941 字节。两集通过清单读取的音视频流摘要、包大小和时间戳与原文件一致。使用 FFmpeg `-copyts` 保留源时间戳后，每集在 11 个位置定位，包含 42 ms、5.282 秒和 10 秒分段边界前后。每个位置的连续 3 帧均与顺序解码的对应画面匹配，比较前统一缩放至 96×168。
+
+测试将在线和离线播放画面与片方参考帧比对。对于 FlickReels HLS，先按播放顺序拼接分段，核对总字节数和 SHA-256，再提取参考帧。离线回放还会暂停、拖回片头并恢复播放，再次比对两帧不同的画面。[Android 验收流程](../tool/ci/android-smoke.sh) · [离线回放检查](../tool/ci-rs/src/android/media.rs)
+
+Android 17 x86-64 模拟器上的通用 APK（SHA-256 前 16 位 `6f591c6ca2cbbc32`）通过《少夫人来自东北3》首集断网冷启动回放。暂停并跳至 1:29 后的两张截图分别匹配原片 89.0 秒和 95.0 秒的画面。退出并再次断网冷启动后，截图匹配 101.6 秒和 113.6 秒的画面。两次拖回片头均能继续播放，退出播放器 7 秒后均已释放解码器。
+
+单独核验短剧频道时，在独立模拟器上启动全新安装的应用，确保 `adb`、`curl`、`ffmpeg` 和 `ffprobe` 位于 `PATH` 中，然后运行 `cargo run --locked --manifest-path tool/ci-rs/Cargo.toml --features android-offline -- android-offline hongguo`。将 `hongguo` 换成 `comic` 可核验漫剧频道，省略频道名则核验两个频道。各频道剧单的第一部作品须有可下载且已核验的正片。测试会临时关闭模拟器的 Wi-Fi 和移动数据。
 
 ## 首页推荐
 
@@ -70,13 +84,36 @@ flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true '--name=L
 
 点按画面中央播放或暂停，点按周围区域或按 `C` 显示、隐藏控件。播放时控件闲置 3 秒后收起，缓冲和播放器状态通知不会重新开始计时。暂停、拖动时间轴和打开面板时保留控件，更多菜单与辅助功能操作都提供主动隐藏入口。自动接播保持底栏收起。面板打开期间遇到片尾时，关闭面板后继续接播。[播放状态](../lib/playback.dart) · [播放器控件](../lib/playback_chrome.dart)
 
-Android 真机以红果按需视频起播时，优先使用 `mediacodec` 硬解和 `mediacodec_embed` 直接输出。若起播后只有声音、无法取得画面尺寸，恢复流程可在原有重试额度内切换到通用 GPU 输出。Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显示模式，候选刷新率至少为 60 Hz。暂停或离开前台时撤销请求。最终模式由 Android 决定。[Android 显示模式](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
+Android 真机播放红果按需视频时，优先使用 `mediacodec` 硬解和 `mediacodec_embed` 直接输出。切换清晰度时，播放器在打开新片源前按所选档位调整视频表面尺寸，再从原进度开始解码，避免首帧触发表面重建并重置进度。若起播后只有声音、无法取得画面尺寸，恢复流程可在原有重试额度内切换到通用 GPU 输出。[视频表面](../lib/playback_window.dart) · [片源切换](../lib/playback.dart)
+
+Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显示模式，候选刷新率至少为 60 Hz。暂停或离开前台时撤销请求。最终模式由 Android 决定。[Android 显示模式](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
 
 紧凑竖屏把剧名、选集和时间轴放在底部安全区。右侧操作的触控区域为 48 dp，间距 12 dp，可用高度不足时并入底栏。横屏入口跟随画面下缘。主动切换横屏时优先等待系统窗口旋转，系统锁定方向时在播放器内旋转。横向可用宽度至少 840 dp 且高度至少 480 dp 时，选集使用侧面板。系统报告铰链或半开折痕时，视频和面板落在同一块连续显示区域。[视口](../lib/playback_window.dart) · [面板](../lib/player_sheet.dart)
 
 手机端设置的「权限与功能」可打开系统应用权限页。支持画中画的 Android 设备还可单独控制播放器是否显示小窗入口，并在同一页查看和管理系统授权。系统授权状态在返回应用后刷新。[权限设置](../lib/device_access_settings.dart)
 
 常规切集与切档复用播放器和视频组件。libmpv 关闭磁盘缓存，移动端前向与回看缓存分别为 8 MiB 和 1 MiB，桌面端为 16 MiB 和 4 MiB。移动端 Flutter 图片缓存上限为 48 项和 16 MiB，海报按显示宽度和最高 2.5 倍像素密度估算解码尺寸。解码帧、纹理和平台资源另计。弹幕最多复用 64 份文字排版，在有弹幕显示或即将出现时按屏幕刷新节奏插值。插值窗口最长 400 ms，暂停、缓冲和减少动态效果模式下停止滚动。[播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
+
+在线正片的[预缓冲队列](../lib/playback_prefetch.dart)按实际接播顺序保留至多三集，依次考虑同季、下一季和相关作品。当前进度达到 50% 时，三集的片头目标分别为各自时长的 30%、20%、10%，达到 80% 时增至 50%、40%、30%。队列可在读取媒体块的同时解析下一片源，两类任务各限一个。每块完成后重新检查进度，优先补齐最近一集缺少的部分。切集时播放器接管已准备的会话，后续条目按新顺序复用。若片源仍在解析，最多等待 2 秒再按常规流程打开。
+
+预缓冲不创建额外的解码器。播放器提供缓冲范围时，优先为当前视频保留约 2 秒实际播放时间，已缓冲至片尾时除外。暂停、拖动或当前播放缓冲时停止发起新块请求。待播条目超过 5 分钟后不再复用，进入后台、切换片源清晰度或退出时释放待播缓存。从下载页进入离线播放和单独播放预览片段时不发起预缓冲。
+
+[MP4 时间索引](../rust/src/mp4.rs)根据音视频采样时间和文件偏移计算所需范围。原生端按 256 KiB 块写入匿名临时文件，加密内容保持密文。片方 HLS 按 `EXTINF` 累加至完整分段，播放时从本机读取已缓存分段，其余按需请求。原生端每集临时数据上限为 64 MiB。Web 对允许跨域读取 Range 的 MP4 使用每集最多 32 MiB 的 Blob，交由当前页面的 Service Worker 接续读取。未命中或准备失败时走常规播放流程。[原生实现](../lib/playback_prefetch_native.dart) · [Web 实现](../lib/playback_prefetch_web.dart)
+
+### Android 预缓冲测量
+
+在 Android 17 x86_64 模拟器（720 × 1600，SwiftShader）上使用 1.0.4 通用 Release APK（构建号 6，SHA-256 前 16 位 `b941a91bfe04438e`）以 1080P 播放《极限营救，谁也别碰我女儿》。在同一进程内拖动第 1 集进度条，恢复播放并自动接播第 2 集。下表记录 `dumpsys meminfo` 的 `TOTAL PSS`，以及 `dumpsys media.resource_manager` 中属于该进程的活动视频解码器数量。
+
+| 采样点 | PSS（KiB） | 解码器 |
+| --- | ---: | ---: |
+| 首页 | 159565 | 0 |
+| 第 1 集 0:25 / 2:29，暂停 | 176302 | 1 |
+| 第 1 集 1:45 / 2:29，暂停 | 179906 | 1 |
+| 第 1 集 2:06 / 2:29，暂停 | 179878 | 1 |
+| 第 2 集 0:08 / 2:22，暂停 | 178624 | 1 |
+| 退出播放器 7 秒后 | 179989 | 0 |
+
+播放期间采样到的解码器均为 `c2.goldfish.hevc.decoder`。数据来自单次模拟器运行，包含整个进程的内存，无法单独推算缓存占用或真机硬解性能。
 
 ### Android 真机测量
 
@@ -89,9 +126,19 @@ Android 真机以红果按需视频起播时，优先使用 `mediacodec` 硬解�
 | 1.0.4（2006，`nextjson` 0.1.6，1×） | 235582 | 269098 | 269137 | 272985 | 242390 |
 | 1.0.4（2006，`nextjson` 0.1.6，1.5×） | 230079 | 267372 | 268166 | 266207 | 237201 |
 
-两份 2006 包的 SHA-256 前 16 位分别为 `ae51315e30c1089a`（0.1.5）和 `eaf9722cdf53bc39`（0.1.6）。与 2004 相比，0.1.6 包在 1× 下两次切集后的 PSS 分别低 81.2 和 81.7 MiB，退出后高 5.7 MiB。不同轮次的续播位置、首页与首集采样时刻有差异。另一次冷启动中，0.1.6 包的首页 PSS 在第 7、15、30 秒分别为 227373、197546、196667 KiB，`.apk mmap` 从 71413 降至 38045 KiB。首页比较需固定冷启动后的等待时间。
+表中两个 2006 测量包均在加入同档备用地址前构建。0.1.5 和 0.1.6 包的 SHA-256 前 16 位分别为 `ae51315e30c1089a` 和 `eaf9722cdf53bc39`。以下真机帧间隔和解码器记录也对应 `eaf9722cdf53bc39`。
+
+与 2004 相比，0.1.6 测量包在 1× 下两次切集后的 PSS 分别低 81.2 和 81.7 MiB，退出后高 5.7 MiB。不同轮次的续播位置、首页与首集采样时刻有差异。另一次冷启动中，0.1.6 包的首页 PSS 在第 7、15、30 秒分别为 227373、197546、196667 KiB，`.apk mmap` 从 71413 降至 38045 KiB。首页比较需固定冷启动后的等待时间。
 
 用 `adb -s SERIAL shell dumpsys SurfaceFlinger --latency LAYER` 读取播放器 SurfaceView 的实际呈现时间。0.1.6 包在 1× 下的三段播放样本中，帧间隔中位数均约为 33.2 ms，超过 50.5 ms 的间隔依次为 0/61、0/62、1/61。短时样本只覆盖该机型和片源。[播放集成测试](../integration_test/playback_test.dart) · [布局与手势测试](../test/playback_presentation_test.dart)
+
+### Android 模拟器测量
+
+通用 APK（SHA-256 前 16 位 `6f591c6ca2cbbc32`）在 Android 17 x86-64 模拟器上以 1× 播放《搭讪之王》1080P。冷启动 15 秒后采集首页 PSS，打开分集或切集后等待 12 秒，在播放中采样，随后暂停核对集数。退出播放器后两次采样均无活动解码器。模拟器使用 SwiftShader，`dumpsys meminfo` 的 `Graphics` 项为 0，数据仅用于同一模拟器环境的回归比较。
+
+| 指标 | 首页 | 第 1 集 | 第 2 集 | 返回第 1 集 | 退出 7 秒 | 退出 20 秒 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TOTAL PSS（KiB） | 164162 | 175201 | 175256 | 176525 | 170622 | 169646 |
 
 ## 原生 CENC
 
@@ -105,12 +152,16 @@ Android 真机以红果按需视频起播时，优先使用 `mediacodec` 硬解�
 
 清晰度面板按视频短边标记档位，同时显示宽高。仅列出本集返回的可用规格，单档片源只显示当前尺寸。手动切换必须精确匹配，新片源准备失败时继续使用原片源。后续分集缺档时选下一个较低档，若全部更高则选最低档。退出播放器后清除本次偏好。[片源筛选](../rust/src/hongguo/playback.rs) · [清晰度面板](../lib/video_quality.dart)
 
+准备加密媒体时，若主地址连接中断、超时、文件暂不可用或无法提供所需的字节范围，客户端可尝试一次片方提供的同档备用 HTTPS 地址。每个片源地址仅允许从 `*.qznovelvod.com` 到 `*.bdcgslb.com` 的一次 HTTPS 302 跳转。其他 302 目标不会被访问。每次换地址都重新解析系统代理，并使用新的一次性令牌，所有地址共用 30 秒准备时限。收到 HTTP 403、429 或带 `Retry-After` 的错误响应时，本次准备不会切换地址。已打开的会话始终从同一地址读取数据。[请求与错误分类](../rust/src/http.rs) · [会话管理](../rust/src/hongguo/api.rs)
+
 在 PLK110 上播放《宝鼎少年传》第 1 集时，`adb shell dumpsys media.resource_manager` 显示 1920×1080、1280×720、960×540、854×480 和 640×360 五档均使用 `c2.qti.hevc.decoder`。使用 `nextjson` 0.1.6 的 2006 包逐档切换时保持暂停在 1:51。第 2 集沿用 360P，退出 7 秒后该进程已无活动解码器。重启后再打开第 2 集，清晰度恢复为 1080P，倍速保留为 1.5×。
 
-Windows 在线回归使用《搭讪之王》第 1 集（`7706112726304558105`）和第 2 集，检查暂停切档、播放中切档、准备失败、原会话撤销及下一集沿用选择。运行时需要在线片源提供相应档位。
+在上述模拟器上，`6f591c6ca2cbbc32` 播放《搭讪之王》第 1 集时，依次切到 720P、540P、480P 和 360P，五档均暂停在 0:38。`c2.goldfish.hevc.decoder` 输出尺寸与面板一致，第 2 集沿用 360P，退出 7 秒后该进程已无活动解码器。此前的通用包 `d86ad7b91023dfc2` 在首次切到 480P 失败时保留 540P 的 0:16，重新选择后切换成功。
+
+原生在线回归使用《搭讪之王》第 1 集（`7706112726304558105`）和第 2 集，在 12 秒处暂停并依次切换到 720P、540P、360P，恢复播放后检查切档失败时原片源继续播放、切换到 480P、原会话撤销及下一集沿用选择。另用本机已关闭的代理端口模拟主地址断连，核对 480P 备用地址和会话释放。运行时需保持应用在前台，片源需提供相应档位和备用地址。测试 Android 时，将 `windows` 替换为 `flutter devices` 中的设备标识。
 
 ```powershell
-flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_QUALITY=true '--name=Live Hongguo quality' integration_test/playback_test.dart
+flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_QUALITY=true '--name=Live Hongguo (quality|mirror)' integration_test/playback_test.dart
 ```
 
 原生端将分集列表缓存 12 小时，最多保留 12 部作品。播放进度、收藏和最近搜索记录保存在本机。Web 版使用剧单中的公开预览和已核验片源，清晰度取决于每集提供的媒体文件。
@@ -137,7 +188,7 @@ Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`�
 SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs build/web
 ```
 
-未启用片方正片审计时，Web 工作流在解压后的发行包副本中生成横竖屏样片，重新计算离线资源摘要。Chrome 验证自动接播、双向滑动、选集、暂停切档、续播、下载文件的 SHA-256 和断网重开后的实际解码尺寸。临时副本在测试结束后清理。要在本地复测，将 `sableen-ci` 和支持 `libx264`、AAC 的 FFmpeg 加入 `PATH`。片方正片验收仍需已核验的片方清单。[样片生成](../tool/ci/web-playback.cjs) · [浏览器回归](../tool/ci/web.cjs)
+未启用片方正片审计时，Web 工作流在解压后的发行包副本中生成横竖屏样片，重新计算离线资源摘要。Chrome 在首集的 51% 和 81% 处检查后续三集的字节范围是否连续增长，自动接播后核对第 2 集是否从已缓存的末尾继续请求。测试还覆盖双向滑动、选集、暂停切档、续播、下载文件的 SHA-256 和断网重开后的实际解码尺寸。临时副本在测试结束后清理。要在本地复测，将 `sableen-ci` 和支持 `libx264`、AAC 的 FFmpeg 加入 `PATH`。片方正片验收仍需已核验的片方清单。[样片生成](../tool/ci/web-playback.cjs) · [浏览器回归](../tool/ci/web.cjs)
 
 ```sh
 node tool/ci/web-playback.cjs build/web
@@ -164,7 +215,15 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 
 剧单维护可使用 `--season-metadata` 刷新已核对的系列和季序，使用 `--guest-pages` 更新官网分集入口。对有解码器支持的 SDR ByteVC2 媒体，可以生成 H.264 兼容版本并复核帧数、尺寸和轨道时间。[剧单更新](../tool/refresh_catalogs.py) · [兼容编码转换](../tool/transcode_bytevc2.py)
 
-原生 HLS 回归会检查首集解码、拖动、自动接播以及下载后的完整性。应用使用公开片源时，结果受发行方接口和 CDN 可用性影响。将 `DEVICE` 替换为 `flutter devices` 返回的设备 ID。[播放集成测试](../integration_test/playback_test.dart)
+[预缓冲回归](../test/playback_prefetch_test.dart)覆盖两档进度、跨季与换剧、手动跳集、取消、容量限制及 HLS 重复请求。红果在线测试检查第 1 集播放期间是否按顺序创建第 2 至第 4 集会话、接播时是否复用第 2 集会话，以及退出后四个地址是否均已撤销。耗时从播放完成事件计至首次采样到下一集画面尺寸有效、进度大于零且缓冲结束。将 `DEVICE` 替换为 `flutter devices` 返回的设备 ID。
+
+```sh
+flutter test --no-pub test/playback_prefetch_test.dart
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PREFETCH=true --name="Hongguo reuses" integration_test/playback_test.dart -d DEVICE
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PREFETCH=true --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true --name="Live Hongguo index" integration_test/playback_test.dart -d DEVICE
+```
+
+原生 HLS 回归按发行版本 ID 打开 FlickReels 作品，播放首集至少 12 秒，再跳至片尾前 4 秒。额外传入 `--dart-define=SABLEEN_VERIFY_PREFETCH=true` 可在首集 51% 处再播放 12 秒，并检查接播时是否使用本机缓存清单。测试还检查进度记录、下载校验、并发打开和删除清理。在 Android 上还会核对离线清单只引用已校验的文件。运行时需要发行方接口和 CDN 可用。[播放集成测试](../integration_test/playback_test.dart)
 
 ```sh
 flutter test --no-pub --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name="Guest plays past ten seconds" integration_test/playback_test.dart -d DEVICE

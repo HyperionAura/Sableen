@@ -5,9 +5,9 @@ use nextjson::{NsonDeserialize, NsonSerialize};
 use std::{collections::HashMap, io};
 use zeroize::Zeroizing;
 
-pub(super) type KeyId = [u8; 16];
-pub(super) type Secret = Zeroizing<[u8; 16]>;
-pub(super) type KeySet = HashMap<KeyId, Secret>;
+pub(crate) type KeyId = [u8; 16];
+pub(crate) type Secret = Zeroizing<[u8; 16]>;
+pub(crate) type KeySet = HashMap<KeyId, Secret>;
 const MAX_LICENSE: usize = 16 * 1024;
 
 // Existing FFI callers can also supply an in-memory hexadecimal key map.
@@ -139,7 +139,7 @@ fn post(url: &str, route: &str, ids: &[KeyId]) -> io::Result<KeySet> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cenc::{movie::Movie, source::Source};
+    use crate::{cenc::source::Source, mp4::Movie};
     use courierust::courierust_body::Body;
     use courierust::courierust_http::{request::Request, response::Response};
     use courierust::courierust_server::Server;

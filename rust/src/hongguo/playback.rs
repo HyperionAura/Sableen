@@ -21,6 +21,7 @@ const URL_CONSTANT: &str = concat!(
 
 pub struct Stream {
     pub url: String,
+    pub backup_url: Option<String>,
     pub size: u32,
     pub height: u32,
     pub width: u32,
@@ -130,6 +131,7 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
         let vtype = text_or(meta, item, "vtype");
         let mut stream = Stream {
             url: String::new(),
+            backup_url: None,
             size: number_or(meta, item, "size"),
             height: number_or(meta, item, "vheight"),
             width: number_or(meta, item, "vwidth"),
@@ -145,8 +147,13 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
             let Ok(url) = playback_url(text(item, field), seed) else {
                 continue;
             };
-            if valid_address(&url) {
+            if !valid_address(&url) || url == stream.url {
+                continue;
+            }
+            if stream.url.is_empty() {
                 stream.url = url;
+            } else {
+                stream.backup_url = Some(url);
                 break;
             }
         }
@@ -381,6 +388,23 @@ mod tests {
             (1280, 720, 4096)
         );
         assert_eq!(stream.codec, "h264");
+    }
+
+    #[test]
+    fn keeps_one_distinct_public_mirror_of_the_selected_rendition() {
+        let raw = model(
+            r#"[
+              {"main_url":"https://cdn.example/high","backup_url":"https://cdn.example/high","backup_url_1":"https://127.0.0.1/local","backup_url_2":"https://mirror.example/high","vwidth":1280,"vheight":720},
+              {"main_url":"https://cdn.example/low","backup_url":"http://mirror.example/low","vwidth":854,"vheight":480}
+            ]"#,
+        );
+        let streams = parse(&raw, "12345").unwrap().playable();
+        assert_eq!(streams[0].url, "https://cdn.example/high");
+        assert_eq!(
+            streams[0].backup_url.as_deref(),
+            Some("https://mirror.example/high")
+        );
+        assert!(streams[1].backup_url.is_none());
     }
 
     #[test]

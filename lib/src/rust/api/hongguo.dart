@@ -43,8 +43,8 @@ Future<HongguoSeries> loadHongguoSeries({
   proxyRoute: proxyRoute,
 );
 
-/// Starts the loopback CENC proxy for a resolved session and returns its URL.
-Future<String> startHongguoPlayback({
+/// Starts the loopback proxy or returns the next URL for this representation.
+Future<HongguoMedia> startHongguoPlayback({
   required String token,
   required String proxyRoute,
 }) => RustLib.instance.api.crateApiHongguoStartHongguoPlayback(
@@ -89,6 +89,26 @@ class HongguoEpisode {
           title == other.title &&
           durationMs == other.durationMs &&
           playable == other.playable;
+}
+
+/// A ready player URL, or a validated CDN address requiring a proxy lookup.
+/// Only a pending request has a fresh single-use token.
+class HongguoMedia {
+  final String url;
+  final String? retryToken;
+
+  const HongguoMedia({required this.url, this.retryToken});
+
+  @override
+  int get hashCode => url.hashCode ^ retryToken.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HongguoMedia &&
+          runtimeType == other.runtimeType &&
+          url == other.url &&
+          retryToken == other.retryToken;
 }
 
 /// One resolved Hongguo episode. The content key stays in Rust; `token` is a

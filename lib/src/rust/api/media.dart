@@ -37,3 +37,32 @@ Future<String> openLicensedCencPlayback({
 
 Future<void> closeCencPlayback({required String url}) =>
     RustLib.instance.api.crateApiMediaCloseCencPlayback(url: url);
+
+/// Prepare a range-backed session for an unencrypted, non-fragmented MP4.
+Future<String> openProgressivePlayback({
+  required String source,
+  required int size,
+  required String proxyRoute,
+}) => RustLib.instance.api.crateApiMediaOpenProgressivePlayback(
+  source: source,
+  size: size,
+  proxyRoute: proxyRoute,
+);
+
+/// Fetch at most one block. The caller checks foreground playback between blocks.
+Future<bool> prefetchPlaybackBlock({
+  required String url,
+  required String directory,
+  required int percent,
+}) => RustLib.instance.api.crateApiMediaPrefetchPlaybackBlock(
+  url: url,
+  directory: directory,
+  percent: percent,
+);
+
+/// End offsets covering the first 10, 20, 30, 40 and 50 percent of an MP4.
+Future<Uint32List> mp4PrefixLengths({
+  required List<int> moov,
+  required int size,
+}) =>
+    RustLib.instance.api.crateApiMediaMp4PrefixLengths(moov: moov, size: size);

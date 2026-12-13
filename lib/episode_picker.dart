@@ -11,7 +11,7 @@ import 'player_sheet.dart';
 import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 
-typedef EpisodeChoice = ({Drama season, int index});
+export 'episode_media.dart' show EpisodeChoice;
 
 class EpisodePicker extends StatefulWidget {
   const EpisodePicker({

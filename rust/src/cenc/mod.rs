@@ -1,9 +1,8 @@
-mod license;
-mod movie;
-mod source;
+pub(crate) mod license;
+pub(crate) mod source;
 
 use crate::media_range::byte_range;
-use movie::Movie;
+use crate::mp4::Movie;
 use source::{BLOCK, Source};
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read};
@@ -105,7 +104,21 @@ fn prepare(
     }
     let size = size as usize;
     let source = Source::open(source, size, route)?;
-    let movie = Movie::open(source, size, resolve)?;
+    register(Movie::open(source, size, resolve)?)
+}
+
+pub(crate) fn open_progressive(source: String, size: u32, route: &str) -> io::Result<String> {
+    if !(1..=536_870_912).contains(&size) || !crate::api::library::valid_address(&source) {
+        return Err(io::Error::other("invalid progressive MP4"));
+    }
+    let size = size as usize;
+    register(Movie::progressive(
+        Source::open(source, size, route)?,
+        size,
+    )?)
+}
+
+fn register(movie: Movie) -> io::Result<String> {
     let mut token = [0; 16];
     getrandom::fill(&mut token).map_err(|_| io::Error::other("media session token"))?;
     let path = format!("/{}.mp4", hex::encode(token));
@@ -127,6 +140,21 @@ fn prepare(
             }),
         );
     Ok(url)
+}
+
+pub(crate) fn prefetch(url: &str, directory: &str, percent: u32) -> io::Result<bool> {
+    // Release both registry locks before disk or network I/O. A concurrent close
+    // revokes the URL immediately, even if this last range is still in flight.
+    let session = PROXY
+        .lock()
+        .ok()
+        .and_then(|proxy| {
+            let proxy = proxy.as_ref()?;
+            let path = url.strip_prefix(&proxy.origin)?;
+            proxy.sessions.lock().ok()?.get(path).cloned()
+        })
+        .ok_or_else(|| io::Error::other("closed media session"))?;
+    session.movie.prefetch(directory, percent)
 }
 
 pub(crate) fn close(url: &str) {

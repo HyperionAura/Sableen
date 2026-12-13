@@ -131,6 +131,18 @@ mod tests {
         assert!(heads >= 60);
     }
 
+    fn start_live(token: &str) -> String {
+        let mut token = token.to_owned();
+        for _ in 0..4 {
+            let media = api::start(&token, "DIRECT").expect("CENC proxy");
+            let Some(next) = media.retry_token else {
+                return media.url;
+            };
+            token = next;
+        }
+        panic!("unexpected chain of media redirects");
+    }
+
     #[test]
     #[ignore = "live Hongguo API; set SABLEEN_HONGGUO_LIVE_EPISODE"]
     fn live_anonymous_playback_decodes() {
@@ -148,7 +160,20 @@ mod tests {
             "episode={id} size={} duration={} encrypted={}",
             prepared.size, prepared.duration_ms, prepared.encrypted
         );
-        let url = api::start(&prepared.token, "DIRECT").expect("CENC proxy");
+        let url = start_live(&prepared.token);
+        let directory = tempfile::tempdir().unwrap();
+        for percent in [30, 50] {
+            let start = std::time::Instant::now();
+            let mut steps = 1;
+            while !crate::cenc::prefetch(&url, directory.path().to_str().unwrap(), percent).unwrap()
+            {
+                steps += 1;
+            }
+            println!(
+                "prefix={percent}% steps={steps} elapsed={:?}",
+                start.elapsed()
+            );
+        }
         let ffmpeg = std::env::var("SABLEEN_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
         let output = std::process::Command::new(ffmpeg)
             .args([
@@ -187,7 +212,7 @@ mod tests {
             .expect("set SABLEEN_HONGGUO_LIVE_EPISODE to run the live test");
         let prepared = api::prepare("", &id, "DIRECT", 0).expect("anonymous playback");
         assert!(prepared.encrypted, "expected an encrypted episode");
-        let url = api::start(&prepared.token, "DIRECT").expect("CENC proxy");
+        let url = start_live(&prepared.token);
         let client = courierust::courierust_client::Client::with_config(
             courierust::courierust_client::ClientConfig {
                 max_body: prepared.size as usize + 1,

@@ -42,3 +42,44 @@ pub fn close_cenc_playback(url: String) {
     #[cfg(target_arch = "wasm32")]
     let _ = url;
 }
+
+/// Prepare a range-backed session for an unencrypted, non-fragmented MP4.
+pub fn open_progressive_playback(
+    source: String,
+    size: u32,
+    proxy_route: String,
+) -> Result<String, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::cenc::open_progressive(source, size, &proxy_route).map_err(|e| e.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (source, size, proxy_route);
+        Err("loopback playback requires the native player".into())
+    }
+}
+
+/// Fetch at most one block. The caller checks foreground playback between blocks.
+pub fn prefetch_playback_block(
+    url: String,
+    directory: String,
+    percent: u32,
+) -> Result<bool, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::cenc::prefetch(&url, &directory, percent).map_err(|e| e.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (url, directory, percent);
+        Err("loopback playback requires the native player".into())
+    }
+}
+
+/// End offsets covering the first 10, 20, 30, 40 and 50 percent of an MP4.
+pub fn mp4_prefix_lengths(moov: Vec<u8>, size: u32) -> Result<Vec<u32>, String> {
+    crate::mp4::prefix_lengths(&moov, size as usize)
+        .map(|ends| ends.map(|end| end as u32).to_vec())
+        .map_err(|e| e.to_string())
+}

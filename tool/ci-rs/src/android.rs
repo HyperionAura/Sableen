@@ -1,7 +1,5 @@
-use crate::assets::{read_json, rows, text};
 use anyhow::{Context, Result, bail, ensure};
 use regex_lite::Regex;
-use serde_json::Value;
 use std::{
     env, fs,
     io::Read,
@@ -58,12 +56,15 @@ fn adb(args: &[&str], seconds: u64) -> Result<Vec<u8>> {
 struct Node {
     label: String,
     bounds: String,
+    selected: bool,
 }
 
 fn nodes() -> Result<Vec<Node>> {
     adb(&["shell", "rm", "-f", WINDOW], 10)?;
     adb(&["shell", "uiautomator", "dump", WINDOW], 20)?;
-    let xml = String::from_utf8(adb(&["exec-out", "cat", WINDOW], 10)?)?;
+    // During rapid progress updates UI Automator can exit without a dump.
+    // Use the shell exit status so a missing file is never parsed as XML.
+    let xml = String::from_utf8(adb(&["shell", "cat", WINDOW], 10)?)?;
     Ok(roxmltree::Document::parse(&xml)?
         .descendants()
         .filter(|node| {
@@ -78,16 +79,21 @@ fn nodes() -> Result<Vec<Node>> {
             .trim()
             .to_owned(),
             bounds: node.attribute("bounds").unwrap_or_default().to_owned(),
+            selected: node.attribute("selected") == Some("true"),
         })
         .collect())
 }
 
 fn wait_for(test: impl Fn(&str) -> bool, seconds: u64) -> Result<Node> {
+    wait_for_screen(|items| items.iter().find(|node| test(&node.label)), seconds)
+}
+
+fn wait_for_screen(find: impl Fn(&[Node]) -> Option<&Node>, seconds: u64) -> Result<Node> {
     let start = Instant::now();
     let mut last = Vec::new();
     while start.elapsed() < Duration::from_secs(seconds) {
         if let Ok(current) = nodes() {
-            if let Some(node) = current.iter().find(|node| test(&node.label)) {
+            if let Some(node) = find(&current) {
                 return Ok(node.clone());
             }
             last = current;
@@ -111,7 +117,7 @@ fn tap_at(x: u32, y: u32) -> Result<()> {
     Ok(())
 }
 
-fn tap(node: Node) -> Result<()> {
+fn center(node: &Node) -> Result<(u32, u32)> {
     static BOUNDS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$").unwrap());
     let bounds = BOUNDS
@@ -122,20 +128,36 @@ fn tap(node: Node) -> Result<()> {
     let x2: u32 = bounds[3].parse()?;
     let y2: u32 = bounds[4].parse()?;
     ensure!(x1 < x2 && y1 < y2, "Invalid Android tap bounds");
-    tap_at(x1.midpoint(x2), y1.midpoint(y2))
+    Ok((x1.midpoint(x2), y1.midpoint(y2)))
 }
 
-fn first_title(key: &str) -> Result<Value> {
-    let catalog = read_json(format!("assets/catalogs/{key}.json"))?;
-    rows(&catalog["dramas"])?
-        .first()
-        .cloned()
-        .context("Empty Android catalog")
+fn tap(node: Node) -> Result<()> {
+    let (x, y) = center(&node)?;
+    tap_at(x, y)
 }
 
-fn find_title(category: &str, title: &str) -> Result<Node> {
-    tap(wait_for(|label| label == category, 60)?)?;
-    wait_for(|label| label.lines().any(|line| line == title), 60)
+fn card_category(node: &Node) -> Option<&str> {
+    let (badge, details) = node.label.split_once('\n')?;
+    let category = badge.split(" · ").next()?;
+    (!details.trim().is_empty() && CATEGORIES.iter().any(|(name, _)| *name == category))
+        .then_some(category)
+}
+
+// The first visible row varies with the chart, local history and refresh seed.
+// Check the selected chip and the resulting cards in the same UI snapshot.
+fn wait_for_channel(label: &str) -> Result<()> {
+    wait_for_screen(
+        |items| {
+            let chip = items
+                .iter()
+                .find(|node| node.selected && node.label == label)?;
+            let mut categories = items.iter().filter_map(card_category).peekable();
+            categories.peek()?;
+            (label == "猜你喜欢" || categories.all(|category| category == label)).then_some(chip)
+        },
+        60,
+    )?;
+    Ok(())
 }
 
 fn diagnostic() -> Result<()> {
@@ -150,9 +172,10 @@ fn diagnostic() -> Result<()> {
 
 pub fn catalog() -> Result<()> {
     let result = (|| {
+        wait_for_channel("猜你喜欢")?;
         for (label, key) in CATEGORIES {
-            let title = first_title(key)?;
-            find_title(label, text(&title, "title")?)?;
+            tap(wait_for(|name| name == label, 60)?)?;
+            wait_for_channel(label)?;
             println!("Installed APK displays the {key} catalog");
         }
         Ok(())

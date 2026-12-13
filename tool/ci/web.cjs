@@ -13,6 +13,7 @@ const mime = {
   ".json": "application/json",
 };
 let disconnected = false;
+const mediaRanges = new Map();
 const server = http.createServer((req, res) => {
   if (disconnected) {
     req.socket.destroy();
@@ -31,6 +32,8 @@ const server = http.createServer((req, res) => {
     return;
   }
   const size = fs.statSync(file).size;
+  const ranges = mediaRanges.get(pathname);
+  if (ranges) ranges.push(req.headers.range);
   const headers = {
     "Content-Type": mime[path.extname(file)] || "application/octet-stream",
     "Content-Length": size,
@@ -249,6 +252,37 @@ async function checkOnlineDiscovery(browser, url) {
   }
 }
 
+// The fixture is a fast-start MP4. Count the ranges received by the actual
+// origin so a worker cache hit cannot be confused with a second download.
+async function checkStagedRanges(element, upcoming) {
+  const endOffsets = () => upcoming.map(key => {
+    let offset = 0;
+    for (const range of mediaRanges.get(key)) {
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      assert(match, `Expected a bounded prefetch range, got ${range}`);
+      assert.equal(Number(match[1]), offset, 'Duplicate or missing media bytes');
+      offset = Number(match[2]) + 1;
+    }
+    return offset;
+  });
+  assert.deepEqual(endOffsets(), [0, 0, 0]);
+  let previous = [0, 0, 0];
+  for (const fraction of [0.51, 0.81]) {
+    await element.evaluate((v, value) => { v.currentTime = v.duration * value; }, fraction);
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      const ends = endOffsets();
+      if (ends.every((end, i) => end > previous[i])) {
+        previous = ends;
+        break;
+      }
+      assert(Date.now() < deadline, `No prefix growth at ${fraction}: ${ends}`);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+  return previous[0];
+}
+
 async function checkEpisodeTransition(browser, url, drama, renditions) {
   const episodes = fullEpisodes(drama);
   const index = episodes.findIndex(Boolean);
@@ -256,7 +290,12 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     index >= 0 && episodes[index + 1],
     `Two consecutive full episodes are needed to verify autoplay for ${drama.title}`,
   );
+  const upcoming = process.env.SABLEEN_VERIFY_PREFETCH === 'true'
+    ? episodes.slice(index + 1, index + 4)
+        .map(e => new URL(playbackSource(e, renditions, url)).pathname)
+    : [];
   const context = await browser.newContext();
+  for (const key of upcoming) mediaRanges.set(key, []);
   try {
     const page = await context.newPage();
     await page.goto(url);
@@ -273,6 +312,7 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     const original = await element.evaluate((v) => v.currentSrc);
     assert.equal(original, playbackSource(episodes[index], renditions, url));
     const next = playbackSource(episodes[index + 1], renditions, url);
+    const prefix = upcoming.length ? await checkStagedRanges(element, upcoming) : 0;
     // Trigger the real ended event and observe the next source playing in the same view.
     await element.evaluate((v) => {
       v.currentTime = v.duration - 0.5;
@@ -286,6 +326,18 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
         element.currentTime > 0.25,
       { element, next },
     );
+    if (prefix) {
+      const ranges = mediaRanges.get(upcoming[0]);
+      const tail = `bytes=${prefix}-${episodes[index + 1].bytes - 1}`;
+      const deadline = Date.now() + 5000;
+      while (!ranges.includes(tail) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal(ranges.filter(r => r?.startsWith('bytes=0-')).length, 1);
+      assert.equal(ranges.at(-1), tail, 'Playback did not continue at the cached boundary');
+      console.log('Verified three staged prefixes and autoplay after', prefix, 'cached bytes.');
+      mediaRanges.clear();
+    }
     const { width, height } = await page.evaluate(() => ({
       width: innerWidth,
       height: innerHeight,
@@ -346,6 +398,7 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
       { element, original },
     );
   } finally {
+    mediaRanges.clear();
     await context.close();
   }
 }

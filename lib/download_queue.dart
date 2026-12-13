@@ -11,10 +11,10 @@ import 'src/rust/api/library.dart';
 import 'native_stream.dart';
 import 'download_status.dart';
 import 'episode_media.dart';
+import 'offline_hls.dart';
 import 'publisher_stream.dart';
 export 'download_status.dart';
-export 'native_stream.dart'
-    show mediaUrl, prefetchableMedia, prepareCencPlayback;
+export 'native_stream.dart' show mediaUrl, prepareCencPlayback;
 
 class EpisodeDownload {
   EpisodeDownload(this.title, this.episode);
@@ -39,6 +39,34 @@ class _BadResponse implements Exception {
   String toString() => 'HTTP $status';
 }
 
+class _VerifiedFile {
+  _VerifiedFile(this.path, this._playlist);
+
+  final String path;
+  String? _playlist;
+  Future<String>? _preparing;
+
+  // Concurrent opens share a single atomic write. Only byte ranges generated
+  // from the verified file are ever passed to the local HLS demuxer.
+  Future<String> playbackPath() => _preparing ??= _prepare();
+
+  Future<String> _prepare() async {
+    final playlist = _playlist;
+    if (playlist == null) return path;
+    final manifest = File('$path.m3u8');
+    final temp = File('${manifest.path}.tmp');
+    try {
+      await temp.writeAsString(playlist);
+      await temp.rename(manifest.path);
+      _playlist = null;
+      return manifest.path;
+    } on FileSystemException {
+      _preparing = null;
+      return path;
+    }
+  }
+}
+
 class DownloadQueue extends ChangeNotifier {
   DownloadQueue({
     this.directory = getApplicationSupportDirectory,
@@ -48,7 +76,7 @@ class DownloadQueue extends ChangeNotifier {
   final Future<String> Function(Uri) route;
   final jobs = <String, EpisodeDownload>{};
   final _waiting = <EpisodeDownload>[];
-  final _verified = <String, (DateTime, DateTime, Future<bool>)>{};
+  final _verified = <String, (DateTime, DateTime, Future<_VerifiedFile?>)>{};
   int _running = 0;
   bool paused = false;
   Future<void> _verification = Future.value();
@@ -65,7 +93,13 @@ class DownloadQueue extends ChangeNotifier {
     );
   }
 
-  Future<String?> localPath(Episode episode) async {
+  Future<String?> localPath(Episode episode) async =>
+      (await _verifiedFile(episode))?.path;
+
+  Future<String?> playbackPath(Episode episode) async =>
+      (await _verifiedFile(episode))?.playbackPath();
+
+  Future<_VerifiedFile?> _verifiedFile(Episode episode) async {
     if (episode.bytes == null || episode.sha256 == null) return null;
     final file = await _target(episode);
     final stat = await file.stat();
@@ -77,12 +111,16 @@ class DownloadQueue extends ChangeNotifier {
     if (record == null ||
         record.$1 != stat.modified ||
         record.$2 != stat.changed) {
-      final check = compute(_matchesHash, (file, episode.sha256!));
+      final check = compute(_verify, (
+        file,
+        episode.sha256!,
+        episode.durationMs,
+      ));
       record = (stat.modified, stat.changed, check);
       _verified[file.path] = record;
     }
     try {
-      return await record.$3 ? file.path : null;
+      return await record.$3;
     } catch (_) {
       if (_verified[file.path] == record) _verified.remove(file.path);
       rethrow;
@@ -91,8 +129,18 @@ class DownloadQueue extends ChangeNotifier {
 
   void releasePath(String? path) {}
 
-  static Future<bool> _matchesHash((File, String) input) async =>
-      (await sha256.bind(input.$1.openRead()).first).toString() == input.$2;
+  static Future<_VerifiedFile?> _verify((File, String, int?) input) async {
+    final (file, hash, duration) = input;
+    final index = Platform.isAndroid && file.path.endsWith('.ts')
+        ? OfflineHlsIndex()
+        : null;
+    final bytes = file.openRead();
+    final digest = await sha256
+        .bind(index == null ? bytes : bytes.map(index.add))
+        .first;
+    if (digest.toString() != hash) return null;
+    return _VerifiedFile(file.path, index?.playlist(hash, duration ?? 0));
+  }
 
   Future<void> restore(List<Drama> catalog) async {
     final root = Directory('${(await directory()).path}/episodes');
@@ -162,6 +210,13 @@ class DownloadQueue extends ChangeNotifier {
       try {
         if (job.state == DownloadState.saved && await file.exists()) {
           await file.delete();
+        }
+        _verified.remove(file.path);
+        if (file.path.endsWith('.ts')) {
+          for (final suffix in ['.m3u8', '.m3u8.tmp']) {
+            final manifest = File('${file.path}$suffix');
+            if (await manifest.exists()) await manifest.delete();
+          }
         }
         if (job.parts != null && await job.parts!.exists()) {
           await job.parts!.delete(recursive: true);
@@ -392,7 +447,13 @@ class DownloadQueue extends ChangeNotifier {
           job.episode.durationMs!,
         );
         _active(job, generation);
-        return await _downloadSegments(job, generation, client, segments, work);
+        return await _downloadSegments(
+          job,
+          generation,
+          client,
+          segments.map((s) => Uri.parse(s.url)).toList(growable: false),
+          work,
+        );
       }
       final size = job.episode.bytes!;
       final split =

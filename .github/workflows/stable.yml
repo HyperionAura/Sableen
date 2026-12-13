@@ -278,8 +278,8 @@ jobs:
           cp tool/ci/flutter-gradle-repositories.gradle "$init_dir/sableen-flutter-repositories.gradle"
           log="$RUNNER_TEMP/android-release-build.log"
           for delay in 20 60 0; do
-            # Flutter 3.47 skips registrant regeneration with --no-pub. The
-            # setup step generated a debug registrant that includes test plugins.
+            # Regenerate the plugin registrant for release. The debug registrant
+            # from setup includes the integration test plugin.
             if flutter build apk --release 2>&1 | tee "$log"; then
               break
             fi

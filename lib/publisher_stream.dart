@@ -10,8 +10,9 @@ import 'publisher_sources.dart';
 bool isPublisherEpisode(Episode episode) =>
     episode.url.startsWith('https://www.flickreels.net/');
 
-// Use Android's trusted certificates for the publisher's HTTPS connection.
-Future<String> _androidText(
+// Use the same system proxy and trust store as the HLS segment reader. Keep
+// transport failures separate from invalid playlists so playback can retry.
+Future<String> _publisherText(
   Uri uri,
   String proxy,
   String accept,
@@ -81,27 +82,17 @@ Future<Uri> publisherPlaylist(String proxy, Episode episode) async {
     throw const FormatException('Missing publisher episode duration');
   }
   try {
-    if (Platform.isAndroid) {
-      final html = await _androidText(
-        Uri.parse(episode.url),
-        proxy,
-        'text/html',
-        2 << 20,
-      );
-      return Uri.parse(
-        await parsePublisherPlaylist(
-          html: html,
-          expectedName: expectedName,
-          durationMs: durationMs,
-        ),
-      );
-    }
+    final html = await _publisherText(
+      Uri.parse(episode.url),
+      proxy,
+      'text/html',
+      2 << 20,
+    );
     return Uri.parse(
-      await fetchPublisherPlaylist(
-        page: episode.url,
+      await parsePublisherPlaylist(
+        html: html,
         expectedName: expectedName,
         durationMs: durationMs,
-        proxyRoute: proxy,
       ),
     );
   } on TimeoutException {
@@ -113,7 +104,7 @@ Future<Uri> publisherPlaylist(String proxy, Episode episode) async {
   }
 }
 
-Future<List<Uri>> publisherSegments(
+Future<List<PublisherSegment>> publisherSegments(
   String proxy,
   Uri playlist,
   int durationMs,
@@ -128,18 +119,11 @@ Future<List<Uri>> publisherSegments(
         !playlist.path.endsWith('.m3u8')) {
       throw const FormatException('Invalid publisher playlist URL');
     }
-    final segments = Platform.isAndroid
-        ? await parsePublisherSegments(
-            text: await _androidText(playlist, proxy, '*/*', 256 << 10),
-            playlist: playlist.toString(),
-            durationMs: durationMs,
-          )
-        : await fetchPublisherSegments(
-            playlist: playlist.toString(),
-            durationMs: durationMs,
-            proxyRoute: proxy,
-          );
-    return segments.map(Uri.parse).toList(growable: false);
+    return await parsePublisherSegments(
+      text: await _publisherText(playlist, proxy, '*/*', 256 << 10),
+      playlist: playlist.toString(),
+      durationMs: durationMs,
+    );
   } on TimeoutException {
     rethrow;
   } on IOException {

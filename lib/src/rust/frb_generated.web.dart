@@ -49,7 +49,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Episode dco_decode_episode(dynamic raw);
 
   @protected
+  double dco_decode_f_64(dynamic raw);
+
+  @protected
   HongguoEpisode dco_decode_hongguo_episode(dynamic raw);
+
+  @protected
+  HongguoMedia dco_decode_hongguo_media(dynamic raw);
 
   @protected
   HongguoPlayback dco_decode_hongguo_playback(dynamic raw);
@@ -88,6 +94,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<HongguoQuality> dco_decode_list_hongguo_quality(dynamic raw);
 
   @protected
+  Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -101,6 +110,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PublicTitle> dco_decode_list_public_title(dynamic raw);
+
+  @protected
+  List<PublisherSegment> dco_decode_list_publisher_segment(dynamic raw);
 
   @protected
   List<VideoEncoding> dco_decode_list_video_encoding(dynamic raw);
@@ -131,6 +143,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PublicTitle dco_decode_public_title(dynamic raw);
+
+  @protected
+  PublisherSegment dco_decode_publisher_segment(dynamic raw);
 
   @protected
   SearchHistoryAction dco_decode_search_history_action(dynamic raw);
@@ -169,7 +184,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Episode sse_decode_episode(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
   HongguoEpisode sse_decode_hongguo_episode(SseDeserializer deserializer);
+
+  @protected
+  HongguoMedia sse_decode_hongguo_media(SseDeserializer deserializer);
 
   @protected
   HongguoPlayback sse_decode_hongguo_playback(SseDeserializer deserializer);
@@ -212,6 +233,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -227,6 +251,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PublicTitle> sse_decode_list_public_title(SseDeserializer deserializer);
+
+  @protected
+  List<PublisherSegment> sse_decode_list_publisher_segment(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<VideoEncoding> sse_decode_list_video_encoding(
@@ -261,6 +290,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PublicTitle sse_decode_public_title(SseDeserializer deserializer);
+
+  @protected
+  PublisherSegment sse_decode_publisher_segment(SseDeserializer deserializer);
 
   @protected
   SearchHistoryAction sse_decode_search_history_action(
@@ -301,10 +333,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_episode(Episode self, SseSerializer serializer);
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_hongguo_episode(
     HongguoEpisode self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_hongguo_media(HongguoMedia self, SseSerializer serializer);
 
   @protected
   void sse_encode_hongguo_playback(
@@ -361,6 +399,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_32_strict(
+    Uint32List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -381,6 +425,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_public_title(
     List<PublicTitle> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_publisher_segment(
+    List<PublisherSegment> self,
     SseSerializer serializer,
   );
 
@@ -422,6 +472,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_public_title(PublicTitle self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_publisher_segment(
+    PublisherSegment self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_search_history_action(

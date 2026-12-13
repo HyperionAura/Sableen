@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2107748651;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -920905618;
 
 // Section: executor
 
@@ -513,6 +513,40 @@ fn wire__crate__api__hongguo__load_hongguo_series_impl(
         },
     )
 }
+fn wire__crate__api__media__mp4_prefix_lengths_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "mp4_prefix_lengths",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_moov = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_size = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::media::mp4_prefix_lengths(api_moov, api_size)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__media__open_cenc_playback_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -590,6 +624,45 @@ fn wire__crate__api__media__open_licensed_cenc_playback_impl(
                         api_license_url,
                         api_media_route,
                         api_license_route,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__media__open_progressive_playback_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "open_progressive_playback",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_source = <String>::sse_decode(&mut deserializer);
+            let api_size = <u32>::sse_decode(&mut deserializer);
+            let api_proxy_route = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::media::open_progressive_playback(
+                        api_source,
+                        api_size,
+                        api_proxy_route,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -767,6 +840,45 @@ fn wire__crate__api__theater__parse_publisher_segments_impl(
                         api_text,
                         api_playlist,
                         api_duration_ms,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__media__prefetch_playback_block_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "prefetch_playback_block",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_url = <String>::sse_decode(&mut deserializer);
+            let api_directory = <String>::sse_decode(&mut deserializer);
+            let api_percent = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::media::prefetch_playback_block(
+                        api_url,
+                        api_directory,
+                        api_percent,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1134,6 +1246,13 @@ impl SseDecode for crate::api::library::Episode {
     }
 }
 
+impl SseDecode for f64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_f64::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for crate::api::hongguo::HongguoEpisode {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1148,6 +1267,18 @@ impl SseDecode for crate::api::hongguo::HongguoEpisode {
             title: var_title,
             duration_ms: var_durationMs,
             playable: var_playable,
+        };
+    }
+}
+
+impl SseDecode for crate::api::hongguo::HongguoMedia {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_url = <String>::sse_decode(deserializer);
+        let mut var_retryToken = <Option<String>>::sse_decode(deserializer);
+        return crate::api::hongguo::HongguoMedia {
+            url: var_url,
+            retry_token: var_retryToken,
         };
     }
 }
@@ -1314,6 +1445,18 @@ impl SseDecode for Vec<crate::api::hongguo::HongguoQuality> {
     }
 }
 
+impl SseDecode for Vec<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<u32>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1359,6 +1502,20 @@ impl SseDecode for Vec<crate::api::discovery::PublicTitle> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::discovery::PublicTitle>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::theater::PublisherSegment> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::theater::PublisherSegment>::sse_decode(
                 deserializer,
             ));
         }
@@ -1518,6 +1675,18 @@ impl SseDecode for crate::api::discovery::PublicTitle {
     }
 }
 
+impl SseDecode for crate::api::theater::PublisherSegment {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_url = <String>::sse_decode(deserializer);
+        let mut var_seconds = <f64>::sse_decode(deserializer);
+        return crate::api::theater::PublisherSegment {
+            url: var_url,
+            seconds: var_seconds,
+        };
+    }
+}
+
 impl SseDecode for crate::api::theater::SearchHistoryAction {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1625,47 +1794,57 @@ fn pde_ffi_dispatcher_primary_impl(
         13 => {
             wire__crate__api__hongguo__load_hongguo_series_impl(port, ptr, rust_vec_len, data_len)
         }
-        14 => wire__crate__api__media__open_cenc_playback_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__media__open_licensed_cenc_playback_impl(
+        14 => wire__crate__api__media__mp4_prefix_lengths_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__media__open_cenc_playback_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__media__open_licensed_cenc_playback_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        16 => wire__crate__api__library__pack_history_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__library__parse_catalog_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__theater__parse_danmaku_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__theater__parse_publisher_playlist_impl(
+        17 => wire__crate__api__media__open_progressive_playback_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        20 => wire__crate__api__theater__parse_publisher_segments_impl(
+        18 => wire__crate__api__library__pack_history_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__library__parse_catalog_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__theater__parse_danmaku_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__theater__parse_publisher_playlist_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        21 => wire__crate__api__library__recommendations_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__hongguo__resolve_hongguo_playback_impl(
+        22 => wire__crate__api__theater__parse_publisher_segments_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        23 => wire__crate__api__hongguo__search_hongguo_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__hongguo__start_hongguo_playback_impl(
+        23 => {
+            wire__crate__api__media__prefetch_playback_block_impl(port, ptr, rust_vec_len, data_len)
+        }
+        24 => wire__crate__api__library__recommendations_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__hongguo__resolve_hongguo_playback_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        25 => wire__crate__api__library__unpack_history_impl(port, ptr, rust_vec_len, data_len),
-        26 => {
+        26 => wire__crate__api__hongguo__search_hongguo_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__hongguo__start_hongguo_playback_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        28 => wire__crate__api__library__unpack_history_impl(port, ptr, rust_vec_len, data_len),
+        29 => {
             wire__crate__api__theater__update_search_history_impl(port, ptr, rust_vec_len, data_len)
         }
-        27 => wire__crate__api__library__valid_address_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__library__valid_address_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1797,6 +1976,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::hongguo::HongguoEpisode>
     for crate::api::hongguo::HongguoEpisode
 {
     fn into_into_dart(self) -> crate::api::hongguo::HongguoEpisode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::hongguo::HongguoMedia {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.url.into_into_dart().into_dart(),
+            self.retry_token.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::hongguo::HongguoMedia
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::hongguo::HongguoMedia>
+    for crate::api::hongguo::HongguoMedia
+{
+    fn into_into_dart(self) -> crate::api::hongguo::HongguoMedia {
         self
     }
 }
@@ -2012,6 +2212,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::discovery::PublicTitle>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::theater::PublisherSegment {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.url.into_into_dart().into_dart(),
+            self.seconds.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::theater::PublisherSegment
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::theater::PublisherSegment>
+    for crate::api::theater::PublisherSegment
+{
+    fn into_into_dart(self) -> crate::api::theater::PublisherSegment {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::theater::SearchHistoryAction {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -2121,6 +2342,13 @@ impl SseEncode for crate::api::library::Episode {
     }
 }
 
+impl SseEncode for f64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_f64::<NativeEndian>(self).unwrap();
+    }
+}
+
 impl SseEncode for crate::api::hongguo::HongguoEpisode {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2129,6 +2357,14 @@ impl SseEncode for crate::api::hongguo::HongguoEpisode {
         <String>::sse_encode(self.title, serializer);
         <u32>::sse_encode(self.duration_ms, serializer);
         <bool>::sse_encode(self.playable, serializer);
+    }
+}
+
+impl SseEncode for crate::api::hongguo::HongguoMedia {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.url, serializer);
+        <Option<String>>::sse_encode(self.retry_token, serializer);
     }
 }
 
@@ -2250,6 +2486,16 @@ impl SseEncode for Vec<crate::api::hongguo::HongguoQuality> {
     }
 }
 
+impl SseEncode for Vec<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <u32>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2286,6 +2532,16 @@ impl SseEncode for Vec<crate::api::discovery::PublicTitle> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::discovery::PublicTitle>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::theater::PublisherSegment> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::theater::PublisherSegment>::sse_encode(item, serializer);
         }
     }
 }
@@ -2393,6 +2649,14 @@ impl SseEncode for crate::api::discovery::PublicTitle {
         <Option<u32>>::sse_encode(self.episode_count, serializer);
         <Vec<String>>::sse_encode(self.guest_keys, serializer);
         <bool>::sse_encode(self.comic, serializer);
+    }
+}
+
+impl SseEncode for crate::api::theater::PublisherSegment {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.url, serializer);
+        <f64>::sse_encode(self.seconds, serializer);
     }
 }
 

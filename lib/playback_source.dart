@@ -18,9 +18,11 @@ class PlaybackSource {
     this.url, {
     this.qualities = const [],
     this.selected = 0,
+    this.bytes,
   });
 
   final String url;
   final List<HongguoQuality> qualities;
   final int selected;
+  final int? bytes;
 }

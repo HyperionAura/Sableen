@@ -1,9 +1,9 @@
-use crate::{api::library::valid_address, http::routed_clients};
+use crate::api::library::valid_address;
+use crate::http::{can_try_mirror, request_range, routed_clients};
 use courierust::courierust_bytes::Bytes;
 use courierust::courierust_client::Client;
-use courierust::courierust_http::method::Method;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -14,14 +14,20 @@ struct CachedBlock {
     data: Bytes,
 }
 
-pub(super) struct Remote {
+struct Prefix {
+    file: File,
+    len: usize,
+}
+
+pub(crate) struct Remote {
     client: Client,
     url: String,
     etag: Option<String>,
     blocks: [Mutex<Option<CachedBlock>>; 4],
+    prefix: Mutex<Option<Prefix>>,
 }
 
-pub(super) enum Source {
+pub(crate) enum Source {
     File(Mutex<File>),
     Https(Box<Remote>),
 }
@@ -38,19 +44,64 @@ impl Source {
         if !valid_address(&source) {
             return Err(io::Error::other("expected a publisher HTTPS URL"));
         }
+        let mut last = None;
         for client in routed_clients(route) {
-            if let Ok((prefix, etag)) = fetch(&client, &source, size, 0, size.min(4096), None) {
-                let mut remote = Remote::new(client, source, etag);
-                remote.blocks[0] = Mutex::new(Some(CachedBlock {
-                    start: 0,
-                    data: prefix,
-                }));
-                return Ok(Self::Https(Box::new(remote)));
-            }
+            let (prefix, etag) = match fetch(&client, &source, size, 0, size.min(4096), None) {
+                Ok(result) => result,
+                Err(error) if can_try_mirror(&error) => {
+                    last = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let mut remote = Remote::new(client, source, etag);
+            remote.blocks[0] = Mutex::new(Some(CachedBlock {
+                start: 0,
+                data: prefix,
+            }));
+            return Ok(Self::Https(Box::new(remote)));
         }
-        Err(io::Error::other(
-            "publisher did not return the requested byte range",
-        ))
+        Err(last.unwrap_or_else(|| io::Error::other("no supported system proxy route")))
+    }
+
+    pub fn prefetch(&self, size: usize, end: usize, directory: &str) -> io::Result<bool> {
+        let Self::Https(remote) = self else {
+            return Ok(true);
+        };
+        // Cache upstream bytes only. Content keys and decrypted media never
+        // leave the session. The OS removes this file on close or process exit.
+        let lock = || {
+            remote
+                .prefix
+                .lock()
+                .map_err(|_| io::Error::other("prefix lock"))
+        };
+        let start = {
+            let mut prefix = lock()?;
+            if prefix.is_none() {
+                *prefix = Some(Prefix {
+                    file: tempfile::tempfile_in(directory)?,
+                    len: 0,
+                });
+            }
+            prefix.as_ref().unwrap().len
+        };
+        let target = end.next_multiple_of(BLOCK).min(size).min(64 << 20);
+        if start >= target {
+            return Ok(true);
+        }
+        let mut bytes = vec![0; BLOCK.min(target - start)];
+        remote.read_upstream(size, start, &mut bytes)?;
+        let mut guard = lock()?;
+        let prefix = guard
+            .as_mut()
+            .ok_or_else(|| io::Error::other("prefix unavailable"))?;
+        if prefix.len == start {
+            prefix.file.seek(SeekFrom::Start(start as u64))?;
+            prefix.file.write_all(&bytes)?;
+            prefix.len += bytes.len();
+        }
+        Ok(prefix.len >= target)
     }
 
     pub fn read(&self, size: usize, start: usize, buffer: &mut [u8]) -> io::Result<()> {
@@ -78,10 +129,27 @@ impl Remote {
             url,
             etag,
             blocks: Default::default(),
+            prefix: Mutex::new(None),
         }
     }
 
-    fn read(&self, size: usize, mut pos: usize, mut out: &mut [u8]) -> io::Result<()> {
+    fn read(&self, size: usize, pos: usize, out: &mut [u8]) -> io::Result<()> {
+        let mut copied = 0;
+        if let Ok(mut guard) = self.prefix.lock()
+            && let Some(prefix) = guard.as_mut()
+        {
+            let count = out.len().min(prefix.len.saturating_sub(pos));
+            if count > 0
+                && prefix.file.seek(SeekFrom::Start(pos as u64)).is_ok()
+                && prefix.file.read_exact(&mut out[..count]).is_ok()
+            {
+                copied = count;
+            }
+        }
+        self.read_upstream(size, pos + copied, &mut out[copied..])
+    }
+
+    fn read_upstream(&self, size: usize, mut pos: usize, mut out: &mut [u8]) -> io::Result<()> {
         while !out.is_empty() {
             let index = pos / BLOCK;
             let start = index * BLOCK;
@@ -132,20 +200,9 @@ fn fetch(
         return Err(io::Error::other("invalid upstream range"));
     }
     let range = format!("{start}-{}", start + len - 1);
-    let mut req = client
-        .request(url, Method::GET)
-        .header("range", format!("bytes={range}"))
-        .header("cache-control", "no-store")
-        .header("accept-encoding", "identity");
-    if let Some(tag) = etag {
-        req = req.header("if-match", tag);
-    }
-    let response = req
-        .send()
-        .map_err(|_| io::Error::other("publisher request failed"))?;
+    let response = request_range(client, url, &range, etag)?;
     let header = |name: &str| response.headers.get(name).and_then(|h| h.to_str().ok());
-    if response.status.as_u16() != 206
-        || header("content-range") != Some(&format!("bytes {range}/{size}"))
+    if header("content-range") != Some(&format!("bytes {range}/{size}"))
         || header("content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
     {
         return Err(io::Error::other("invalid publisher range response"));
@@ -161,7 +218,10 @@ fn fetch(
         .collect_limited(len)
         .map_err(|_| io::Error::other("invalid publisher body"))?;
     if body.len() != len {
-        return Err(io::Error::other("short publisher range"));
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short publisher range",
+        ));
     }
     Ok((body, tag))
 }
@@ -169,8 +229,8 @@ fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cenc::movie::Movie;
     use crate::media_range::byte_range;
+    use crate::mp4::Movie;
     use courierust::courierust_body::Body;
     use courierust::courierust_http::{request::Request, response::Response};
     use courierust::courierust_server::Server;
@@ -178,6 +238,61 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn prefetch_extends_the_encrypted_prefix_and_replays_after_ram_eviction() {
+        let size = BLOCK * 9;
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test.mp4", server.local_addr().unwrap());
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let observed = ranges.clone();
+        let server = server
+            .serve_background(move |req: Request<Body>| {
+                let range = req.headers.get("range").unwrap().to_str().unwrap();
+                let (lo, hi) = byte_range(range, size as u64).unwrap();
+                observed.lock().unwrap().push(lo as usize);
+                let mut reply = Response::with_status(206.into());
+                reply.headers.insert(
+                    "content-range".into(),
+                    format!("bytes {lo}-{hi}/{size}").into(),
+                );
+                reply.headers.insert("etag".into(), "\"v1\"".into());
+                reply.body = vec![(lo as usize / BLOCK) as u8; (hi - lo + 1) as usize].into();
+                reply
+            })
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let directory = cache.path().to_str().unwrap();
+        let source = Source::Https(Box::new(Remote::new(
+            Client::new(),
+            url,
+            Some("\"v1\"".into()),
+        )));
+        for blocks in [3, 3, 6] {
+            while !source
+                .prefetch(size, blocks * BLOCK - 3, directory)
+                .unwrap()
+            {}
+            assert_eq!(ranges.lock().unwrap().len(), blocks);
+        }
+        let mut bytes = vec![0; BLOCK * 6];
+        source.read(size, 0, &mut bytes).unwrap();
+        for (i, chunk) in bytes.as_chunks::<BLOCK>().0.iter().enumerate() {
+            assert!(chunk.iter().all(|&byte| byte as usize == i));
+        }
+        assert_eq!(ranges.lock().unwrap().len(), 6);
+        let mut crossing = [0; 8];
+        source.read(size, 6 * BLOCK - 4, &mut crossing).unwrap();
+        assert_eq!(crossing, [5, 5, 5, 5, 6, 6, 6, 6]);
+        assert_eq!(
+            *ranges.lock().unwrap(),
+            (0..7).map(|i| i * BLOCK).collect::<Vec<_>>()
+        );
+        drop(source);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+        server.stop();
+        server.join().unwrap();
+    }
 
     #[test]
     fn seeks_over_upstream_ranges_and_checks_the_representation() {

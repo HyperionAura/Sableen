@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `decimal_digits`, `duration_seconds`, `public_media_url`, `publisher_page_url`, `publisher_url`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `nextdecode_into`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `eq`, `fmt`, `nextdecode_into`
 
 Future<List<String>> updateSearchHistory({
   required List<String> history,
@@ -35,7 +35,7 @@ Future<String> fetchPublisherPlaylist({
   proxyRoute: proxyRoute,
 );
 
-Future<List<String>> fetchPublisherSegments({
+Future<List<PublisherSegment>> fetchPublisherSegments({
   required String playlist,
   required int durationMs,
   required String proxyRoute,
@@ -55,7 +55,7 @@ Future<String> parsePublisherPlaylist({
   durationMs: durationMs,
 );
 
-Future<List<String>> parsePublisherSegments({
+Future<List<PublisherSegment>> parsePublisherSegments({
   required String text,
   required String playlist,
   required int durationMs,
@@ -81,6 +81,24 @@ class DanmakuCue {
           runtimeType == other.runtimeType &&
           timeMs == other.timeMs &&
           text == other.text;
+}
+
+class PublisherSegment {
+  final String url;
+  final double seconds;
+
+  const PublisherSegment({required this.url, required this.seconds});
+
+  @override
+  int get hashCode => url.hashCode ^ seconds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PublisherSegment &&
+          runtimeType == other.runtimeType &&
+          url == other.url &&
+          seconds == other.seconds;
 }
 
 enum SearchHistoryAction { add, remove, clear }

@@ -237,6 +237,7 @@ void main() {
                 label: const Text('1080P'),
               ),
               back: const BackButton(),
+              onNextRecommendation: () => activations += 2,
               actions: [
                 for (var i = 0; i < 7; i++)
                   IconButton.filledTonal(
@@ -262,8 +263,16 @@ void main() {
             .overlaps(tester.getRect(find.byType(BackButton))),
         isFalse,
       );
+      final switchTitle = find.widgetWithText(TextButton, '换一部');
+      expect(
+        tester
+            .getRect(switchTitle)
+            .overlaps(tester.getRect(find.text('1080P'))),
+        isFalse,
+      );
+      await tester.tap(switchTitle);
       await tester.tap(find.byTooltip('选集'));
-      expect(activations, 1);
+      expect(activations, 3);
       expect(find.byType(Slider).hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

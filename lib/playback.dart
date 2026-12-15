@@ -14,6 +14,9 @@ import 'episode_media.dart';
 import 'episode_picker.dart';
 import 'episode_swipe.dart';
 import 'favorite_button.dart';
+import 'handoff_sheet.dart';
+import 'playback_handoff.dart';
+import 'startup_recommendations.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'player_open.dart';
@@ -52,6 +55,9 @@ class Theater extends StatefulWidget {
     required this.drama,
     required this.initial,
     this.initialFile,
+    this.initialPositionMs,
+    this.recommendations,
+    this.onReceiveHandoff,
     this.preferOffline = false,
     this.openCenc = prepareCencPlayback,
     this.poster,
@@ -62,6 +68,9 @@ class Theater extends StatefulWidget {
   final Drama drama;
   final int initial;
   final Episode? initialFile;
+  final int? initialPositionMs;
+  final StartupRecommendations? recommendations;
+  final Future<void> Function(PlaybackHandoff)? onReceiveHandoff;
   final bool preferOffline;
   final Future<PlaybackSource?> Function(Episode, String?, PlaybackRequest)
   openCenc;
@@ -129,6 +138,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool switchingQuality = false;
   int openRevision = 0;
   late Episode episode;
+  late bool _recommendationIntro = widget.recommendations != null;
+  late bool _mutedAutoplay = kIsWeb && widget.initialPositionMs != null;
+  bool _sharing = false;
+
   @override
   void initState() {
     super.initState();
@@ -163,13 +176,23 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     directOutput =
         androidVideo && (_androidEmulator || episode.needsHongguoAppStream);
     _createPlayer();
-    unawaited(_open(index, file: episode));
+    unawaited(
+      _open(
+        index,
+        file: episode,
+        resumeMs: widget.initialPositionMs,
+        deferInitialSeek:
+            widget.recommendations == null &&
+            (widget.initialPositionMs ?? 0) > 0,
+      ),
+    );
   }
 
   void _createPlayer() {
     player = Player(
       configuration: PlayerConfiguration(
         bufferSize: playbackDemuxAheadBytes,
+        muted: _mutedAutoplay,
         protocolWhitelist: const [
           'http',
           'https',
@@ -397,6 +420,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       routeCurrent &&
       !background &&
       !opening &&
+      !(_recommendationIntro && awaitingNetworkStart) &&
       !completed &&
       !failed &&
       !seeking &&
@@ -456,6 +480,52 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       _reveal();
       unawaited(player.playOrPause());
     }
+  }
+
+  PlaybackHandoff? get _currentHandoff {
+    if (!mediaOpened || opening || failed || seeking || pendingStart != null) {
+      return null;
+    }
+    final duration = player.state.duration.inMilliseconds;
+    if (!_matchesDuration(duration)) return null;
+    final position = player.state.position.inMilliseconds.clamp(
+      0,
+      duration - 1,
+    );
+    return PlaybackHandoff.create(drama.id, episode.id, position, duration);
+  }
+
+  Future<void> _openHandoff(bool rotated) async {
+    if (_sharing) return;
+    final checkpoint = _currentHandoff;
+    final receive = widget.onReceiveHandoff;
+    if (checkpoint == null && receive == null) return;
+    _sharing = true;
+    hideControls?.cancel();
+    try {
+      final incoming = checkpoint == null
+          ? await showHandoffReceiver(context, rotated: rotated)
+          : await showHandoffShare(
+              context,
+              handoff: checkpoint,
+              title: drama.title,
+              episode: episode.title,
+              rotated: rotated,
+              canReceive: receive != null,
+            );
+      if (mounted && incoming != null) {
+        await receive?.call(incoming);
+      }
+    } finally {
+      _sharing = false;
+      if (mounted) _reveal();
+    }
+  }
+
+  Future<void> _enableSound() async {
+    await player.setVolume(100);
+    _mutedAutoplay = false;
+    _update();
   }
 
   Future<void> _toggleLandscape() async {
@@ -586,6 +656,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     bool play = true,
     bool recovering = false,
     bool automatic = false,
+    bool recommendation = false,
+    bool deferInitialSeek = false,
   }) async {
     if (closed) return;
     final revision = ++openRevision;
@@ -604,6 +676,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     bool current() => !closed && revision == openRevision;
     if (!opening && !completed) _save();
     final existing = (drama.id, episode.id);
+    if (series != null) _recommendationIntro = recommendation;
     opening = true;
     mediaOpened = false;
     awaitingNetworkStart = false;
@@ -723,7 +796,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (!current()) return;
       // Unknown emulator surfaces need a first frame before a playing seek.
       // Paused switches have no advancing clock, so start at the requested frame.
-      final deferSeek = kIsWeb || (_androidEmulator && play && !surfaceReady);
+      final deferSeek =
+          deferInitialSeek ||
+          kIsWeb ||
+          (_androidEmulator && play && !surfaceReady);
       pendingStart = deferSeek && previous > 0 ? previous : null;
       final source =
           cenc?.url ?? local ?? buffered?.url ?? await playbackUrl(episode);
@@ -743,6 +819,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
               : null,
         ),
         play: play && !background,
+        active: current,
       ).timeout(const Duration(seconds: 30));
       if (!current()) return;
       // A reused player retains its rate, including changes made during lookup.
@@ -884,7 +961,36 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     _reveal();
   }
 
+  bool get _canSkipRecommendation =>
+      _recommendationIntro &&
+      !closed &&
+      !background &&
+      !smallWindow &&
+      !choosingEpisode &&
+      !seeking &&
+      dragging == null &&
+      !choosingNext;
+
+  EpisodeChoice? get _nextRecommendation =>
+      _canSkipRecommendation ? widget.recommendations?.after(drama) : null;
+
+  bool _canStep(int offset) =>
+      offset > 0 && _nextRecommendation != null ||
+      _canChangeEpisode && _adjacentEpisode(offset) != null;
+
   bool _stepEpisode(int offset) {
+    if ((offset > 0 ? _nextRecommendation : null) case final target?) {
+      selectionFeedback();
+      unawaited(
+        _open(
+          target.index,
+          series: target.season,
+          resumeMs: 0,
+          recommendation: true,
+        ),
+      );
+      return true;
+    }
     if (!_canChangeEpisode) return false;
     if (_adjacentEpisode(offset) case final target?) {
       selectionFeedback();
@@ -982,7 +1088,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   void _position(Duration position) {
     if (closed || opening || seeking || background || !mediaOpened) return;
     final ms = position.inMilliseconds, now = elapsed.elapsedMilliseconds;
-    if (ms > 0) awaitingNetworkStart = false;
+    if (ms > 0 && awaitingNetworkStart) {
+      awaitingNetworkStart = false;
+      if (widget.recommendations != null) {
+        _scheduleControls();
+        _update();
+      }
+    }
+    if (_recommendationIntro &&
+        ms >= StartupRecommendations.introLimit.inMilliseconds &&
+        (episode.isFullLength || episode.playsHongguoApp)) {
+      _recommendationIntro = false;
+      _update();
+    }
     final duration = player.state.duration.inMilliseconds;
     if (episode.isFullLength && duration > 0 && !_matchesDuration(duration)) {
       _recover(retryable: false);
@@ -1236,25 +1354,28 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                 0.0,
                 math.max(1, duration).toDouble(),
               );
-              final seekBar = Slider(
-                value: value,
-                max: math.max(1, duration).toDouble(),
-                semanticFormatterCallback: (v) => playbackClock(v.round()),
-                onChangeStart: (v) {
-                  dragging = v;
-                  hideControls?.cancel();
-                },
-                onChanged: opening || seeking || failed || duration <= 0
-                    ? null
-                    : (v) {
-                        dragging = v;
-                        timeline.value = v.round();
-                      },
-                onChangeEnd: (v) {
-                  dragging = null;
-                  _reveal();
-                  unawaited(_seek(v.round()));
-                },
+              final seekBar = SliderTheme(
+                data: SliderTheme.of(context).copyWith(trackHeight: 6),
+                child: Slider(
+                  value: value,
+                  max: math.max(1, duration).toDouble(),
+                  semanticFormatterCallback: (v) => playbackClock(v.round()),
+                  onChangeStart: (v) {
+                    dragging = v;
+                    hideControls?.cancel();
+                  },
+                  onChanged: opening || seeking || failed || duration <= 0
+                      ? null
+                      : (v) {
+                          dragging = v;
+                          timeline.value = v.round();
+                        },
+                  onChangeEnd: (v) {
+                    dragging = null;
+                    _reveal();
+                    unawaited(_seek(v.round()));
+                  },
+                ),
               );
               final clock = Text(
                 '${playbackClock(value.round())} / ${playbackClock(duration)}',
@@ -1312,6 +1433,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final episodeLabel = count == null
         ? episode.title
         : '${episode.title} · 共 $count 集';
+    final loadingPoster =
+        widget.recommendations != null &&
+            !smallWindow &&
+            !failed &&
+            (opening || awaitingNetworkStart)
+        ? widget.library.posters[drama.id]
+        : null;
     final theater = PlaybackViewport(
       pane: pane,
       rotated: rotate,
@@ -1323,20 +1451,34 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             if (!smallWindow && event.delta != Offset.zero) _reveal();
           },
           child: EpisodeSwipe(
-            enabled: _canChangeEpisode,
-            canStep: (offset) => _adjacentEpisode(offset) != null,
+            enabled: _canChangeEpisode || _canSkipRecommendation,
+            canStep: _canStep,
             onStep: _stepEpisode,
-            picture: ClipRect(
-              child: FittedBox(
-                fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
-                alignment: smallWindow ? Alignment.center : alignment,
-                clipBehavior: Clip.hardEdge,
-                child: SizedBox(
-                  width: width > 0 && height > 0 ? width.toDouble() : 360,
-                  height: width > 0 && height > 0 ? height.toDouble() : 640,
-                  child: videoSurface,
+            picture: Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRect(
+                  child: FittedBox(
+                    fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
+                    alignment: smallWindow ? Alignment.center : alignment,
+                    clipBehavior: Clip.hardEdge,
+                    child: SizedBox(
+                      width: width > 0 && height > 0 ? width.toDouble() : 360,
+                      height: width > 0 && height > 0 ? height.toDouble() : 640,
+                      child: videoSurface,
+                    ),
+                  ),
                 ),
-              ),
+                if (loadingPoster != null)
+                  Image.asset(
+                    loadingPoster,
+                    fit: BoxFit.contain,
+                    alignment: alignment,
+                    cacheWidth: 480,
+                    excludeFromSemantics: true,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
+              ],
             ),
             overlay: Stack(
               fit: StackFit.expand,
@@ -1469,7 +1611,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         : null,
                     title: drama.title,
                     episode: episodeLabel,
-                    quickSetting: portrait && canSelectQuality
+                    quickSetting:
+                        portrait &&
+                            canSelectQuality &&
+                            widget.recommendations == null
                         ? TextButton.icon(
                             key: const ValueKey('playback-quality'),
                             style: TextButton.styleFrom(
@@ -1499,6 +1644,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     onPickEpisode: _canChangeEpisode
                         ? () => _selectEpisode(rotate)
                         : null,
+                    onNextRecommendation: _nextRecommendation != null
+                        ? () => _stepEpisode(1)
+                        : null,
+                    onOpenCatalog: widget.recommendations != null
+                        ? () => Navigator.maybePop(context)
+                        : null,
                     back: playerActionButton(
                       context,
                       tooltip: MaterialLocalizations.of(context)
@@ -1512,13 +1663,24 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         id: drama.id,
                         dense: true,
                       ),
-                      downloadButton(
-                        widget.library.downloadCatalog,
-                        drama: drama,
-                        episode: episode,
-                        rotated: rotate,
-                        dense: true,
+                      playerActionButton(
+                        context,
+                        tooltip: context.zh('接力续看', '接力續看'),
+                        onPressed:
+                            _currentHandoff != null ||
+                                widget.onReceiveHandoff != null
+                            ? () => unawaited(_openHandoff(rotate))
+                            : null,
+                        icon: const Icon(Icons.share_outlined),
                       ),
+                      if (!portrait)
+                        downloadButton(
+                          widget.library.downloadCatalog,
+                          drama: drama,
+                          episode: episode,
+                          rotated: rotate,
+                          dense: true,
+                        ),
                       if (!portrait)
                         playerActionButton(
                           context,
@@ -1531,6 +1693,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                 ? Icons.fullscreen_exit_rounded
                                 : Icons.fullscreen_rounded,
                           ),
+                        ),
+                      if (_mutedAutoplay)
+                        playerActionButton(
+                          context,
+                          tooltip: context.zh('开启声音', '開啟聲音'),
+                          onPressed: _enableSound,
+                          icon: const Icon(Icons.volume_off_rounded),
                         ),
                       PlaybackMenu<String>(
                         rotated: rotate,
@@ -1551,6 +1720,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               _selectRate(rotate);
                             case 'quality':
                               _selectQuality(rotate);
+                            case 'download':
+                              unawaited(
+                                showPlaybackDownloads(
+                                  context,
+                                  widget.library.downloadCatalog,
+                                  drama: drama,
+                                  episode: episode,
+                                  rotated: rotate,
+                                ),
+                              );
                             case 'fullscreen':
                               _toggleFullscreen();
                             case 'hideControls':
@@ -1599,6 +1778,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                 ? context.zh('显示完整画面', '顯示完整畫面')
                                 : context.zh('铺满画面', '填滿畫面'),
                           ),
+                          if (portrait)
+                            PlaybackMenuAction(
+                              value: 'download',
+                              icon: Icons.download_outlined,
+                              label: context.zh('离线下载', '離線下載'),
+                            ),
                           PlaybackMenuAction(
                             value: 'comments',
                             icon: Icons.subtitles_outlined,
@@ -1637,12 +1822,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               : null,
                         ),
                         IconButton(
-                          tooltip: context.zh('下一集', '下一集'),
+                          tooltip: _nextRecommendation == null
+                              ? context.zh('下一集', '下一集')
+                              : context.zh('下一部推荐', '下一部推薦'),
                           icon: const Icon(Icons.skip_next_rounded),
-                          onPressed:
-                              _canChangeEpisode && _adjacentEpisode(1) != null
-                              ? () => _stepEpisode(1)
-                              : null,
+                          onPressed: _canStep(1) ? () => _stepEpisode(1) : null,
                         ),
                       ],
                       Tooltip(

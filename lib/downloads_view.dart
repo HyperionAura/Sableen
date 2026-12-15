@@ -37,6 +37,18 @@ bool hasPlaybackDownload(Episode episode) =>
     episode.sha256 != null &&
     _downloads.jobs[episode.sha256]?.state == DownloadState.saved;
 
+Future<void> showPlaybackDownloads(
+  BuildContext context,
+  List<Drama> catalog, {
+  Drama? drama,
+  Episode? episode,
+  bool rotated = false,
+}) => showPlayerSheet<void>(
+  context: context,
+  rotated: rotated,
+  builder: (_) => _DownloadSheet(catalog, drama, episode),
+);
+
 Widget downloadButton(
   List<Drama> catalog, {
   Drama? drama,
@@ -45,10 +57,12 @@ Widget downloadButton(
   bool dense = false,
 }) => Builder(
   builder: (context) {
-    void open() => showPlayerSheet<void>(
-      context: context,
+    void open() => showPlaybackDownloads(
+      context,
+      catalog,
+      drama: drama,
+      episode: episode,
       rotated: rotated,
-      builder: (_) => _DownloadSheet(catalog, drama, episode),
     );
     if (dense) {
       return playerActionButton(

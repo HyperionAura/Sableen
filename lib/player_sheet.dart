@@ -8,6 +8,7 @@ Future<T?> showPlayerSheet<T>({
   required WidgetBuilder builder,
   required bool rotated,
   bool sidePanel = false,
+  bool keyboardAware = false,
   double maxHeightRatio = 9 / 16,
 }) {
   final media = MediaQuery.of(Navigator.of(context).context);
@@ -23,14 +24,33 @@ Future<T?> showPlayerSheet<T>({
       safeSize.width > safeSize.height &&
       safeSize.height >= 480;
   if (!rotated && !wide) {
+    final ratio = sidePanel ? .86 : maxHeightRatio;
     return showModalBottomSheet<T>(
       context: context,
       anchorPoint: pane.center,
       sheetAnimationStyle: TheaterMotion.panel(context),
       useSafeArea: true,
-      scrollControlDisabledMaxHeightRatio: sidePanel ? .86 : maxHeightRatio,
+      isScrollControlled: keyboardAware,
+      scrollControlDisabledMaxHeightRatio: ratio,
       showDragHandle: true,
-      builder: (context) => SafeArea(top: false, child: builder(context)),
+      builder: (context) {
+        final content = SafeArea(top: false, child: builder(context));
+        if (!keyboardAware) return content;
+        return AnimatedPadding(
+          duration: TheaterMotion.duration(context, Durations.short2),
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: LayoutBuilder(
+            builder: (_, constraints) => ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: constraints.maxHeight * ratio,
+              ),
+              child: content,
+            ),
+          ),
+        );
+      },
     );
   }
   if (wide) {

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:material_ui/material_ui.dart';
 
 import 'theater_motion.dart';
@@ -98,6 +99,7 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
   @override
   Widget build(BuildContext context) => GestureDetector(
     behavior: HitTestBehavior.opaque,
+    dragStartBehavior: DragStartBehavior.down,
     excludeFromSemantics: true,
     onVerticalDragStart: widget.enabled
         ? (_) {

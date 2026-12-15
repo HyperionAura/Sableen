@@ -26,7 +26,9 @@ The screenshots below show locally built Windows and Android applications.
 
 | Feature | Behavior |
 | --- | --- |
-| Catalog and search | Home opens on For You. The live-action and comics channels rank their own catalogs by viewing history, genres and title terms. All three feeds support refresh. Search shows local matches as you type, then adds results from the online index. |
+| Startup recommendations | Opening the app automatically plays the first episode of a recommended series. Startup prioritizes available full episodes, series you have not watched recently, and animated dramas. Your viewing and favorites guide genre matching. Swipe up or use the switch-title button during loading or the opening ten seconds of a full episode. Stay to continue in release order. The theater opens the catalog, where you can restart recommendations. |
+| Catalog and search | The live-action and comics channels rank their own catalogs by viewing history, genres and title terms. All three feeds support refresh. Search shows local matches as you type, then adds results from the online index. |
+| Playback handoff | Use the share icon on the player to share your current position. The receiving device can scan the QR code, enter the link, or use NFC on supported phones. Playback resumes in the shared episode at the captured position. |
 | Episode selection and resume | Episodes and seasons autoplay in release order. After a finale the player selects another title with similar genres or title terms, favoring titles unseen in this session. The picker supports season and edition changes. |
 | Staged buffering | At 50% of a full episode, the player aims to buffer the first 30%, 20% and 10% of the next three episodes. At 80%, the targets rise to 50%, 40% and 30%. The same order continues across seasons and titles. Coverage depends on bandwidth, cache limits and source support. |
 | Video quality | Tap the resolution at the top right in portrait or in the bottom controls in landscape to see the available sizes. Switching preserves the playhead, pause state and speed. On native clients, Hongguo on-demand streams start at the highest available quality. Later episodes use the session preference or the next lower quality when available. The current stream stays active if the new one fails to load during preparation. |
@@ -47,7 +49,7 @@ The native player includes the following full episodes via public FlickReels HLS
 
 | Action | Input |
 | --- | --- |
-| Previous or next episode | `↑` or `↓`, and `Page Up` or `Page Down`. On touchscreens, swipe up for the next episode and down for the previous episode. |
+| Previous or next episode | `↑` or `↓`, and `Page Up` or `Page Down`. Swipe vertically on a touchscreen. An early upward swipe on the startup recommendation changes titles. |
 | Play or pause | `Space` or `K` |
 | Seek back or forward by ten seconds | `←` or `→` |
 | Toggle fullscreen | `F` or double-click the video |

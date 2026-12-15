@@ -20,6 +20,7 @@ import 'package:sableen/native_stream.dart' show systemMediaRoute;
 import 'package:sableen/offline.dart' hide prepareCencPlayback;
 import 'package:sableen/playback.dart';
 import 'package:sableen/playback_chrome.dart';
+import 'package:sableen/playback_handoff.dart';
 import 'package:sableen/playback_source.dart';
 import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_open.dart';
@@ -139,6 +140,154 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
+    testWidgets('A playback handoff opens the shared episode and playhead', (
+      tester,
+    ) async {
+      final disk = _TestPreferences();
+      final library = Library(disk);
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      await library.restore();
+      final series = library.byId['7706512650816982040']!;
+      final second = series.nextEpisodeIndex(
+        series.boundaryEpisode(first: true)!,
+      )!;
+      final episode = series.episodes[second];
+      const position = Duration(seconds: 45);
+      final incoming = PlaybackHandoff.parse(
+        'sableen://handoff/v1?d=${series.id}&e=${episode.id}&p=${position.inMilliseconds}&t=${episode.durationMs}',
+      )!;
+      final handoffs = ValueNotifier<PlaybackHandoff?>(incoming);
+      addTearDown(handoffs.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Home(
+            library: library,
+            preferences: Preferences(disk),
+            autoPlayRecommendations: true,
+            handoffs: handoffs,
+          ),
+        ),
+      );
+      final deadline = Stopwatch()..start();
+      while (find.byType(Video).evaluate().isEmpty &&
+          deadline.elapsed < const Duration(seconds: 10)) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(tester.widget<Theater>(find.byType(Theater)).initial, second);
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      while (player.state.position < position - const Duration(seconds: 2)) {
+        if (deadline.elapsed > const Duration(seconds: 40)) {
+          fail(
+            'Handoff did not reach the shared playhead: ${player.state.position}',
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(player.state.duration, lessThan(const Duration(seconds: 75)));
+      expect(
+        player.state.position,
+        lessThan(position + const Duration(seconds: 3)),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await library.pendingWrites;
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    testWidgets(
+      'Startup recommendations swipe to another premiere and continue in order',
+      (tester) async {
+        final disk = _TestPreferences();
+        final library = Library(disk);
+        addTearDown(() => disk.clear(allowList: disk.keys));
+        await library.restore();
+        final originals = [
+          library.byId['7706512650816982040']!,
+          library.byId['7701935931787316286']!,
+        ];
+        library.dramas = originals;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Home(
+              library: library,
+              preferences: Preferences(disk),
+              autoPlayRecommendations: true,
+            ),
+          ),
+        );
+        expect(find.byType(DramaShelf), findsNothing);
+        Future<void> waitFor(bool Function() condition, String message) async {
+          final deadline = Stopwatch()..start();
+          while (!condition()) {
+            if (deadline.elapsed > const Duration(seconds: 40)) fail(message);
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+        }
+
+        await waitFor(
+          () => find.byType(Video).evaluate().isNotEmpty,
+          'Startup did not open the player (lifecycle: ${binding.lifecycleState})',
+        );
+        final theater = tester.widget<Theater>(find.byType(Theater));
+        final first = theater.drama;
+        expect(theater.initial, first.boundaryEpisode(first: true));
+        expect(find.text('换一部'), findsOneWidget);
+        final other = theater.recommendations!.after(first)!;
+        expect(
+          originals.map((title) => title.id),
+          contains(library.catalogId(other.season.id)),
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byKey(const ValueKey('center-playback'))),
+        );
+        await gesture.moveBy(const Offset(0, -30));
+        await gesture.moveBy(const Offset(0, -160));
+        await gesture.up();
+        await tester.pump();
+        expect(find.text(other.season.title), findsOneWidget);
+        final player = tester
+            .widget<Video>(find.byType(Video))
+            .controller
+            .player;
+        final firstEpisode = other.season.episodes[other.index];
+        bool playing(Episode episode) =>
+            (player.state.duration.inMilliseconds - episode.durationMs!)
+                    .abs() <=
+                1000 &&
+            (player.state.width ?? 0) > 0 &&
+            player.state.position > Duration.zero;
+        await waitFor(
+          () => playing(firstEpisode),
+          'Swipe did not start the other premiere',
+        );
+        expect(player.state.position, lessThan(const Duration(seconds: 10)));
+        await player.seek(player.state.duration - const Duration(seconds: 3));
+        final next = other.season.nextEpisodeIndex(other.index)!;
+        await waitFor(
+          () => playing(other.season.episodes[next]),
+          'Premiere did not continue into episode two',
+        );
+        final catalog = find.text('剧场');
+        if (catalog.evaluate().isEmpty) {
+          await tester.tap(find.byKey(const ValueKey('center-playback')));
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+        await tester.tap(catalog);
+        await waitFor(
+          () => find.byType(DramaShelf).evaluate().isNotEmpty,
+          'Leaving recommendations did not open the catalog',
+        );
+        expect(find.text('播放推荐'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        await library.pendingWrites;
+      },
+      timeout: const Timeout(Duration(seconds: 100)),
+    );
+  }
 
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PREFETCH')) {
     testWidgets('Hongguo reuses the staged session on automatic advance', (
@@ -1643,10 +1792,10 @@ void main() {
       }
       await tester.pump();
       await until(
-        'Pause did not expose download controls',
+        'Pause did not expose playback controls',
         () =>
             !player().state.playing &&
-            find.byTooltip('离线下载').hitTestable().evaluate().isNotEmpty,
+            find.byTooltip('更多播放设置').hitTestable().evaluate().isNotEmpty,
       );
       final drama = library.byId[id]!;
       final episode = drama.episodes[drama.startingIndex()!];
@@ -1720,7 +1869,14 @@ void main() {
           if (path != null) await File(path).delete();
         });
       }
-      await tester.tap(find.byTooltip('离线下载').hitTestable().last);
+      final download = find.byTooltip('离线下载').hitTestable();
+      if (download.evaluate().isNotEmpty) {
+        await tester.tap(download.last);
+      } else {
+        await tester.tap(find.byTooltip('更多播放设置').hitTestable());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('离线下载').hitTestable().last);
+      }
       await tester.pumpAndSettle();
       await tester.tap(find.text('下载 ${episode.title}'));
       await until('Verified download failed', () {

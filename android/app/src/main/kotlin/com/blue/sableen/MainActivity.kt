@@ -21,10 +21,15 @@ class MainActivity : FlutterActivity() {
     private var requested = 0.0
     private var resumed = false
     private var display: MethodChannel? = null
+    private var nfcHandoff: NfcHandoffChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        display = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "sableen/display")
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        nfcHandoff = NfcHandoffChannel(this, messenger) {
+            resumed && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)
+        }
+        display = MethodChannel(messenger, "sableen/display")
         display?.setMethodCallHandler { call, result ->
             if (call.method == "cadence") {
                 requested = (call.arguments as? Number)?.toDouble() ?: 0.0
@@ -105,6 +110,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(inPip, newConfig)
+        if (inPip) nfcHandoff?.stop()
         display?.invokeMethod("pipChanged", inPip)
     }
 
@@ -141,6 +147,7 @@ class MainActivity : FlutterActivity() {
     override fun onPause() {
         resumed = false
         applyCadence(0.0)
+        nfcHandoff?.stop()
         super.onPause()
     }
 
@@ -148,5 +155,11 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         resumed = true
         applyCadence(requested)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        nfcHandoff?.close()
+        nfcHandoff = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

@@ -2,21 +2,40 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
+import 'handoff_sheet.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
+import 'playback_handoff.dart';
 import 'playback_window.dart';
 import 'player_sheet.dart';
 import 'preferences.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
+import 'startup_recommendations.dart';
 import 'theater_navigation.dart';
+
+class PlaybackStartup extends StatelessWidget {
+  const PlaybackStartup({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    body: Center(
+      child: CircularProgressIndicator(
+        color: Colors.white70,
+        semanticsLabel: context.zh('正在准备播放', '正在準備播放'),
+      ),
+    ),
+  );
+}
 
 enum _Filter {
   recommended(null),
@@ -28,9 +47,17 @@ enum _Filter {
 }
 
 class Home extends StatefulWidget {
-  const Home({super.key, required this.library, required this.preferences});
+  const Home({
+    super.key,
+    required this.library,
+    required this.preferences,
+    this.autoPlayRecommendations = false,
+    this.handoffs,
+  });
   final Library library;
   final Preferences preferences;
+  final bool autoPlayRecommendations;
+  final ValueListenable<PlaybackHandoff?>? handoffs;
   @override
   State<Home> createState() => _HomeState();
 }
@@ -53,26 +80,162 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool refreshFailed = false;
   Timer? chartTimer;
   DateTime? lastRefresh;
+  late bool _startupPending = widget.autoPlayRecommendations;
+  late bool _showStartup = widget.autoPlayRecommendations;
+  int _handoffRevision = 0;
+  ({EpisodeChoice choice, int positionMs})? _pendingHandoff;
   Library get library => widget.library;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    ranked = library.ranked();
-    unawaited(_refreshCharts());
+    if (!_showStartup) {
+      ranked = library.ranked();
+      unawaited(_refreshCharts());
+    }
     chartTimer = Timer.periodic(const Duration(minutes: 5), (_) {
       _refreshIfDue();
+    });
+    widget.handoffs?.addListener(_incomingHandoff);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.handoffs?.value != null) {
+        _incomingHandoff();
+      } else {
+        unawaited(_openStartup());
+      }
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshIfDue();
+    if (state != AppLifecycleState.resumed &&
+        state != AppLifecycleState.inactive) {
+      return;
+    }
+    _refreshIfDue();
+    unawaited(_playPendingHandoff());
+    unawaited(_openStartup());
+  }
+
+  bool get _canOpenRecommendations {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return !enteringTheater &&
+        tab == 0 &&
+        ModalRoute.isCurrentOf(context) != false &&
+        (lifecycle == AppLifecycleState.resumed ||
+            lifecycle == AppLifecycleState.inactive);
+  }
+
+  Future<void> _openStartup() async {
+    if (_startupPending) await _playRecommendations(startup: true);
+  }
+
+  Future<void> _playRecommendations({bool startup = false}) async {
+    if (!_canOpenRecommendations) return;
+    _startupPending = false;
+    final recommendations = library.startupRecommendations();
+    final first = recommendations.first;
+    if (first == null) {
+      _showCatalog();
+      if (!startup) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.zh('暂无可播放的推荐', '暫無可播放的推薦'))),
+        );
+      }
+      return;
+    }
+    await _openResolved(first, positionMs: 0, recommendations: recommendations);
+  }
+
+  void _showCatalog() {
+    if (!mounted || !_showStartup) return;
+    setState(() {
+      _showStartup = false;
+      ranked = library.ranked();
+    });
+    _refreshIfDue();
+  }
+
+  void _incomingHandoff() {
+    final incoming = widget.handoffs?.value;
+    if (incoming != null) unawaited(_prepareHandoff(incoming));
+  }
+
+  Future<void> _receiveHandoff() async {
+    _startupPending = false;
+    final handoff = await showHandoffReceiver(context);
+    if (mounted && handoff != null) await _prepareHandoff(handoff);
+  }
+
+  Future<void> _prepareHandoff(PlaybackHandoff handoff) async {
+    _startupPending = false;
+    final revision = ++_handoffRevision;
+    _pendingHandoff = null;
+    EpisodeChoice? choice;
+    try {
+      choice = await library.resolveHandoff(handoff);
+    } catch (_) {
+      // An unavailable source leaves the current viewing session intact.
+    }
+    if (!mounted || revision != _handoffRevision) return;
+    if (choice == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            context.zh('此设备暂时无法播放接力中的版本或剧集。', '此裝置暫時無法播放接力中的版本或劇集。'),
+          ),
+        ),
+      );
+      if (_showStartup && !enteringTheater) {
+        _startupPending = true;
+        await _openStartup();
+      }
+      return;
+    }
+    _pendingHandoff = (choice: choice, positionMs: handoff.positionMs);
+    final home = ModalRoute.of(context);
+    if (home != null && !home.isCurrent) {
+      Navigator.of(context).popUntil((route) => route == home);
+    }
+    await _playPendingHandoff();
+  }
+
+  Future<void> _playPendingHandoff() async {
+    final pending = _pendingHandoff;
+    if (!mounted || enteringTheater || pending == null) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == AppLifecycleState.paused ||
+        lifecycle == AppLifecycleState.hidden ||
+        lifecycle == AppLifecycleState.detached) {
+      return;
+    }
+    _pendingHandoff = null;
+    await _openResolved(pending.choice, positionMs: pending.positionMs);
+  }
+
+  Future<void> _openResolved(
+    EpisodeChoice choice, {
+    required int positionMs,
+    StartupRecommendations? recommendations,
+  }) async {
+    enteringTheater = true;
+    try {
+      await _pushTheater(
+        choice.season,
+        choice.index,
+        resumeMs: positionMs,
+        recommendations: recommendations,
+      );
+    } finally {
+      _finishedWatching();
+    }
   }
 
   void _refreshIfDue() {
-    if (enteringTheater ||
+    if (_showStartup ||
+        enteringTheater ||
         tab != 0 ||
         query.isNotEmpty ||
         onlyFavorites ||
@@ -90,6 +253,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     chartTimer?.cancel();
     searchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    widget.handoffs?.removeListener(_incomingHandoff);
     search.dispose();
     super.dispose();
   }
@@ -275,6 +439,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     bool preferOffline = false,
   ]) async {
     if (enteringTheater) return;
+    _startupPending = false;
     enteringTheater = true;
     try {
       if (!preferOffline &&
@@ -347,57 +512,102 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         episode = choice.index;
         selected = drama.episodes[episode];
       }
-      final initial = episode;
-      try {
-        final fullscreen = setTheaterFullscreen(true);
-        if (!kIsWeb) {
-          await fullscreen;
-        } else {
-          fullscreen.ignore();
-        }
-        if (!mounted) return;
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (context) {
-              final theme = Theme.of(context);
-              return Theme(
-                data: theme.brightness == Brightness.dark
-                    ? theme
-                    : theaterTheme(
-                        Brightness.dark,
-                        null,
-                        Palette.monet,
-                        seed: theme.colorScheme.primary,
-                      ),
-                child: Theater(
-                  library: library,
-                  drama: drama,
-                  initial: initial,
-                  initialFile: selected,
-                  preferOffline: preferOffline,
-                  poster: poster,
-                  allowSmallWindow: widget.preferences.allowSmallWindow,
-                  preferences: widget.preferences,
-                ),
-              );
-            },
-          ),
-        );
-      } finally {
-        final exit = setTheaterFullscreen(false);
-        if (kIsWeb) {
-          exit.ignore();
-        } else {
-          await exit;
-        }
-      }
+      await _pushTheater(
+        drama,
+        episode,
+        file: selected,
+        poster: poster,
+        preferOffline: preferOffline,
+      );
     } finally {
-      enteringTheater = false;
+      _finishedWatching();
     }
-    if (mounted && tab == 0) {
+  }
+
+  void _finishedWatching() {
+    enteringTheater = false;
+    if (!mounted) return;
+    if (_pendingHandoff != null) {
+      unawaited(_playPendingHandoff());
+    } else if (tab == 0) {
       _setFilter(filter);
       _refreshIfDue();
+    }
+  }
+
+  Future<void> _pushTheater(
+    Drama drama,
+    int index, {
+    Episode? file,
+    ImageProvider? poster,
+    bool preferOffline = false,
+    int? resumeMs,
+    StartupRecommendations? recommendations,
+  }) async {
+    if (_pendingHandoff != null) return;
+    final direct = _showStartup;
+    final enteringFullscreen = kIsWeb ? null : _nativeFullscreen(true);
+    try {
+      if (kIsWeb && resumeMs == null) setTheaterFullscreen(true).ignore();
+      if (!direct && enteringFullscreen != null) await enteringFullscreen;
+      if (!mounted || _pendingHandoff != null) return;
+
+      Widget buildTheater(BuildContext context) {
+        final theme = Theme.of(context);
+        return Theme(
+          data: theme.brightness == Brightness.dark
+              ? theme
+              : theaterTheme(
+                  Brightness.dark,
+                  null,
+                  Palette.monet,
+                  seed: theme.colorScheme.primary,
+                ),
+          child: Theater(
+            library: library,
+            drama: drama,
+            initial: index,
+            initialFile: file,
+            initialPositionMs: resumeMs,
+            recommendations: recommendations,
+            onReceiveHandoff: _prepareHandoff,
+            preferOffline: preferOffline,
+            poster: poster,
+            allowSmallWindow: widget.preferences.allowSmallWindow,
+            preferences: widget.preferences,
+          ),
+        );
+      }
+
+      final route = direct
+          ? PageRouteBuilder<void>(
+              pageBuilder: (context, _, _) => buildTheater(context),
+              transitionDuration: Duration.zero,
+              reverseTransitionDuration: Duration.zero,
+            )
+          : MaterialPageRoute<void>(builder: buildTheater);
+      final popped = Navigator.of(context).push(route);
+      if (direct) {
+        // Mount the catalog once the opaque player has drawn its first frame.
+        WidgetsBinding.instance.addPostFrameCallback((_) => _showCatalog());
+      }
+      await popped;
+      await route.completed;
+    } finally {
+      if (kIsWeb) {
+        setTheaterFullscreen(false).ignore();
+      } else {
+        await enteringFullscreen;
+        await _nativeFullscreen(false);
+      }
+    }
+  }
+
+  Future<void> _nativeFullscreen(bool enabled) async {
+    try {
+      await setTheaterFullscreen(enabled);
+    } on PlatformException {
+      // Playback can proceed in the current window mode.
     }
   }
 
@@ -536,6 +746,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (wide && !history) SizedBox(width: 300, child: searchField),
                 if (!history)
                   IconButton(
+                    tooltip: context.zh('接力续看', '接力續看'),
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    onPressed: _receiveHandoff,
+                  ),
+                if (!history)
+                  IconButton(
                     tooltip: refreshing
                         ? context.zh('正在刷新榜单', '正在重新整理榜單')
                         : refreshFailed
@@ -608,7 +824,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   Wrap(
                     spacing: 5,
                     runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      if (widget.autoPlayRecommendations)
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            tapTargetSize: MaterialTapTargetSize.padded,
+                            shape: const StadiumBorder(),
+                            iconSize: 16,
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          label: Text(context.zh('播放推荐', '播放推薦')),
+                          onPressed: () => unawaited(_playRecommendations()),
+                        ),
                       for (final item in _Filter.values)
                         ChoiceChip(
                           chipAnimationStyle: TheaterMotion.chip(context),
@@ -729,76 +959,78 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.preferences,
-    builder: (context, _) {
-      final searchKeyboardOpen =
-          tab == 0 && MediaQuery.viewInsetsOf(context).bottom > 0;
-      final page = switch (tab) {
-        0 => ListenableBuilder(
-          listenable: Listenable.merge([
-            library.favorites,
-            library.catalogChanges,
-          ]),
-          builder: (context, _) => _catalog(context, history: false),
-        ),
-        1 => ListenableBuilder(
-          listenable: library,
-          builder: (context, _) => _catalog(context, history: true),
-        ),
-        2 => downloadsPage(
-          library.downloadCatalog,
-          (d, e) => _watch(library.byId[d.id] ?? d, null, e, true),
-          bottomInset: TheaterNavigation.contentInset(context),
-        ),
-        _ => Settings(
-          widget.preferences,
-          bottomInset: TheaterNavigation.contentInset(context),
-        ),
-      };
-      return Scaffold(
-        body: SafeArea(
-          child: Stack(
-            children: [
-              Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1060),
-                  child: MotionIn(
-                    key: ValueKey(tab),
-                    from: const Offset(0, 16),
-                    child: page,
-                  ),
+  Widget build(BuildContext context) => _showStartup
+      ? const PlaybackStartup()
+      : ListenableBuilder(
+          listenable: widget.preferences,
+          builder: (context, _) {
+            final searchKeyboardOpen =
+                tab == 0 && MediaQuery.viewInsetsOf(context).bottom > 0;
+            final page = switch (tab) {
+              0 => ListenableBuilder(
+                listenable: Listenable.merge([
+                  library.favorites,
+                  library.catalogChanges,
+                ]),
+                builder: (context, _) => _catalog(context, history: false),
+              ),
+              1 => ListenableBuilder(
+                listenable: library,
+                builder: (context, _) => _catalog(context, history: true),
+              ),
+              2 => downloadsPage(
+                library.downloadCatalog,
+                (d, e) => _watch(library.byId[d.id] ?? d, null, e, true),
+                bottomInset: TheaterNavigation.contentInset(context),
+              ),
+              _ => Settings(
+                widget.preferences,
+                bottomInset: TheaterNavigation.contentInset(context),
+              ),
+            };
+            return Scaffold(
+              body: SafeArea(
+                child: Stack(
+                  children: [
+                    Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1060),
+                        child: MotionIn(
+                          key: ValueKey(tab),
+                          from: const Offset(0, 16),
+                          child: page,
+                        ),
+                      ),
+                    ),
+                    if (!searchKeyboardOpen)
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: MotionIn(
+                          from: const Offset(0, 12),
+                          child: TheaterNavigation(
+                            mode: widget.preferences.glass,
+                            index: tab,
+                            select: (index) {
+                              if (tab == index) return;
+                              FocusManager.instance.primaryFocus?.unfocus();
+                              setState(() {
+                                tab = index;
+                                if (tab == 0) {
+                                  ranked = library.ranked(
+                                    publisher: filter.publisher,
+                                  );
+                                }
+                              });
+                              if (tab == 0) _refreshIfDue();
+                            },
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              if (!searchKeyboardOpen)
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: MotionIn(
-                    from: const Offset(0, 12),
-                    child: TheaterNavigation(
-                      mode: widget.preferences.glass,
-                      index: tab,
-                      select: (index) {
-                        if (tab == index) return;
-                        FocusManager.instance.primaryFocus?.unfocus();
-                        setState(() {
-                          tab = index;
-                          if (tab == 0) {
-                            ranked = library.ranked(
-                              publisher: filter.publisher,
-                            );
-                          }
-                        });
-                        if (tab == 0) _refreshIfDue();
-                      },
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
+            );
+          },
+        );
 }

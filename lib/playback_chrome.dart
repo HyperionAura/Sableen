@@ -110,6 +110,8 @@ class PlaybackChrome extends StatefulWidget {
     required this.transport,
     required this.onPickEpisode,
     this.portrait = false,
+    this.onOpenCatalog,
+    this.onNextRecommendation,
     this.quickSetting,
     this.onWatchLandscape,
     this.videoAspectRatio,
@@ -123,6 +125,8 @@ class PlaybackChrome extends StatefulWidget {
   final List<Widget> settings;
   final Widget transport;
   final VoidCallback? onPickEpisode;
+  final VoidCallback? onOpenCatalog;
+  final VoidCallback? onNextRecommendation;
   final bool portrait;
   final Widget? quickSetting;
   final VoidCallback? onWatchLandscape;
@@ -181,6 +185,21 @@ class _PlaybackChromeState extends State<PlaybackChrome>
     final highContrast = MediaQuery.highContrastOf(context);
     final portrait = widget.portrait;
     final onPicture = portrait && !highContrast;
+    Widget headerAction(String label, IconData icon, VoidCallback onPressed) =>
+        TextButton.icon(
+          onPressed: onPressed,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            foregroundColor: onPicture ? Colors.white : colors.onSurface,
+            backgroundColor: onPicture
+                ? Colors.black54
+                : colors.surfaceContainer,
+          ),
+          icon: Icon(icon, size: 18),
+          label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        );
+    final openCatalog = widget.onOpenCatalog;
     final metadata = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -221,34 +240,43 @@ class _PlaybackChromeState extends State<PlaybackChrome>
     );
 
     final episodeLabel = context.zh('选集', '選集');
-    final picker = Tooltip(
+    Widget picker({bool expanded = false}) => Tooltip(
       message: episodeLabel,
       child: FilledButton.tonal(
         style: FilledButton.styleFrom(
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          backgroundColor: colors.primaryContainer,
-          foregroundColor: colors.onPrimaryContainer,
-          shape: const StadiumBorder(),
+          backgroundColor: onPicture
+              ? Colors.black54
+              : colors.secondaryContainer,
+          foregroundColor: onPicture
+              ? Colors.white
+              : colors.onSecondaryContainer,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
         ),
         onPressed: widget.onPickEpisode,
         child: Row(
-          mainAxisSize: portrait ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
           children: [
             const Icon(Icons.video_library_outlined, size: 19),
             const SizedBox(width: 10),
+            Flexible(child: Text(episodeLabel)),
             if (portrait) ...[
-              Expanded(child: Text(episodeLabel, textAlign: TextAlign.start)),
-              const SizedBox(width: 8),
-              const Icon(Icons.chevron_right_rounded, size: 20),
-            ] else
-              Flexible(child: Text(episodeLabel)),
+              if (expanded) const Spacer(),
+              const SizedBox(width: 6),
+              const Icon(Icons.chevron_right_rounded, size: 18),
+            ],
           ],
         ),
       ),
     );
 
-    Widget buildControls(bool sideActions) {
+    Widget buildControls({
+      required bool sideActions,
+      required bool inlinePicker,
+    }) {
       final footer = SingleChildScrollView(
         primary: false,
         padding: EdgeInsets.fromLTRB(
@@ -261,16 +289,28 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            metadata,
-            const SizedBox(height: 8),
-            if (portrait) picker,
+            if (inlinePicker)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(child: metadata),
+                  const SizedBox(width: 12),
+                  picker(),
+                ],
+              )
+            else ...[
+              metadata,
+              const SizedBox(height: 8),
+              if (portrait) picker(expanded: true),
+            ],
+            const SizedBox(height: 4),
             if (!sideActions)
               Wrap(
                 spacing: portrait ? 8 : 4,
                 runSpacing: portrait ? 8 : 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (!portrait) ...[picker, ...widget.settings],
+                  if (!portrait) ...[picker(), ...widget.settings],
                   ...widget.actions,
                 ],
               ),
@@ -355,12 +395,43 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                       children: [
                         LayoutId(
                           id: _PlaybackSlot.controls,
-                          child: _move(buildControls(sideActions), 12),
+                          child: _move(
+                            buildControls(
+                              sideActions: sideActions,
+                              inlinePicker:
+                                  portrait &&
+                                  safeSize.width >= 280 &&
+                                  MediaQuery.textScalerOf(context).scale(14) <=
+                                      19,
+                            ),
+                            12,
+                          ),
                         ),
                         LayoutId(
                           id: _PlaybackSlot.back,
-                          child: _move(widget.back, -8),
+                          child: _move(
+                            openCatalog == null
+                                ? widget.back
+                                : headerAction(
+                                    context.zh('剧场', '劇場'),
+                                    Icons.arrow_back_rounded,
+                                    openCatalog,
+                                  ),
+                            -8,
+                          ),
                         ),
+                        if (widget.onNextRecommendation case final onNext?)
+                          LayoutId(
+                            id: _PlaybackSlot.recommendation,
+                            child: _move(
+                              headerAction(
+                                context.zh('换一部', '換一部'),
+                                Icons.keyboard_double_arrow_up_rounded,
+                                onNext,
+                              ),
+                              -8,
+                            ),
+                          ),
                         if (widget.quickSetting case final setting?)
                           LayoutId(
                             id: _PlaybackSlot.quick,
@@ -422,7 +493,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
   }
 }
 
-enum _PlaybackSlot { back, quick, controls, actions, landscape }
+enum _PlaybackSlot { back, recommendation, quick, controls, actions, landscape }
 
 class _PlaybackLayout extends MultiChildLayoutDelegate {
   _PlaybackLayout({
@@ -440,6 +511,7 @@ class _PlaybackLayout extends MultiChildLayoutDelegate {
     final back = layoutChild(_PlaybackSlot.back, BoxConstraints.loose(size));
     const gap = 8.0;
     var top = back.height;
+    var quickWidth = 0.0;
     if (hasChild(_PlaybackSlot.quick)) {
       final quick = layoutChild(
         _PlaybackSlot.quick,
@@ -449,10 +521,36 @@ class _PlaybackLayout extends MultiChildLayoutDelegate {
         ),
       );
       if (quick.height > top) top = quick.height;
+      quickWidth = quick.width;
       positionChild(
         _PlaybackSlot.quick,
         Offset(
           textDirection == TextDirection.ltr ? size.width - quick.width : 0,
+          0,
+        ),
+      );
+    }
+    if (hasChild(_PlaybackSlot.recommendation)) {
+      final room = (size.width - back.width - quickWidth - 2 * gap).clamp(
+        0.0,
+        size.width,
+      );
+      final action = layoutChild(
+        _PlaybackSlot.recommendation,
+        BoxConstraints(maxWidth: room, maxHeight: size.height),
+      );
+      if (action.height > top) top = action.height;
+      final leading = (size.width - action.width) / 2;
+      final start = leading.clamp(
+        back.width + gap,
+        back.width + gap + room - action.width,
+      );
+      positionChild(
+        _PlaybackSlot.recommendation,
+        Offset(
+          textDirection == TextDirection.ltr
+              ? start
+              : size.width - start - action.width,
           0,
         ),
       );

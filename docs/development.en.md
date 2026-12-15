@@ -70,6 +70,29 @@ On Windows, the following live regression opens each season finale of *纨绔世
 flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true '--name=Live Hongguo index resolves consecutive seasons' integration_test/playback_test.dart
 ```
 
+## Startup recommendations and playback handoff
+
+A cold launch opens a playback loading screen. A valid handoff takes precedence and opens its episode at the shared position. Startup and the play-recommendations button rank first published episodes locally. Available full episodes come first, followed by titles with only public previews. Within each group, series you have not watched recently and animated dramas get priority. Actual watch time, watch fraction, recency, and favorites guide genre matching. Cached charts break ties. Brief exposures reduce repeat priority. The catalog’s For You filter uses its existing ranking. [Startup selection](../lib/startup_recommendations.dart)
+
+Swipe up or use the switch-title button during loading or in the first ten seconds of a full episode to open another title. The recommendation pass groups seasons of the same series, then returns to normal episode navigation when the pass ends. Stay to continue in release order. Browser autoplay starts muted until the viewer enables sound. Titles with only public previews play the available clip.
+
+Use the share icon on the player to show a QR code or copy a resume link. Switch to Receive in the panel or open handoff from the catalog to scan, enter, or paste a link. The QR code and link carry a versioned record with the exact edition, episode, playback position and duration. The receiver validates the record and resolves the episode from its own sources. An unavailable episode leaves the current session open.
+
+| Platform | Receiving and sharing |
+| --- | --- |
+| Android | Camera scanning and NFC reception are available on supported devices. Sending over NFC requires HCE. Start NFC on each device and bring their backs together. |
+| iOS | Scan a QR code or receive from an Android sender using Core NFC. Share from iPhone using a QR code or link. The iOS provisioning profile needs the Runner's TAG reader entitlement. |
+| macOS and Web | Scan with a camera and permission. Browser scanning requires HTTPS or a loopback address. Web-generated resume links can also open directly in the browser. |
+| Windows and Linux | Display a QR code or paste a resume link. |
+
+NFC offers the record while the sending sheet is open and the app is in the foreground. To verify proximity handoff, use an Android device with HCE and test with both Android and iPhone receivers. Check the episode and playhead on both devices. Repeat with a QR code and with an edition unavailable on the receiver. [Handoff record](../lib/playback_handoff.dart) · [Android NFC channel](../android/app/src/main/kotlin/com/blue/sableen/NfcHandoffChannel.kt) · [iOS Core NFC](../ios/Runner/HandoffNFC.swift)
+
+The integration tests use public full episodes from the publisher to verify episode and playhead restoration, a startup swipe, and automatic episode advance. [Integration tests](../integration_test/playback_test.dart)
+
+```powershell
+flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name 'A playback handoff opens|Startup recommendations swipe' integration_test/playback_test.dart
+```
+
 ## Search and playback layout
 
 Search shows local matches first. Ranking considers title prefixes, substrings, term order, genres and synopses, with character-bigram similarity for minor typos. After a 260 ms pause the native client queries the Hongguo App keyword API through the same anonymous installation used for playback. Requests reuse the 7.2.2.32 signer, accept only branch-0 digests, and merge at most three cursor pages. The website index is used when the App request fails or returns an empty page. If it also fails, local results remain; a successful empty App answer does not raise a network warning. Results share the same catalog, episode lookup and playback path as chart entries. [Ranking](../lib/search.dart) · [App search](../rust/src/hongguo/search.rs) · [Website fallback](../rust/src/api/discovery.rs)

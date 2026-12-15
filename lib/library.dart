@@ -13,11 +13,13 @@ import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
 import 'episode_media.dart';
+import 'playback_handoff.dart';
 import 'publisher_sources.dart';
 import 'related_titles.dart';
 import 'search.dart';
 import 'season_identity.dart';
 import 'series_cache.dart';
+import 'startup_recommendations.dart';
 
 enum Publisher { hongguo, comic }
 
@@ -140,6 +142,48 @@ class Library extends ChangeNotifier {
     }
     adopt(loaded);
     return loaded;
+  }
+
+  Future<EpisodeChoice?> resolveHandoff(PlaybackHandoff handoff) async {
+    var drama = byId[handoff.drama];
+    int? playable(Drama? title) {
+      if (title == null) return null;
+      final index = title.startingIndex(selectedId: handoff.episode);
+      if (index == null) return null;
+      final file = title.episodes[index];
+      final duration = file.durationMs;
+      if (file.needsHongguoAppStream) {
+        final listed = file.listedMs;
+        if (file.isPreview &&
+            listed != null &&
+            ((listed - handoff.durationMs).abs() > 1000 ||
+                handoff.positionMs >= listed)) {
+          return null;
+        }
+      } else if (duration != null &&
+          ((duration - handoff.durationMs).abs() > 1000 ||
+              handoff.positionMs >= duration)) {
+        return null;
+      }
+      return index;
+    }
+
+    var index = playable(drama);
+    if (index != null && drama != null) return (season: drama, index: index);
+    if (kIsWeb || !_hongguoSeriesId.hasMatch(handoff.drama)) return null;
+    if (drama == null) {
+      drama = Drama(
+        id: handoff.drama,
+        title: handoff.drama,
+        tags: const [],
+        episodes: const [],
+      );
+    } else if (!canLoadEpisodes(drama)) {
+      return null;
+    }
+    drama = await loadSeries(drama);
+    index = playable(drama);
+    return index == null ? null : (season: drama, index: index);
   }
 
   List<Drama> editionsFor(Drama drama) =>
@@ -805,6 +849,17 @@ class Library extends ChangeNotifier {
       }
     }
   }
+
+  StartupRecommendations startupRecommendations() => StartupRecommendations(
+    catalog: catalog,
+    editions: editionsFor,
+    isComic: (title) => publishers[title.id] == Publisher.comic,
+    titleById: (id) => byId[catalogId(id)],
+    history: history,
+    favorites: favorites.value,
+    popular: _popular,
+    now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  );
 
   Future<List<Drama>> ranked({
     Publisher? publisher,

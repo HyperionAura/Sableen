@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nfc_handoff_service_description">Sableen playback handoff</string>
+</resources>

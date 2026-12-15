@@ -49,6 +49,24 @@ class _Disk extends Fake implements SharedPreferencesAsync {
   }
 }
 
+class _StartupLibrary extends Library {
+  _StartupLibrary(super.disk);
+
+  int chartRefreshes = 0;
+
+  @override
+  Future<List<Drama>> ranked({
+    Publisher? publisher,
+    bool refresh = false,
+  }) async => const [];
+
+  @override
+  Future<bool> refreshCharts() async {
+    chartRefreshes++;
+    return false;
+  }
+}
+
 class _DiscoveryApi extends Fake implements RustLibApi {
   final packed = <List<Progress>>[];
   final rankings = <List<Candidate>>[];
@@ -134,6 +152,35 @@ class _DiscoveryApi extends Fake implements RustLibApi {
 }
 
 void main() {
+  testWidgets(
+    'Cold start paints playback preparation before an empty catalog',
+    (tester) async {
+      final disk = _Disk();
+      final library = _StartupLibrary(disk);
+      final preferences = Preferences(disk);
+      addTearDown(library.dispose);
+      addTearDown(preferences.dispose);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Home(
+            library: library,
+            preferences: preferences,
+            autoPlayRecommendations: true,
+          ),
+        ),
+      );
+      expect(find.byType(PlaybackStartup), findsOneWidget);
+      expect(find.byType(TheaterNavigation), findsNothing);
+
+      await tester.pumpAndSettle();
+      expect(find.byType(PlaybackStartup), findsNothing);
+      expect(find.byType(TheaterNavigation), findsOneWidget);
+      expect(library.chartRefreshes, 1);
+    },
+  );
+
   testWidgets(
     'Android small-window preference and system authorization are independent',
     (tester) async {

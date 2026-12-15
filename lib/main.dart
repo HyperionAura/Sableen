@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:app_links/app_links.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +11,7 @@ import 'design.dart';
 import 'home.dart';
 import 'library.dart';
 import 'playback.dart';
+import 'playback_handoff.dart';
 import 'preferences.dart';
 import 'src/rust/frb_generated.dart';
 
@@ -33,11 +36,73 @@ class _SableenState extends State<Sableen> {
   late final disk = SharedPreferencesAsync();
   late final prefs = Preferences(disk);
   late final library = Library(disk);
+  final handoffs = ValueNotifier<PlaybackHandoff?>(null);
+  StreamSubscription<String>? _links;
+  late final Future<void> _initialLink;
+  String? _lastLink;
+  DateTime? _lastLinkAt;
   bool ready = false, failed = false, bridge = false;
+
   @override
   void initState() {
     super.initState();
+    _initialLink = _listenForHandoffs();
     unawaited(_load());
+  }
+
+  Future<void> _listenForHandoffs() async {
+    if (kIsWeb) {
+      handoffs.value = PlaybackHandoff.parse(Uri.base.toString());
+      return;
+    }
+    if (!const {
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }.contains(defaultTargetPlatform)) {
+      return;
+    }
+    final links = AppLinks();
+    _links = links.stringLinkStream.listen(
+      _acceptLink,
+      onError: (Object error) {
+        if (kDebugMode) {
+          debugPrint('Handoff link stream unavailable: ${error.runtimeType}');
+        }
+      },
+    );
+    try {
+      final link = await links.getInitialLinkString().timeout(
+        const Duration(seconds: 1),
+      );
+      if (mounted && link != null && handoffs.value == null) _acceptLink(link);
+    } on PlatformException {
+      // Scanning and pasting remain available independently of system URL delivery.
+    } on MissingPluginException {
+      // The Flutter test host does not register platform plugins.
+    } on TimeoutException {
+      // The stream can still deliver the link once the platform responds.
+    }
+  }
+
+  void _acceptLink(String raw) {
+    final handoff = PlaybackHandoff.parse(raw);
+    if (handoff == null) return;
+    final now = DateTime.now();
+    final link = handoff.uri.toString();
+    if (_lastLink == link &&
+        now.difference(_lastLinkAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastLink = link;
+    _lastLinkAt = now;
+    handoffs.value = handoff;
+  }
+
+  @override
+  void dispose() {
+    unawaited(_links?.cancel());
+    handoffs.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -50,6 +115,7 @@ class _SableenState extends State<Sableen> {
         initializePlayback(),
         prefs.restore(),
         library.restore(),
+        _initialLink,
       ]);
       if (mounted) setState(() => ready = true);
     } catch (_) {
@@ -80,22 +146,28 @@ class _SableenState extends State<Sableen> {
             ? ThemeMode.dark
             : ThemeMode.system,
         home: ready
-            ? Home(library: library, preferences: prefs)
-            : Builder(
+            ? Home(
+                library: library,
+                preferences: prefs,
+                autoPlayRecommendations: true,
+                handoffs: handoffs,
+              )
+            : failed
+            ? Builder(
                 builder: (context) => Scaffold(
+                  backgroundColor: Colors.black,
                   body: Center(
-                    child: failed
-                        ? ElevatedButton(
-                            onPressed: () {
-                              setState(() => failed = false);
-                              _load();
-                            },
-                            child: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
-                          )
-                        : const CircularProgressIndicator(),
+                    child: ElevatedButton(
+                      onPressed: () {
+                        setState(() => failed = false);
+                        _load();
+                      },
+                      child: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
+                    ),
                   ),
                 ),
-              ),
+              )
+            : const PlaybackStartup(),
       ),
     ),
   );

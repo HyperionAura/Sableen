@@ -70,6 +70,29 @@ Windows 上可用以下命令复测《纨绔世子，我的目标是娶公主》
 flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true '--name=Live Hongguo index resolves consecutive seasons' integration_test/playback_test.dart
 ```
 
+## 启动推荐与跨设备续看
+
+冷启动先显示播放准备画面。有效的接力链接优先打开指定分集和时间点。首播和「播放推荐」用同一套本地排序，以发行顺序中的第 1 集为候选。可播放的正片排在公开片段前，同等片源条件下先推近期未看过的作品，再优先漫剧。实际观看时长和比例、观看时间、收藏用于匹配题材，已缓存榜单用于打破同分。短暂划过的作品会降低重复推荐优先级。目录中的「猜你喜欢」使用原有排序。[启动推荐](../lib/startup_recommendations.dart)
+
+片源准备期间和正片前 10 秒，可上滑或点「换一部」播放另一部作品的首集。同一轮推荐会合并同系列，划到末尾后继续使用常规分集导航。停留观看时按发行顺序接播。浏览器默认静音自动播放，开声需要用户操作。仅提供公开片段的条目按片段播放。
+
+点播放器的分享图标打开「接力续看」。发送端可以展示二维码或复制链接，接收端可以切换到「接收」，也可以从剧场打开接力入口。链接支持手动输入和粘贴。二维码和链接使用同一份版本化记录，包含作品版本、分集、位置和片长。接收端校验记录，并在本机解析对应片源。片源或版本不可用时保留当前播放。
+
+| 平台 | 扫码与 NFC |
+| --- | --- |
+| Android | 可扫码。开启 NFC 的设备可接收，具备 HCE 的设备可发送。发送端打开「NFC 碰一碰」，接收端选择「NFC 接收」，再将两台设备的背面靠近。 |
+| iOS | 可扫码，也可通过 Core NFC 接收 Android 发来的进度。iPhone 作为发送端时使用二维码或链接。签名描述文件需包含 Runner 的 TAG 读卡权限。 |
+| macOS 和 Web | 有相机且授予权限时可扫码。Web 扫码需要 HTTPS 或本机回环地址，也可直接打开 Web 端生成的续看链接。 |
+| Windows 和 Linux | 可展示二维码，接收端可粘贴续看链接。 |
+
+NFC 仅在发送界面开启且应用处于前台时提供数据。测试碰一碰时，至少使用一台支持 HCE 的 Android 真机，按 Android → Android、Android → iPhone 分别核对分集和时间轴。二维码可用两台设备按相同步骤对照，然后检查受限版本的处理。[续看记录](../lib/playback_handoff.dart) · [Android NFC 通道](../android/app/src/main/kotlin/com/blue/sableen/NfcHandoffChannel.kt) · [iOS Core NFC](../ios/Runner/HandoffNFC.swift)
+
+以下集成测试使用发行方的公开正片，检查续看集数与时间轴、启动上滑换剧和播完接下一集。[集成测试](../integration_test/playback_test.dart)
+
+```powershell
+flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name 'A playback handoff opens|Startup recommendations swipe' integration_test/playback_test.dart
+```
+
 ## 搜索与播放布局
 
 搜索优先显示本机匹配项。排序综合标题前缀、连续关键字、词序、题材和简介，并以字符二元组相似度识别轻微错字。输入停顿 260 ms 后，原生客户端用与播放相同的匿名安装请求红果 App 关键词接口；该请求复用 7.2.2.32 签名、只接受 branch-0 摘要，并按搜索游标合并最多 3 页。App 接口失败或返回空页时才使用网页索引，网页接口再失败则保留本机结果；若 App 已成功返回空结果，不再显示网络错误。搜索与榜单共用剧目目录、分集查询和播放入口。[排序实现](../lib/search.dart) · [App 搜索](../rust/src/hongguo/search.rs) · [网页回退](../rust/src/api/discovery.rs)

@@ -11,6 +11,7 @@ Future<void> openPlayerMedia(
   Player player,
   Media media, {
   required bool play,
+  required bool Function() active,
 }) async {
   final uri = Uri.parse(media.uri);
   if (uri.isScheme('http') || uri.isScheme('https')) {
@@ -19,5 +20,6 @@ Future<void> openPlayerMedia(
         .timeout(const Duration(seconds: 5), onTimeout: () => false);
     if (!ready) throw const StreamingWorkerUnavailable();
   }
+  if (!active()) return;
   await player.open(media, play: play);
 }

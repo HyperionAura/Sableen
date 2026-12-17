@@ -337,6 +337,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
           script: bash tool/ci/android-smoke.sh
       - name: Save the emulator view on playback failure
         if: failure()

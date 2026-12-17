@@ -46,7 +46,7 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 
 `sableen-ci android-catalog` 在应用冷启动后核对「猜你喜欢」及两个红果频道的选中状态和可见剧目。通过片方正片审计后，CI 在独立模拟器上运行 `android-offline`，按剧名定位作品并下载指定分集。模拟器断网后，测试冷启动应用，从「下载」页打开同一集，在回放前后确认系统均无默认网络。
 
-Android CI 使用 API 35 模拟器和 SwANGLE 软件渲染。脚本在播放集成测试前等待 ADB 和包管理器就绪。若启动阶段发生已知的 Dart VM 或 DDS 连接错误，或者用例因 ADB 断开而未完成，CI 会在不同端口启动全新的模拟器，重跑一次完整的播放集成和发行包验收。测试断言失败会直接使作业失败。首次失败时保存测试输出、可用的截图和宿主机诊断。本机可通过 `SABLEEN_CENC_TEST_FILE` 指定模拟器可访问的样片地址。[Android 验收流程](../tool/ci/android-smoke.sh)
+Android CI 在 Xvfb 上运行 API 35 模拟器，使用 Mesa llvmpipe 软件 OpenGL 渲染，并关闭模拟器的 Vulkan 功能。主测试固定使用模拟器 37.3.10。脚本在播放集成测试前等待 ADB 和包管理器就绪。若模拟器启动失败、测试启动时出现已知的 Dart VM 或 DDS 连接错误，或用例因 ADB 断开而未完成，CI 会在不同端口用模拟器 36.6.11 和全新 AVD 重跑一次完整的播放集成和发行包验收。测试断言失败会直接使作业失败。首次失败时保存测试输出、可用的截图、模拟器日志和宿主机诊断。本机可通过 `SABLEEN_CENC_TEST_FILE` 指定模拟器可访问的样片地址。[Android 验收流程](../tool/ci/android-smoke.sh)
 
 Android 在后台校验 FlickReels 下载文件的 SHA-256 时，同步记录 MPEG-TS 的视频随机访问点和时间戳。打开已校验的分集时，应用生成仅引用同目录 `.ts` 文件的本地 HLS 字节范围清单。续播或拖动时间轴时，解码器可从目标位置之前的关键帧开始读取。原文件无需转码或复制，删除下载时一并清理清单。[下载队列](../lib/download_queue.dart) · [本地 HLS 索引](../lib/offline_hls.dart)
 

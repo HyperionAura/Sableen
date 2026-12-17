@@ -270,6 +270,8 @@ jobs:
     env:
       SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
       GRADLE_OPTS: -Dorg.gradle.daemon=false
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: llvmpipe
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -333,6 +335,30 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
           cargo build --locked --manifest-path tool/ci-rs/Cargo.toml --target-dir tool/ci-rs/target --features android-offline
+      - name: Start the Android emulator display
+        id: android_display
+        run: |
+          sudo apt-get update -o Acquire::Retries=2
+          sudo apt-get install -y -o Acquire::Retries=2 --no-install-recommends xvfb mesa-utils libgl1-mesa-dri \
+            libglx-mesa0 libegl-mesa0 libxcb-cursor0 libxkbcommon-x11-0
+          # The emulator opens an existing file when redirecting stdout and stderr.
+          touch "$RUNNER_TEMP"/android-emulator-{5554,5556}.log
+          display_file="$RUNNER_TEMP/android-display"
+          Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3> "$display_file" \
+            > "$RUNNER_TEMP/android-xvfb.log" 2>&1 < /dev/null &
+          display_pid=$!
+          for _ in {1..20}; do
+            if [[ -s "$display_file" ]]; then
+              export DISPLAY=":$(< "$display_file")"
+              glxinfo -B
+              printf 'DISPLAY=%s\n' "$DISPLAY" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            kill -0 "$display_pid" 2>/dev/null || break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/android-xvfb.log"
+          exit 1
       - name: Test Android playback and distribution
         id: android_smoke
         continue-on-error: true
@@ -341,11 +367,21 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
-          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
-          script: bash tool/ci/android-smoke.sh
+          emulator-build: "16970787" # 37.3.10
+          # Headless SwANGLE crashed in the playback job and in the Ubuntu/KVM reproduction.
+          emulator-options: >-
+            -gpu host -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+            -stdouterr-file ${{ runner.temp }}/android-emulator-5554.log
+          pre-emulator-launch-script: printf 'emulator_launching=true\n' >> "$GITHUB_OUTPUT"
+          script: |
+            printf 'smoke_started=true\n' >> "$GITHUB_OUTPUT"
+            bash tool/ci/android-smoke.sh
       - name: Retry Android tests on a fresh emulator
         id: android_retry
-        if: steps.android_smoke.outcome == 'failure' && steps.android_smoke.outputs.retry_emulator == 'true'
+        if: >-
+          steps.android_smoke.outcome == 'failure' &&
+          (steps.android_smoke.outputs.retry_emulator == 'true' ||
+          (steps.android_smoke.outputs.emulator_launching == 'true' && steps.android_smoke.outputs.smoke_started != 'true'))
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
@@ -353,7 +389,10 @@ jobs:
           target: google_apis
           avd-name: sableen-retry
           emulator-port: 5556
-          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
+          emulator-build: "15507667" # 36.6.11
+          emulator-options: >-
+            -gpu host -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+            -stdouterr-file ${{ runner.temp }}/android-emulator-5556.log
           script: bash tool/ci/android-smoke.sh
       - name: Require a successful Android smoke test
         if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' && steps.android_retry.outcome == 'skipped' }}
@@ -363,17 +402,19 @@ jobs:
         run: |
           {
             free -m
-            sudo dmesg --color=never | grep -Ei 'oom-kill|out of memory|killed process|segfault|qemu-system|kvm:' | tail -n 80 || true
+            df -h "$HOME" "$ANDROID_HOME"
+            sudo dmesg --color=never | grep -Ei 'oom-kill|out of memory|killed process|segfault|invalid opcode|qemu-system|kvm:' | tail -n 80 || true
           } > "$RUNNER_TEMP/android-emulator-host.log"
       - name: Upload Android emulator diagnostics
-        if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' }}
+        if: ${{ !cancelled() && (steps.android_display.outcome == 'failure' || steps.android_smoke.outcome == 'failure') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-playback-diagnostic
           path: |
             ${{ runner.temp }}/android-playback*.png
             ${{ runner.temp }}/android-playback-*.log
-            ${{ runner.temp }}/android-emulator-host.log
+            ${{ runner.temp }}/android-emulator-*.log
+            ${{ runner.temp }}/android-xvfb.log
           if-no-files-found: ignore
           retention-days: 2
       - uses: ./.github/actions/artifact
@@ -419,9 +460,6 @@ jobs:
 
   packages:
     needs: [sources, windows, linux, android, web]
-    # The source jobs are skipped unless an audit feed is configured. always()
-    # stops the implicit success() check from treating those skipped
-    # ancestors as failures; the direct build results are checked below.
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.sources.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' && needs.web.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

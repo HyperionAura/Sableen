@@ -6,11 +6,6 @@ import 'src/rust/api/hongguo.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
 
-/// Resolves one Hongguo episode through the anonymous device API and returns
-/// the loopback URL served by the Rust CENC proxy.
-///
-/// The profile (install identifiers plus guest cookies) is persisted so the
-/// same anonymous device is reused. It contains no account credentials.
 Future<PlaybackSource> openHongguoMedia(
   Episode episode,
   PlaybackRequest request, {
@@ -18,12 +13,43 @@ Future<PlaybackSource> openHongguoMedia(
 }) async {
   final apiRoute = await route(hongguoOrigin);
   request.checkActive();
+  String? profile;
   final resolution = await withHongguoDeviceRotation<HongguoPlayback>(
     isLimited: (error) =>
-        !request.warmup && request.active() && isHongguoIdentityLimited(error),
+        profile != null &&
+        !request.warmup &&
+        request.active() &&
+        isHongguoIdentityLimited(error),
     isCancelled: (error) => error is StateError,
-    attempt: () => _resolveHongguoPlayback(episode, request, apiRoute),
-    rotate: () => _rotateHongguoDevice(request, apiRoute),
+    attempt: () async {
+      request.checkActive();
+      const limit = Duration(seconds: 75);
+      final clock = Stopwatch()..start();
+      final current = profile ??= await loadHongguoProfile(apiRoute)
+          .timeout(limit);
+      request.checkActive();
+      return resolveHongguoPlayback(
+        profileJson: current,
+        episodeId: episode.id,
+        proxyRoute: apiRoute,
+        preferredShortEdge: request.shortEdge,
+      ).withPlaybackDeadline(
+        limit - clock.elapsed,
+        (lateResult) => discardHongguoPlayback(token: lateResult.token),
+      );
+    },
+    rotate: () async {
+      request.checkActive();
+      profile = await hongguoSession
+          .rotate(profile!, (previous) {
+            return rotateHongguoProfile(
+              profileJson: previous,
+              proxyRoute: apiRoute,
+            );
+          })
+          .timeout(const Duration(seconds: 30));
+      request.checkActive();
+    },
   );
   PlaybackSource source(String url) => PlaybackSource(
     url,
@@ -61,38 +87,6 @@ Future<PlaybackSource> openHongguoMedia(
   }
 }
 
-Future<HongguoPlayback> _resolveHongguoPlayback(
-  Episode episode,
-  PlaybackRequest request,
-  String apiRoute,
-) => hongguoSession.run<HongguoPlayback>((profile) {
-  request.checkActive();
-  return resolveHongguoPlayback(
-    profileJson: profile,
-    episodeId: episode.id,
-    proxyRoute: apiRoute,
-    preferredShortEdge: request.shortEdge,
-  ).withPlaybackDeadline(
-    const Duration(seconds: 75),
-    (lateResult) => discardHongguoPlayback(token: lateResult.token),
-  );
-}, (value) => value.profileJson);
-
-Future<void> _rotateHongguoDevice(
-  PlaybackRequest request,
-  String apiRoute,
-) async {
-  request.checkActive();
-  await hongguoSession.run<String>((profile) {
-    request.checkActive();
-    return rotateHongguoProfile(
-      profileJson: profile,
-      proxyRoute: apiRoute,
-    ).timeout(const Duration(seconds: 30));
-  }, (value) => value);
-  request.checkActive();
-}
-
 Future<void> _releaseLateMedia(HongguoMedia media) {
   final token = media.retryToken;
   return token == null
@@ -100,6 +94,4 @@ Future<void> _releaseLateMedia(HongguoMedia media) {
       : discardHongguoPlayback(token: token);
 }
 
-/// Forgets the current anonymous installation. The next playback registers a
-/// fresh device.
 Future<void> resetHongguoProfile() => hongguoSession.reset();

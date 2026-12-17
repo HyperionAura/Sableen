@@ -150,7 +150,8 @@ mod tests {
     fn live_anonymous_playback_decodes() {
         let id = std::env::var("SABLEEN_HONGGUO_LIVE_EPISODE")
             .expect("set SABLEEN_HONGGUO_LIVE_EPISODE to run the live test");
-        let prepared = api::prepare("", &id, "DIRECT", 0).expect("anonymous playback");
+        let profile = api::ensure_profile("", "DIRECT").expect("guest registration");
+        let prepared = api::prepare(&profile, &id, "DIRECT", 0).expect("anonymous playback");
         println!(
             "available={:?} selected={}",
             prepared.qualities, prepared.selected
@@ -210,7 +211,8 @@ mod tests {
     fn live_anonymous_proxy_rewrites_the_container() {
         let id = std::env::var("SABLEEN_HONGGUO_LIVE_EPISODE")
             .expect("set SABLEEN_HONGGUO_LIVE_EPISODE to run the live test");
-        let prepared = api::prepare("", &id, "DIRECT", 0).expect("anonymous playback");
+        let profile = api::ensure_profile("", "DIRECT").expect("guest registration");
+        let prepared = api::prepare(&profile, &id, "DIRECT", 0).expect("anonymous playback");
         assert!(prepared.encrypted, "expected an encrypted episode");
         let url = start_live(&prepared.token);
         let started = std::time::Instant::now();

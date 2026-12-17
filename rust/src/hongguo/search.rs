@@ -1,13 +1,6 @@
-//! Signed App keyword search.
-//!
-//! The website search API is an undocumented browser endpoint and can answer
-//! 502 while App playback remains healthy. The App search API is signed by the
-//! same anonymous installation as playback. It returns search tabs; tab 11 is
-//! the video tab and includes both short dramas and animated series. This module
-//! keeps only series rows and drops upstream substitutions that do not contain
-//! any of the query terms.
+//! Signed App keyword search for the short drama and animation tab.
 
-use super::api::{check_business_limit, decode, guest_profile};
+use super::api::{check_business_limit, decode};
 use super::cooldown::Cooldown;
 use super::profile::Profile;
 use super::sign;
@@ -42,14 +35,6 @@ pub struct SearchTitle {
     pub episode_count: Option<u32>,
 }
 
-pub struct SearchInfo {
-    pub profile: Profile,
-    pub query: String,
-    pub pages: u32,
-    pub has_more: bool,
-    pub titles: Vec<SearchTitle>,
-}
-
 #[derive(Clone, Default)]
 struct Cursor {
     search_id: String,
@@ -57,13 +42,13 @@ struct Cursor {
     offset: u64,
 }
 
-pub fn search(profile_json: &str, query: &str, route: &str) -> Result<SearchInfo, String> {
+pub fn search(profile_json: &str, query: &str, route: &str) -> Result<PublicSearch, String> {
     let query = query.trim();
     if query.is_empty() || query.chars().count() > 80 || query.chars().any(char::is_control) {
         return Err("invalid App search query".into());
     }
     SEARCH_COOLDOWN.check()?;
-    let profile = guest_profile(profile_json, route)?;
+    let profile = Profile::registered_from_json(profile_json)?;
     let start = Cursor::default();
     let mut first = parse(&request(&profile, query, &start, route)?, query)?;
     // A valid empty tab can be temporary immediately after initial registration.
@@ -96,13 +81,7 @@ pub fn search(profile_json: &str, query: &str, route: &str) -> Result<SearchInfo
         has_more = next.has_more;
         pages += 1;
     }
-    Ok(SearchInfo {
-        profile,
-        query: query.to_owned(),
-        pages,
-        has_more,
-        titles,
-    })
+    Ok(public_search(query, pages, has_more, titles))
 }
 
 struct ParsedSearch {
@@ -477,12 +456,13 @@ fn numeric(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Search result encoded for the Flutter bridge. The field names match
-/// `PublicSearch`, so both providers share ranking and catalog adoption.
-pub fn encode(info: SearchInfo) -> Result<(String, String), String> {
-    let profile = info.profile;
-    let titles: Vec<PublicTitle> = info
-        .titles
+fn public_search(
+    query: &str,
+    pages: u32,
+    has_more: bool,
+    titles: Vec<SearchTitle>,
+) -> PublicSearch {
+    let titles: Vec<PublicTitle> = titles
         .into_iter()
         .map(|title| PublicTitle {
             id: title.id,
@@ -495,17 +475,14 @@ pub fn encode(info: SearchInfo) -> Result<(String, String), String> {
             comic: false,
         })
         .collect();
-    let results = PublicSearch {
-        query: info.query,
-        page: info.pages,
+    PublicSearch {
+        query: query.to_owned(),
+        page: pages,
         total: u32::try_from(titles.len()).unwrap_or(u32::MAX),
-        pages: info.pages,
-        has_more: info.has_more,
+        pages,
+        has_more,
         titles,
-    };
-    let results_json =
-        nextjson::to_string(&results).map_err(|_| "App search encoding".to_owned())?;
-    Ok((profile.to_json()?, results_json))
+    }
 }
 
 #[cfg(test)]
@@ -547,23 +524,14 @@ mod tests {
     }
 
     #[test]
-    fn encoded_search_matches_the_public_result_contract() {
+    fn app_search_uses_the_public_result_contract() {
         let parsed = parse(PAYLOAD.as_bytes(), "我只想当纨绔").unwrap();
-        let (profile, json) = encode(SearchInfo {
-            profile: Profile::new().unwrap(),
-            query: "我只想当纨绔".into(),
-            pages: 1,
-            has_more: false,
-            titles: parsed.titles,
-        })
-        .unwrap();
-        assert!(profile.contains(r#""version":1"#));
-        let decoded = crate::api::discovery::decode_public_search(json).unwrap();
-        assert_eq!(decoded.query, "我只想当纨绔");
-        assert_eq!(decoded.titles.len(), 1);
-        assert_eq!(decoded.titles[0].episode_count, Some(488));
+        let result = public_search("我只想当纨绔", 1, false, parsed.titles);
+        assert_eq!(result.query, "我只想当纨绔");
+        assert_eq!(result.titles.len(), 1);
+        assert_eq!(result.titles[0].episode_count, Some(488));
         assert_eq!(
-            decoded.titles[0].cover.as_deref(),
+            result.titles[0].cover.as_deref(),
             Some("https://p.example/a.webp")
         );
     }
@@ -593,7 +561,8 @@ mod tests {
     #[test]
     #[ignore = "live Hongguo App search; requires network access"]
     fn live_search_registers_and_finds_the_keyword_title() {
-        let info = search("", "我只想当纨绔", "DIRECT").unwrap();
+        let profile = super::super::api::ensure_profile("", "DIRECT").unwrap();
+        let info = search(&profile, "我只想当纨绔", "DIRECT").unwrap();
         for title in &info.titles {
             println!(
                 "{} | {} | {:?} | {}",

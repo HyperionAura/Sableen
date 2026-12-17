@@ -99,7 +99,7 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 相同搜索词、同一剧目的分集或演职员查询分别合并在途请求。搜索结果按 ID 缓存 60 秒，最多 20 个词，榜单刷新时清空。仅由搜索引入的剧目通常保留最近 384 条，当前响应、榜单、收藏、观看历史和已加载的分集单独保留。榜单仅在冷启动时加载一次，之后只响应用户的刷新按钮或下拉刷新；浏览历史、切换底部标签和从播放器返回都不会自动刷新或重排当前推荐。封面使用公开 HTTPS 地址，受信任图床的 `novel-pic` 对象转换为 640 像素宽的 JPEG 变体。
 
-搜索、分集和播放共用一份访客安装资料。首次初始化完成后可并行读取，过期响应无法覆盖更新后的资料。系统代理只合并相同 URI 的并发解析。固定 API 域名按代理和响应大小限制复用最多 4 个客户端，复用期为 30 秒，每个客户端每主机最多保留 3 条空闲 HTTP/1.1 连接。带凭据的代理不进入缓存。[访客会话](../lib/hongguo_session.dart) · [网络配置](../rust/src/http.rs)
+原生搜索、App 分集查询和播放共用一份访客安装资料。并发首次请求等待同一次注册。客户端在发出业务请求前尝试保存资料，磁盘写入失败时可在当前进程内继续复用。搜索或取址超时后，已启动的注册仍可完成并供后续请求复用。重置会阻止旧注册写回，损坏的资料会在下一次初始化时修复。系统代理只合并相同 URI 的并发解析。固定 API 域名按代理和响应大小限制复用最多 4 个客户端，复用期为 30 秒，每个客户端每主机最多保留 3 条空闲 HTTP/1.1 连接。带凭据的代理不进入缓存。[访客会话](../lib/hongguo_session.dart) · [网络配置](../rust/src/http.rs)
 
 支持原生分集查询的剧目在首次打开前显示「打开加载分集」。加载反馈留在原卡，响应到达后更新片源覆盖。卡片和选集均显示正片、按需播放和公开预览的状态。
 
@@ -201,6 +201,8 @@ PLK110 使用 1.0.4 ARM64 Release 测量包（2011，SHA-256 前 16 位 `a29fefb
 
 ### 红果 App 按需播放
 
+原生播放器直接读取兼容的复用 MP4。取址会跳过 ByteVC2，并继续寻找兼容清晰度。有同集公开预览时，播放器可在没有兼容正片的情况下回退播放。片长用于播放元数据，App 取址的文件大小上限为 512 MiB。ByteVC2 转换由离线剧单维护工具完成。[片源筛选](../rust/src/hongguo/playback.rs) · [预览回退](../lib/native_stream.dart)
+
 原生分集查询首先核对官网详情页的 `vid_list` 与同一剧集的结构化集数。官网列表缺失、含不透明别名或无法通过校验时，客户端复用访客会话请求签名的 App 详情。App 响应须提供匹配的剧集 ID、完整的集数与有效的集序。分集 ID 和集序均须唯一。禁播分集保留在发行顺序中，已核验的独立正片仍可使用。响应体为空时同一会话立即重试一次。[官网详情解析](../rust/src/api/discovery.rs) · [App 分集校验](../rust/src/hongguo/api.rs)
 
 播放取址使用 7.3.9.32 的 V5 签名请求 `video_tab` GET 接口，依次尝试 `api5-normal-sinfonlineb`、`api5-normal-hl`、`api5-normal-lf` 三个域名，并解析 `data.video_model_data[分集 ID].video_model`。单域名空响应或模型缺失时继续尝试下一域名；三个域名均为空响应时才对当前访客安装打开 60 秒冷却。访客注册、App 搜索与分集详情维护全局冷却，播放取址的冷却按访客安装隔离，新设备不受旧设备冷却阻塞。HTTP 429 或业务拒绝触发冷却，服务端要求更长等待时间时遵循 `Retry-After`。App 搜索的空响应以及分集详情连续两次空响应也会触发冷却。播放取址遇到 `EMPTY_RESPONSE`、`RATE_LIMIT_COOLDOWN` 或匿名会话拒绝（`110001`、`263175`、`263176`）时，客户端以 30 秒为节流间隔更换匿名访客设备，重新注册后仅重试当前分集一次；轮换或重试失败时保留原错误进入降级流程。已有正片、离线文件和公开预览可继续使用。有可用的同集预览时，播放器将其标为预览并保留正片进度。加密媒体的内容密钥只保存在 Rust 内存中，本地 CENC 代理通过 `127.0.0.1` 提供字节范围读取。[冷却处理](../rust/src/hongguo/cooldown.rs) · [设备轮换](../lib/hongguo_device_rotation.dart) · [原生片源准备](../lib/native_stream.dart)
@@ -213,7 +215,7 @@ PLK110 使用 1.0.4 ARM64 Release 测量包（2011，SHA-256 前 16 位 `a29fefb
 
 在上述模拟器上，`6f591c6ca2cbbc32` 播放《搭讪之王》第 1 集时，依次切到 720P、540P、480P 和 360P，五档均暂停在 0:38。`c2.goldfish.hevc.decoder` 输出尺寸与面板一致，第 2 集沿用 360P，退出 7 秒后该进程已无活动解码器。此前的通用包 `d86ad7b91023dfc2` 在首次切到 480P 失败时保留 540P 的 0:16，重新选择后切换成功。
 
-原生在线回归使用《搭讪之王》第 1 集（`7706112726304558105`）和第 2 集，在 12 秒处暂停并依次切换到 720P、540P、360P，恢复播放后检查切档失败时原片源继续播放、切换到 480P、原会话撤销及下一集沿用选择。另用本机已关闭的代理端口模拟主地址断连，核对 480P 备用地址和会话释放。运行时需保持应用在前台，片源需提供相应档位和备用地址。测试 Android 时，将 `windows` 替换为 `flutter devices` 中的设备标识。
+原生在线回归使用《搭讪之王》第 1 集（`7706112726304558105`）和第 2 集，在 12 秒处暂停并依次切换到 720P、540P、360P，恢复播放后检查切档失败时原片源继续播放、切换到 480P、原会话撤销及下一集沿用选择。备用地址测试先从片方当前提供的档位中选取清晰度，再用本机已关闭的代理端口模拟主地址断连，核对同档位备用地址和会话释放。运行时需保持应用在前台，片源需提供相应档位和备用地址。测试 Android 时，将 `windows` 替换为 `flutter devices` 中的设备标识。
 
 ```powershell
 flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_QUALITY=true '--name=Live Hongguo (quality|mirror)' integration_test/playback_test.dart
@@ -231,7 +233,7 @@ cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 
 在线测试使用临时访客安装资料。`live_anonymous_playback_decodes` 输出可用档位和选中的短边像素数，并调用 FFmpeg 解码本地代理输出的前 3 秒音视频。默认从 `PATH` 查找 `ffmpeg`，也可用 `SABLEEN_FFMPEG` 指定可执行文件路径。
 
-`live_anonymous_proxy_rewrites_the_container` 使用带 `Connection: close` 的单次回环请求，检查完整响应长度和 MP4 结构。离线回归让第二个媒体块持续返回 HTTP 302，核对重试次数和提前结束的响应。原生播放器集成测试另行检查回环连接和播放停滞恢复。
+原生播放器向 Rust MP4 回环代理发送 `Connection: close`。已发送响应头后，若上游读取失败，解码器能及时收到连接结束。`live_anonymous_proxy_rewrites_the_container` 检查完整响应长度和 MP4 结构。离线回归让第二个媒体块持续返回 HTTP 302，核对重试次数和提前结束的响应。Flutter 集成测试启用解码器的 HTTP 持久连接选项，核对实际请求仍会关闭连接，并验证静默片源和临时取址失败后的播放恢复。
 
 ## Web 部署
 
@@ -243,7 +245,7 @@ Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`�
 
 ### Chrome 回归
 
-在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
+在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。离线检查独立于浏览器的动画帧等待 Service Worker 激活，超时时输出注册和缓存状态。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

@@ -571,56 +571,107 @@ void main() {
     expect(library.byId['7692348059732151321']?.episodeCount, 488);
   });
 
-  test('Concurrent guest requests share initialization and ignore obsolete profiles', () async {
-    final disk = _Disk();
-    final session = HongguoSession(disk);
-    final first = Completer<String>();
-    final observed = <String>[];
-    Future<String> send(Future<String> reply) => session.run<String>((profile) {
-      observed.add(profile);
-      return reply;
-    }, (value) => value);
-    final initial = send(first.future);
-    final following = send(Future.value('profile A'));
-    first.complete('profile A');
-    await Future.wait([initial, following]);
-    expect(observed, ['', 'profile A']);
-    final late = Completer<String>();
-    final previous = send(late.future);
-    await send(Future.value('profile B'));
-    late.complete('obsolete');
-    await previous;
-    expect(disk.values.values.single, 'profile B');
-    final stale = Completer<String>();
-    final beforeReset = send(stale.future);
-    await session.reset();
-    stale.complete('discarded');
-    await beforeReset;
-    expect(disk.values, isEmpty);
-    await send(Future.value('profile C'));
-    expect(observed.last, isEmpty);
-  });
+  test(
+    'Concurrent guest lookups share registration and persist it before use',
+    () async {
+      final disk = _Disk();
+      final session = HongguoSession(disk);
+      final first = Completer<String>();
+      var registrations = 0;
+      Future<String> register(String saved) {
+        expect(saved, isEmpty);
+        registrations++;
+        return first.future;
+      }
 
-  test('A failed first guest request releases concurrent lookups', () async {
+      final failedLookup = session.load(register).then<void>((profile) {
+        expect(disk.values.values.single, profile);
+        throw StateError('Episode lookup failed');
+      });
+      final failure = expectLater(failedLookup, throwsStateError);
+      final following = session.load(register);
+      first.complete('registered');
+      await failure;
+      expect(await following, 'registered');
+      expect(await session.load(register), 'registered');
+      expect(registrations, 1);
+      expect(
+        await HongguoSession(disk).load((saved) async {
+          expect(saved, 'registered');
+          return saved;
+        }),
+        'registered',
+      );
+    },
+  );
+
+  test('A failed shared registration releases the next attempt', () async {
     final disk = _Disk();
     final session = HongguoSession(disk);
     final first = Completer<String>();
     final started = Completer<void>();
-    final failed = session.run<String>((profile) {
+    final failed = session.load((profile) {
+      expect(profile, isEmpty);
       started.complete();
       return first.future;
-    }, (value) => value);
+    });
     await started.future;
-    final pending = session.run<String>((profile) async {
+    final pending = session.load((_) async => fail('Duplicate registration'));
+    final failure = expectLater(failed, throwsA(isA<TimeoutException>()));
+    final sharedFailure = expectLater(
+      pending,
+      throwsA(isA<TimeoutException>()),
+    );
+    first.completeError(TimeoutException('Offline'));
+    await Future.wait([failure, sharedFailure]);
+    final recovered = await session.load((profile) async {
       expect(profile, isEmpty);
       return 'recovered';
-    }, (value) => value);
-    final failure = expectLater(failed, throwsA(isA<TimeoutException>()));
-    first.completeError(TimeoutException('Offline'));
-    await failure;
-    expect(await pending, 'recovered');
+    });
+    expect(recovered, 'recovered');
     expect(disk.values.values.single, 'recovered');
   });
+
+  test(
+    'Timed-out callers leave registration available to the next lookup',
+    () async {
+      final disk = _Disk();
+      final session = HongguoSession(disk);
+      final registration = Completer<String>();
+      final initial = session.load((_) => registration.future);
+      await expectLater(
+        initial.timeout(Duration.zero),
+        throwsA(isA<TimeoutException>()),
+      );
+      final following = session.load(
+        (_) async => fail('Duplicate registration'),
+      );
+      registration.complete('kept');
+      expect(await following, 'kept');
+      expect(disk.values.values.single, 'kept');
+    },
+  );
+
+  test(
+    'A reset discards an obsolete registration that completes later',
+    () async {
+      final disk = _Disk();
+      final session = HongguoSession(disk);
+      final registration = Completer<String>();
+      final started = Completer<void>();
+      final previous = session.load((_) {
+        started.complete();
+        return registration.future;
+      });
+      final discarded = expectLater(previous, throwsStateError);
+      await started.future;
+      await session.reset();
+      expect(await session.load((_) async => 'new'), 'new');
+      registration.complete('obsolete');
+      await discarded;
+      expect(disk.values.values.single, 'new');
+    },
+  );
 
   test(
     'Matching in-flight searches share the request and result cache',

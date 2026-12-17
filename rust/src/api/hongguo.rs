@@ -1,3 +1,4 @@
+use super::discovery::PublicSearch;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::hongguo::api;
 
@@ -5,7 +6,6 @@ use crate::hongguo::api;
 /// single-use handle for `start_hongguo_playback`.
 pub struct HongguoPlayback {
     pub token: String,
-    pub profile_json: String,
     pub stream_url: String,
     pub bytes: u32,
     pub duration_ms: u32,
@@ -35,34 +35,32 @@ pub struct HongguoEpisode {
 }
 
 pub struct HongguoSeries {
-    pub profile_json: String,
     pub id: String,
     pub title: String,
     pub episode_count: u32,
     pub episodes: Vec<HongguoEpisode>,
 }
 
-/// App keyword search, merged from up to three cursor pages. `results_json`
-/// uses the same shape as the public website result, so Flutter ranking and
-/// catalog adoption stay shared.
-pub struct HongguoSearch {
-    pub profile_json: String,
-    pub results_json: String,
+pub fn ensure_hongguo_profile(profile_json: String, proxy_route: String) -> Result<String, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        api::ensure_profile(&profile_json, &proxy_route)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (profile_json, proxy_route);
+        Err("Hongguo guest registration requires the native client".into())
+    }
 }
 
 pub fn search_hongguo(
     profile_json: String,
     query: String,
     proxy_route: String,
-) -> Result<HongguoSearch, String> {
+) -> Result<PublicSearch, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let info = crate::hongguo::search::search(&profile_json, &query, &proxy_route)?;
-        let (profile_json, results_json) = crate::hongguo::search::encode(info)?;
-        Ok(HongguoSearch {
-            profile_json,
-            results_json,
-        })
+        crate::hongguo::search::search(&profile_json, &query, &proxy_route)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -71,8 +69,7 @@ pub fn search_hongguo(
     }
 }
 
-/// Registers an anonymous device when needed, asks the player API for the
-/// episode, and derives the content key. No media is fetched yet.
+/// Resolves the episode and derives its content key before fetching media.
 pub fn resolve_hongguo_playback(
     profile_json: String,
     episode_id: String,
@@ -89,7 +86,6 @@ pub fn resolve_hongguo_playback(
         )?;
         Ok(HongguoPlayback {
             token: prepared.token,
-            profile_json: prepared.profile_json,
             stream_url: prepared.stream_url,
             bytes: prepared.size,
             duration_ms: prepared.duration_ms,
@@ -109,38 +105,55 @@ pub fn resolve_hongguo_playback(
     }
 }
 
-/// Loads a complete Hongguo episode list from the website or App detail.
-/// Returns the guest profile for persistence when App detail is used.
-pub fn load_hongguo_series(
+pub fn load_hongguo_public_series(series_id: String) -> Result<Option<HongguoSeries>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Ok(api::public_series(&series_id)?.map(convert_series))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = series_id;
+        Err("Hongguo series lookup requires the native client".into())
+    }
+}
+
+pub fn load_hongguo_app_series(
     profile_json: String,
     series_id: String,
     proxy_route: String,
 ) -> Result<HongguoSeries, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let series = api::series(&profile_json, &series_id, &proxy_route)?;
-        Ok(HongguoSeries {
-            profile_json: series.profile_json,
-            id: series.id,
-            title: series.title,
-            episode_count: series.episode_count,
-            episodes: series
-                .episodes
-                .into_iter()
-                .map(|episode| HongguoEpisode {
-                    id: episode.id,
-                    number: episode.number,
-                    title: episode.title,
-                    duration_ms: episode.duration_ms,
-                    playable: episode.playable,
-                })
-                .collect(),
-        })
+        Ok(convert_series(api::app_series(
+            &profile_json,
+            &series_id,
+            &proxy_route,
+        )?))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (profile_json, series_id, proxy_route);
-        Err("Hongguo app playback requires the native client".into())
+        Err("Hongguo series lookup requires the native client".into())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn convert_series(series: api::SeriesInfo) -> HongguoSeries {
+    HongguoSeries {
+        id: series.id,
+        title: series.title,
+        episode_count: series.episode_count,
+        episodes: series
+            .episodes
+            .into_iter()
+            .map(|episode| HongguoEpisode {
+                id: episode.id,
+                number: episode.number,
+                title: episode.title,
+                duration_ms: episode.duration_ms,
+                playable: episode.playable,
+            })
+            .collect(),
     }
 }
 

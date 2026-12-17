@@ -1,8 +1,4 @@
-//! The anonymous installation Hongguo sees.
-//!
-//! The file is not a credential store: it contains locally generated install
-//! identifiers plus the guest ids and cookies the service returned. It is
-//! still parsed defensively because it crosses the Flutter storage boundary.
+//! Locally stored installation identifiers and guest cookies.
 
 use nextjson::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -95,9 +91,6 @@ impl Profile {
     }
 
     pub fn from_json(json: &str) -> Result<Self, String> {
-        if json.trim().is_empty() {
-            return Self::new();
-        }
         if json.len() > MAX_PROFILE {
             return Err("Hongguo profile is too large".into());
         }
@@ -105,12 +98,11 @@ impl Profile {
         if doc.get("version").and_then(Value::as_u64) != Some(1) {
             return Err("Unsupported Hongguo profile version".into());
         }
-        let text = |name: &str| -> Result<String, String> {
-            Ok(doc
-                .get(name)
+        let text = |name: &str| {
+            doc.get(name)
                 .and_then(Value::as_str)
                 .unwrap_or_default()
-                .to_owned())
+                .to_owned()
         };
         let device = doc.get("device").ok_or("Hongguo profile has no device")?;
         let device = Device {
@@ -135,21 +127,29 @@ impl Profile {
             return Err("Invalid Hongguo device profile".into());
         }
         let profile = Self {
-            cdid: text("cdid")?,
-            openudid: text("openudid")?,
-            clientudid: text("clientudid")?,
-            oaid: text("oaid")?,
-            req_id: text("req_id")?,
-            device_id: text("device_id")?,
-            install_id: text("install_id")?,
-            ttreq: text("ttreq")?,
-            store_region: text("store_region")?,
-            store_region_src: text("store_region_src")?,
+            cdid: text("cdid"),
+            openudid: text("openudid"),
+            clientudid: text("clientudid"),
+            oaid: text("oaid"),
+            req_id: text("req_id"),
+            device_id: text("device_id"),
+            install_id: text("install_id"),
+            ttreq: text("ttreq"),
+            store_region: text("store_region"),
+            store_region_src: text("store_region_src"),
             created_at: doc.get("created_at").and_then(Value::as_u64).unwrap_or(0),
             device,
         };
         profile.validate()?;
         Ok(profile)
+    }
+
+    pub(super) fn registered_from_json(json: &str) -> Result<Self, String> {
+        let profile = Self::from_json(json)?;
+        if profile.registered() {
+            return Ok(profile);
+        }
+        Err("Hongguo guest registration is incomplete".into())
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -161,18 +161,14 @@ impl Profile {
         {
             return Err("Invalid Hongguo installation identifiers".into());
         }
-        if !self.device_id.is_empty() && !numeric(&self.device_id, 1, 25) {
+        if !self.device_id.is_empty() && !valid_guest_id(&self.device_id) {
             return Err("Invalid Hongguo device id".into());
         }
-        if !self.install_id.is_empty() && !numeric(&self.install_id, 1, 25) {
+        if !self.install_id.is_empty() && !valid_guest_id(&self.install_id) {
             return Err("Invalid Hongguo install id".into());
         }
         for cookie in [&self.ttreq, &self.store_region, &self.store_region_src] {
-            if cookie.len() > 4096
-                || cookie
-                    .chars()
-                    .any(|c| c.is_control() || c == ';' || c == '\r' || c == '\n')
-            {
+            if cookie.len() > 4096 || cookie.chars().any(|c| c.is_control() || c == ';') {
                 return Err("Invalid Hongguo guest cookie".into());
             }
         }
@@ -180,7 +176,7 @@ impl Profile {
     }
 
     pub fn registered(&self) -> bool {
-        numeric(&self.device_id, 1, 25) && numeric(&self.install_id, 1, 25)
+        valid_guest_id(&self.device_id) && valid_guest_id(&self.install_id)
     }
 
     pub fn cookie_header(&self) -> String {
@@ -248,8 +244,10 @@ fn hex_like(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn numeric(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+pub(super) fn valid_guest_id(value: &str) -> bool {
+    (1..=25).contains(&value.len())
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.bytes().any(|b| b != b'0')
 }
 
 fn uuid(bytes: &[u8]) -> String {

@@ -519,15 +519,31 @@ void main() {
     testWidgets(
       'Live Hongguo mirror keeps the requested quality after a disconnect',
       (tester) async {
+        const episode = Episode(
+          id: '7706112726304558105',
+          title: '第1集',
+          url: '',
+        );
+        final available = await openHongguoMedia(
+          episode,
+          PlaybackRequest(() => true, shortEdge: 480),
+          route: systemMediaRoute,
+        );
+        await closeCencPlayback(url: available.url);
+        expect(available.selected, greaterThan(0));
+
         // A closed local proxy makes only the first media connection fail.
-        // Guest API requests and the publisher's mirror use their system routes.
         final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
         final disconnected = 'PROXY 127.0.0.1:${proxy.port}';
         await proxy.close();
         final routes = <Uri>[];
         final source = await openHongguoMedia(
-          const Episode(id: '7706112726304558105', title: '第1集', url: ''),
-          PlaybackRequest(() => true, shortEdge: 480, exact: true),
+          episode,
+          PlaybackRequest(
+            () => true,
+            shortEdge: available.selected,
+            exact: true,
+          ),
           route: (uri) async {
             routes.add(uri);
             if (routes.length == 2) return disconnected;
@@ -542,7 +558,7 @@ void main() {
             expect(routes.last.scheme, 'https');
             expect(routes.last.host, endsWith('.bdcgslb.com'));
           }
-          expect(source.selected, 480);
+          expect(source.selected, available.selected);
           expect(await _loopbackStatus(media), 200);
         } finally {
           await closeCencPlayback(url: source.url);
@@ -1387,6 +1403,7 @@ void main() {
         addTearDown(() => disk.clear(allowList: disk.keys));
         final library = Library(disk);
         var opens = 0;
+        final configureDecoder = Completer<void>();
         final preferences = Preferences(disk);
         await preferences.save('playbackRate', '1.25');
         await tester.pumpWidget(
@@ -1410,7 +1427,10 @@ void main() {
               ),
               initial: 0,
               openCenc: (_, _, _) async {
-                if (++opens == 1) return PlaybackSource(silent);
+                if (++opens == 1) {
+                  await configureDecoder.future;
+                  return PlaybackSource(silent);
+                }
                 if (opens == 2) {
                   throw const SocketException(
                     'Connection interrupted during lookup',
@@ -1431,6 +1451,15 @@ void main() {
             .widget<Video>(find.byType(Video))
             .controller
             .player;
+        try {
+          // Exercise libavformat with persistent HTTP enabled on every runner.
+          await (player.platform as NativePlayer).setProperty(
+            'stream-lavf-o',
+            'multiple_requests=1',
+          );
+        } finally {
+          configureDecoder.complete();
+        }
         final deadline = Stopwatch()..start();
         while (player.state.width != 48 ||
             player.state.position <= Duration.zero) {
@@ -1443,9 +1472,11 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
         expect(requests, greaterThan(0));
-        // A truncated MP4 response must reach EOF when the proxy drops its
-        // writer, even if the decoder still expects more bytes.
-        expect(keptAlive, isFalse);
+        expect(
+          keptAlive,
+          isFalse,
+          reason: 'Loopback MP4 must request a single-use connection',
+        );
         expect(opens, 3);
         expect(player.state.rate, 1.25);
         await tester.pumpWidget(const SizedBox.shrink());

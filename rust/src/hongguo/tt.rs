@@ -2,7 +2,7 @@
 
 use super::aes::cbc_encrypt;
 use super::hash::{md5, sha512};
-use super::profile::Profile;
+use super::profile::{Profile, valid_guest_id};
 use flate2::{Compression, GzBuilder};
 use nextjson::Value;
 use std::io::Write;
@@ -145,34 +145,47 @@ pub fn parse_registration(raw: &[u8]) -> Result<Registered, String> {
         return Err("registration response is too large".into());
     }
     let doc: Value = nextjson::nextdecode(raw).map_err(|_| "registration response is not JSON")?;
-    let id = value_text(doc.get("device_id_str")).filter(|v| v != "0");
-    let install = value_text(doc.get("install_id_str")).filter(|v| v != "0");
-    match (id, install) {
-        (Some(device_id), Some(install_id)) if numeric(&device_id) && numeric(&install_id) => {
-            Ok(Registered {
-                device_id,
-                install_id,
-            })
-        }
-        _ => Err("anonymous registration returned no guest identity".into()),
-    }
-}
-
-fn value_text(value: Option<&Value>) -> Option<String> {
-    let value = value?;
-    value
-        .as_str()
-        .map(|text| text.trim().to_owned())
-        .or_else(|| value.as_u64().map(|number| number.to_string()))
-}
-
-fn numeric(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 25 && value.bytes().all(|b| b.is_ascii_digit())
+    let id = |string_field, number_field| {
+        let value = doc
+            .get(string_field)
+            .filter(|value| !value.is_null())
+            .or_else(|| doc.get(number_field));
+        let text = match value {
+            Some(Value::String(text)) => Some(text.trim().to_owned()),
+            Some(Value::Number(number)) if !number.is_f64() => {
+                number.as_u128().map(|id| id.to_string())
+            }
+            _ => None,
+        };
+        text.filter(|text| valid_guest_id(text))
+            .ok_or("anonymous registration returned no guest identity")
+    };
+    Ok(Registered {
+        device_id: id("device_id_str", "device_id")?,
+        install_id: id("install_id_str", "install_id")?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_preserves_integer_ids_and_rejects_placeholders() {
+        let result = parse_registration(
+            br#"{"device_id":900719925474099312345,"install_id_str":"9007199254740995","install_id":0}"#,
+        )
+        .unwrap();
+        assert_eq!(result.device_id, "900719925474099312345");
+        assert_eq!(result.install_id, "9007199254740995");
+        for raw in [
+            r#"{"device_id_str":"000","install_id_str":"123"}"#,
+            r#"{"device_id_str":"123","install_id":123.5}"#,
+            r#"{"device_id":123}"#,
+        ] {
+            assert!(parse_registration(raw.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn registration_envelope_is_decryptable() {

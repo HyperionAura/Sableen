@@ -4,10 +4,21 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
+import 'discovery.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-Future<HongguoSearch> searchHongguo({
+// These functions are ignored because they are not marked as `pub`: `convert_series`
+
+Future<String> ensureHongguoProfile({
+  required String profileJson,
+  required String proxyRoute,
+}) => RustLib.instance.api.crateApiHongguoEnsureHongguoProfile(
+  profileJson: profileJson,
+  proxyRoute: proxyRoute,
+);
+
+Future<PublicSearch> searchHongguo({
   required String profileJson,
   required String query,
   required String proxyRoute,
@@ -17,8 +28,7 @@ Future<HongguoSearch> searchHongguo({
   proxyRoute: proxyRoute,
 );
 
-/// Registers an anonymous device when needed, asks the player API for the
-/// episode, and derives the content key. No media is fetched yet.
+/// Resolves the episode and derives its content key before fetching media.
 Future<HongguoPlayback> resolveHongguoPlayback({
   required String profileJson,
   required String episodeId,
@@ -31,13 +41,16 @@ Future<HongguoPlayback> resolveHongguoPlayback({
   preferredShortEdge: preferredShortEdge,
 );
 
-/// Loads a complete Hongguo episode list from the website or App detail.
-/// Returns the guest profile for persistence when App detail is used.
-Future<HongguoSeries> loadHongguoSeries({
+Future<HongguoSeries?> loadHongguoPublicSeries({required String seriesId}) =>
+    RustLib.instance.api.crateApiHongguoLoadHongguoPublicSeries(
+      seriesId: seriesId,
+    );
+
+Future<HongguoSeries> loadHongguoAppSeries({
   required String profileJson,
   required String seriesId,
   required String proxyRoute,
-}) => RustLib.instance.api.crateApiHongguoLoadHongguoSeries(
+}) => RustLib.instance.api.crateApiHongguoLoadHongguoAppSeries(
   profileJson: profileJson,
   seriesId: seriesId,
   proxyRoute: proxyRoute,
@@ -125,7 +138,6 @@ class HongguoMedia {
 /// single-use handle for `start_hongguo_playback`.
 class HongguoPlayback {
   final String token;
-  final String profileJson;
   final String streamUrl;
   final int bytes;
   final int durationMs;
@@ -135,7 +147,6 @@ class HongguoPlayback {
 
   const HongguoPlayback({
     required this.token,
-    required this.profileJson,
     required this.streamUrl,
     required this.bytes,
     required this.durationMs,
@@ -147,7 +158,6 @@ class HongguoPlayback {
   @override
   int get hashCode =>
       token.hashCode ^
-      profileJson.hashCode ^
       streamUrl.hashCode ^
       bytes.hashCode ^
       durationMs.hashCode ^
@@ -161,7 +171,6 @@ class HongguoPlayback {
       other is HongguoPlayback &&
           runtimeType == other.runtimeType &&
           token == other.token &&
-          profileJson == other.profileJson &&
           streamUrl == other.streamUrl &&
           bytes == other.bytes &&
           durationMs == other.durationMs &&
@@ -188,36 +197,13 @@ class HongguoQuality {
           height == other.height;
 }
 
-/// App keyword search, merged from up to three cursor pages. `results_json`
-/// uses the same shape as the public website result, so Flutter ranking and
-/// catalog adoption stay shared.
-class HongguoSearch {
-  final String profileJson;
-  final String resultsJson;
-
-  const HongguoSearch({required this.profileJson, required this.resultsJson});
-
-  @override
-  int get hashCode => profileJson.hashCode ^ resultsJson.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is HongguoSearch &&
-          runtimeType == other.runtimeType &&
-          profileJson == other.profileJson &&
-          resultsJson == other.resultsJson;
-}
-
 class HongguoSeries {
-  final String profileJson;
   final String id;
   final String title;
   final int episodeCount;
   final List<HongguoEpisode> episodes;
 
   const HongguoSeries({
-    required this.profileJson,
     required this.id,
     required this.title,
     required this.episodeCount,
@@ -226,18 +212,13 @@ class HongguoSeries {
 
   @override
   int get hashCode =>
-      profileJson.hashCode ^
-      id.hashCode ^
-      title.hashCode ^
-      episodeCount.hashCode ^
-      episodes.hashCode;
+      id.hashCode ^ title.hashCode ^ episodeCount.hashCode ^ episodes.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is HongguoSeries &&
           runtimeType == other.runtimeType &&
-          profileJson == other.profileJson &&
           id == other.id &&
           title == other.title &&
           episodeCount == other.episodeCount &&

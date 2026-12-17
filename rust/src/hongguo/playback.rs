@@ -463,6 +463,20 @@ mod tests {
     }
 
     #[test]
+    fn long_episode_uses_compatible_media_above_the_transcoder_cap() {
+        let raw = br#"{"data":{"video_model":{"video_duration":190.5,"video_list":[
+          {"main_url":"https://cdn.example/bytevc2","codec_type":"ByteVC2","vwidth":1920,"vheight":1080},
+          {"main_url":"https://cdn.example/avc","codec_type":"h264","vwidth":1280,"vheight":720,"size":157286400}
+        ]}}}"#;
+        let playback = parse(raw, "12345").unwrap();
+        assert_eq!(playback.duration_ms, 190_500);
+        let streams = playback.playable();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].url, "https://cdn.example/avc");
+        assert_eq!(streams[0].size, 150 << 20);
+    }
+
+    #[test]
     fn a_dynamic_audio_model_is_rejected_instead_of_playing_silent_video() {
         let raw = br#"{"code":"0","data":{"1004":{"12345":{"video_model":{"video_duration":12,"dynamic_video":{"dynamic_video_list":[{"main_url":"https://cdn.example/v.mp4"}],"dynamic_audio_list":[{"main_url":"https://cdn.example/a.m4a"}]}}}}}}}"#;
         assert!(parse(raw, "12345").is_err());

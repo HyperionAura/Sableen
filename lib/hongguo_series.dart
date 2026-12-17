@@ -4,17 +4,9 @@ import 'native_stream.dart';
 import 'src/rust/api/hongguo.dart';
 import 'src/rust/api/library.dart';
 
-/// Loads the public episode list or falls back to the signed App detail API.
 Future<Drama> hydrateHongguoSeries(Drama drama) async {
-  final apiRoute = await systemMediaRoute(hongguoOrigin);
-  final series = await hongguoSession.run<HongguoSeries>(
-    (profile) => loadHongguoSeries(
-      profileJson: profile,
-      seriesId: drama.id,
-      proxyRoute: apiRoute,
-    ).timeout(const Duration(seconds: 75)),
-    (value) => value.profileJson,
-  );
+  final series = await _loadSeries(drama.id)
+      .timeout(const Duration(seconds: 75));
   final existing = {for (final episode in drama.episodes) episode.id: episode};
   final episodes = <Episode>[];
   final published = <String>[];
@@ -43,5 +35,17 @@ Future<Drama> hydrateHongguoSeries(Drama drama) async {
     episodeCount: series.episodeCount,
     publishedIds: published,
     episodes: episodes,
+  );
+}
+
+Future<HongguoSeries> _loadSeries(String id) async {
+  final published = await loadHongguoPublicSeries(seriesId: id);
+  if (published != null) return published;
+  final route = await systemMediaRoute(hongguoOrigin);
+  final profile = await loadHongguoProfile(route);
+  return loadHongguoAppSeries(
+    profileJson: profile,
+    seriesId: id,
+    proxyRoute: route,
   );
 }

@@ -34,6 +34,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  HongguoSeries dco_decode_box_autoadd_hongguo_series(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -62,9 +65,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   HongguoQuality dco_decode_hongguo_quality(dynamic raw);
-
-  @protected
-  HongguoSearch dco_decode_hongguo_search(dynamic raw);
 
   @protected
   HongguoSeries dco_decode_hongguo_series(dynamic raw);
@@ -121,6 +121,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  HongguoSeries? dco_decode_opt_box_autoadd_hongguo_series(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -169,6 +172,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  HongguoSeries sse_decode_box_autoadd_hongguo_series(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -197,9 +205,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   HongguoQuality sse_decode_hongguo_quality(SseDeserializer deserializer);
-
-  @protected
-  HongguoSearch sse_decode_hongguo_search(SseDeserializer deserializer);
 
   @protected
   HongguoSeries sse_decode_hongguo_series(SseDeserializer deserializer);
@@ -266,6 +271,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  HongguoSeries? sse_decode_opt_box_autoadd_hongguo_series(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -318,6 +328,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_hongguo_series(
+    HongguoSeries self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -355,9 +371,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     HongguoQuality self,
     SseSerializer serializer,
   );
-
-  @protected
-  void sse_encode_hongguo_search(HongguoSearch self, SseSerializer serializer);
 
   @protected
   void sse_encode_hongguo_series(HongguoSeries self, SseSerializer serializer);
@@ -442,6 +455,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_hongguo_series(
+    HongguoSeries? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);

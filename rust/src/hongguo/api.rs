@@ -60,78 +60,62 @@ pub struct SeriesEpisode {
 }
 
 pub struct SeriesInfo {
-    pub profile_json: String,
     pub id: String,
     pub title: String,
     pub episode_count: u32,
     pub episodes: Vec<SeriesEpisode>,
 }
 
-fn resolve(
-    profile_json: &str,
-    episode_id: &str,
-    route: &str,
-) -> Result<(Profile, playback::Playback), String> {
-    if !valid_id(episode_id) {
-        return Err("invalid Hongguo episode id".into());
-    }
-    let profile = guest_profile(profile_json, route)?;
-    let device = device_key(&profile);
-    PLAYBACK_COOLDOWN.check(&device)?;
-    let model = playback(&profile, &device, episode_id, route)?;
-    Ok((profile, model))
+pub fn public_series(series_id: &str) -> Result<Option<SeriesInfo>, String> {
+    load_public_series(series_id, fetch_public_episode_list)
 }
 
-/// Loads a complete numeric episode list from the website or the App detail API.
-pub fn series(profile_json: &str, series_id: &str, route: &str) -> Result<SeriesInfo, String> {
-    load_series(profile_json, series_id, fetch_public_episode_list, || {
-        SERIES_COOLDOWN.check()?;
-        let profile = guest_profile(profile_json, route)?;
-        let raw = retry_series_response(&profile, &SERIES_COOLDOWN, |profile| {
-            series_request(profile, series_id, route)
-        })?;
-        Ok((parse_series(&raw, series_id)?, profile.to_json()?))
-    })
-}
-
-fn load_series(
-    profile_json: &str,
+fn load_public_series(
     series_id: &str,
     public: impl FnOnce(&str) -> Result<(String, Vec<String>), String>,
-    app: impl FnOnce() -> Result<(ParsedSeries, String), String>,
-) -> Result<SeriesInfo, String> {
+) -> Result<Option<SeriesInfo>, String> {
     if !valid_id(series_id) {
         return Err("invalid Hongguo series id".into());
     }
-    let (title, episodes, profile_json) = match public(series_id) {
-        Ok((title, ids)) => {
-            let episodes = ids
-                .into_iter()
-                .enumerate()
-                .map(|(index, id)| {
-                    let number = index as u32 + 1;
-                    SeriesEpisode {
-                        id,
-                        number,
-                        title: format!("第{number}集"),
-                        duration_ms: 0,
-                        playable: true,
-                    }
-                })
-                .collect();
-            (title, episodes, profile_json.to_owned())
-        }
-        Err(_) => {
-            let (parsed, profile_json) = app()?;
-            (parsed.title, parsed.episodes, profile_json)
-        }
+    let Ok((title, ids)) = public(series_id) else {
+        return Ok(None);
     };
-    Ok(SeriesInfo {
-        profile_json,
+    let episodes = ids
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let number = index as u32 + 1;
+            SeriesEpisode {
+                id,
+                number,
+                title: format!("第{number}集"),
+                duration_ms: 0,
+                playable: true,
+            }
+        })
+        .collect::<Vec<_>>();
+    Ok(Some(SeriesInfo {
         id: series_id.to_owned(),
         title,
         episode_count: episodes.len() as u32,
         episodes,
+    }))
+}
+
+pub fn app_series(profile_json: &str, series_id: &str, route: &str) -> Result<SeriesInfo, String> {
+    if !valid_id(series_id) {
+        return Err("invalid Hongguo series id".into());
+    }
+    let profile = Profile::registered_from_json(profile_json)?;
+    let raw = retry_series_response(&profile, &SERIES_COOLDOWN, |profile| {
+        series_request(profile, series_id, route)
+    })?;
+    let parsed = parse_series(&raw, series_id)?;
+    Ok(SeriesInfo {
+        id: series_id.to_owned(),
+        title: parsed.title,
+        episode_count: parsed.episodes.len() as u32,
+        episodes: parsed.episodes,
     })
 }
 
@@ -406,12 +390,22 @@ pub(super) fn check_business_limit(raw: &[u8], cooldown: &Cooldown) -> Result<()
     Err(business_error(code))
 }
 
-pub(super) fn guest_profile(profile_json: &str, route: &str) -> Result<Profile, String> {
-    let mut profile = Profile::from_json(profile_json)?;
-    if !profile.registered() || profile.ttreq.is_empty() {
-        register(&mut profile, route)?;
+pub fn ensure_profile(profile_json: &str, route: &str) -> Result<String, String> {
+    ensure_profile_with(profile_json, |profile| register(profile, route))
+}
+
+fn ensure_profile_with(
+    profile_json: &str,
+    register: impl FnOnce(Profile) -> Result<Profile, String>,
+) -> Result<String, String> {
+    let profile = match Profile::from_json(profile_json) {
+        Ok(profile) => profile,
+        Err(_) => Profile::new()?,
+    };
+    if profile.registered() {
+        return Ok(profile_json.to_owned());
     }
-    Ok(profile)
+    register(profile)?.to_json()
 }
 
 fn device_key(profile: &Profile) -> String {
@@ -429,15 +423,13 @@ fn fresh_profile(profile_json: &str) -> Result<Profile, String> {
 /// Creates and registers a fresh anonymous installation. The phone model is
 /// retained when the previous profile is readable; all installation IDs are new.
 pub fn rotate(profile_json: &str, route: &str) -> Result<String, String> {
-    let mut profile = fresh_profile(profile_json)?;
-    register(&mut profile, route)?;
-    profile.to_json()
+    register(fresh_profile(profile_json)?, route)?.to_json()
 }
 
-fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
+fn register(profile: Profile, route: &str) -> Result<Profile, String> {
     REGISTRATION_COOLDOWN.check()?;
     let now = tt::now_millis();
-    let body = tt::body(profile, now)?;
+    let body = tt::body(&profile, now)?;
     let url = format!(
         "{REGISTER_ORIGIN}{REGISTER_PATH}?req_id={}&tt_data=a",
         profile.req_id
@@ -450,7 +442,6 @@ fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
         profile.device.build
     );
     let stub = tt::content_md5(&body);
-    let mut response = None;
     let mut error = String::from("no supported system proxy route");
     for client in routed_clients_with(route, tt::MAX_REGISTRATION_BODY, Duration::from_secs(10)) {
         REGISTRATION_COOLDOWN.check()?;
@@ -470,46 +461,48 @@ fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
         match request.send() {
             Ok(value) => {
                 REGISTRATION_COOLDOWN.check_response(&value)?;
-                if matches!(value.status.as_u16(), 500..=599) {
-                    error = format!("anonymous registration HTTP {}", value.status.as_u16());
+                let status = value.status.as_u16();
+                if (500..=599).contains(&status) {
+                    error = format!("anonymous registration HTTP {status}");
                     continue;
                 }
-                response = Some(value);
-                break;
+                if !(200..300).contains(&status) {
+                    return Err(format!("anonymous registration HTTP {status}"));
+                }
+                return finish_registration(profile, value, &REGISTRATION_COOLDOWN);
             }
             Err(value) => error = format!("registration request failed ({:?})", value.kind),
         }
     }
-    let response = response.ok_or(error)?;
-    let status = response.status.as_u16();
-    let cookies = cookies(&response);
-    if !(200..300).contains(&status) {
-        return Err(format!("anonymous registration HTTP {status}"));
-    }
-    let raw = decode(response, tt::MAX_REGISTRATION_BODY)?;
-    let registered = tt::parse_registration(&raw)?;
-    profile.device_id = registered.device_id;
-    profile.install_id = registered.install_id;
-    let cookie_required = cookies.saw_cookie;
-    if let Some(value) = cookies.ttreq {
-        profile.ttreq = value;
-    }
-    if let Some(value) = cookies.store_region {
-        profile.store_region = value;
-    }
-    if let Some(value) = cookies.store_region_src {
-        profile.store_region_src = value;
-    }
-    profile.validate()?;
-    if !profile.registered() {
-        return Err("anonymous registration returned no guest identity".into());
-    }
-    if cookie_required && profile.ttreq.is_empty() {
-        return Err("anonymous registration returned cookies without a guest ticket".into());
-    }
-    Ok(())
+    Err(error)
 }
 
+fn finish_registration(
+    mut profile: Profile,
+    response: Response<Body>,
+    cooldown: &Cooldown,
+) -> Result<Profile, String> {
+    let cookies = cookies(&response);
+    let raw = decode(response, tt::MAX_REGISTRATION_BODY)?;
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        cooldown.open()?;
+        return Err("EMPTY_RESPONSE: Hongguo returned no guest registration".into());
+    }
+    check_business_limit(&raw, cooldown)?;
+    let registered = tt::parse_registration(&raw)?;
+    if cookies.saw_cookie && cookies.ttreq.is_none() {
+        return Err("anonymous registration returned cookies without a guest ticket".into());
+    }
+    profile.device_id = registered.device_id;
+    profile.install_id = registered.install_id;
+    profile.ttreq = cookies.ttreq.unwrap_or_default();
+    profile.store_region = cookies.store_region.unwrap_or_default();
+    profile.store_region_src = cookies.store_region_src.unwrap_or_default();
+    profile.validate()?;
+    Ok(profile)
+}
+
+#[derive(Default)]
 struct Cookies {
     saw_cookie: bool,
     ttreq: Option<String>,
@@ -518,12 +511,7 @@ struct Cookies {
 }
 
 fn cookies(response: &Response<Body>) -> Cookies {
-    let mut result = Cookies {
-        saw_cookie: false,
-        ttreq: None,
-        store_region: None,
-        store_region_src: None,
-    };
+    let mut result = Cookies::default();
     for value in response.headers.get_all("set-cookie") {
         let Ok(text) = value.to_str() else {
             continue;
@@ -534,20 +522,20 @@ fn cookies(response: &Response<Body>) -> Cookies {
         let Some((name, value)) = pair.split_once('=') else {
             continue;
         };
-        let value = value.trim();
-        if value.is_empty()
-            || value.len() > 4096
-            || value.chars().any(|c| c.is_control() || c == ';')
-        {
+        let name = name.trim();
+        if name.is_empty() {
             continue;
         }
         result.saw_cookie = true;
-        match name.trim().to_ascii_lowercase().as_str() {
-            "ttreq" => result.ttreq = Some(value.to_owned()),
-            "store-region" => result.store_region = Some(value.to_owned()),
-            "store-region-src" => result.store_region_src = Some(value.to_owned()),
-            _ => {}
-        }
+        let slot = match name.to_ascii_lowercase().as_str() {
+            "ttreq" => &mut result.ttreq,
+            "store-region" => &mut result.store_region,
+            "store-region-src" => &mut result.store_region_src,
+            _ => continue,
+        };
+        let value = value.trim();
+        *slot = (!value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control))
+            .then(|| value.to_owned());
     }
     result
 }
@@ -563,11 +551,12 @@ fn playback(
     device: &str,
     episode_id: &str,
     route: &str,
-) -> Result<playback::Playback, String> {
+) -> Result<(u32, Vec<playback::Stream>), String> {
     PLAYBACK_COOLDOWN.check(device)?;
     let mut last = String::from("no supported system proxy route");
     let mut all_empty = true;
     let mut attempted = false;
+    let mut incompatible = false;
     'domains: for origin in TAB_ORIGINS {
         let signed = sign::sign_video_tab(profile, episode_id, tt::now_millis())?;
         let url = format!("{origin}{TAB_PATH}?{}", signed.query);
@@ -615,12 +604,17 @@ fn playback(
                         return Err(business_error(code));
                     }
                     match playback::parse(&raw, episode_id) {
-                        Ok(model) => return Ok(model),
-                        Err(error) => {
-                            last = error;
-                            continue 'domains;
+                        Ok(model) => {
+                            let duration_ms = model.duration_ms;
+                            let streams = model.playable();
+                            if !streams.is_empty() {
+                                return Ok((duration_ms, streams));
+                            }
+                            incompatible = true;
                         }
+                        Err(error) => last = error,
                     }
+                    continue 'domains;
                 }
                 Err(value) => {
                     all_empty = false;
@@ -631,6 +625,11 @@ fn playback(
     }
     if all_empty && attempted {
         return Err(PLAYBACK_COOLDOWN.open_error(device)?);
+    }
+    if incompatible {
+        return Err(
+            "NO_COMPATIBLE_RENDITION: no playable Hongguo representation for this client".into(),
+        );
     }
     Err(last)
 }
@@ -715,7 +714,6 @@ fn store_pending(pending: Pending) -> Result<String, String> {
 
 pub struct Prepared {
     pub token: String,
-    pub profile_json: String,
     pub stream_url: String,
     pub size: u32,
     pub duration_ms: u32,
@@ -730,9 +728,11 @@ pub fn prepare(
     route: &str,
     preferred: u32,
 ) -> Result<Prepared, String> {
-    let (profile, model) = resolve(profile_json, episode_id, route)?;
-    let duration_ms = model.duration_ms;
-    let mut streams = model.playable();
+    if !valid_id(episode_id) {
+        return Err("invalid Hongguo episode id".into());
+    }
+    let profile = Profile::registered_from_json(profile_json)?;
+    let (duration_ms, mut streams) = playback(&profile, &device_key(&profile), episode_id, route)?;
     let index = playback::select(&streams, preferred)
         .ok_or("no playable Hongguo representation for this client")?;
     let qualities = streams
@@ -742,7 +742,6 @@ pub fn prepare(
         .collect();
     let stream = streams.swap_remove(index);
     let selected = stream.short_edge();
-    let profile_json = profile.to_json()?;
     let stream_url = stream.url;
     let size = stream.size;
     let encrypted = stream.encrypted;
@@ -759,7 +758,6 @@ pub fn prepare(
     })?;
     Ok(Prepared {
         token,
-        profile_json,
         stream_url,
         size,
         duration_ms,
@@ -953,39 +951,110 @@ mod tests {
     }
 
     #[test]
-    fn episode_lookup_uses_the_app_only_after_the_website_misses() {
-        let public = load_series(
-            "existing",
-            SERIES_ID,
-            |_| Ok(("Public title".into(), vec!["7706112726304558105".into()])),
-            || panic!("complete public list must not access the App"),
-        )
+    fn public_episode_lookup_returns_a_distinct_miss_for_app_fallback() {
+        let public = load_public_series(SERIES_ID, |_| {
+            Ok(("Public title".into(), vec!["7706112726304558105".into()]))
+        })
+        .unwrap()
         .unwrap();
-        assert_eq!(public.profile_json, "existing");
+        assert_eq!(public.id, SERIES_ID);
         assert_eq!(public.episode_count, 1);
+        assert!(public.episodes[0].playable);
+        assert!(
+            load_public_series(SERIES_ID, |_| Err("no public list".into()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(load_public_series("invalid", |_| panic!("invalid id")).is_err());
+        assert!(app_series("", SERIES_ID, "DIRECT").is_err());
+    }
 
-        let app = load_series(
-            "existing",
-            SERIES_ID,
-            |_| Err("no public list".into()),
-            || {
-                Ok((
-                    parse_series(COMPLETE_SERIES.as_bytes(), SERIES_ID)?,
-                    "registered".into(),
-                ))
-            },
-        )
+    #[test]
+    fn registered_profile_is_reused_and_corrupt_storage_is_repaired() {
+        let saved = ensure_profile_with("{broken", |profile| {
+            assert!(!profile.registered());
+            finish_registration(profile, registration_response(), &Cooldown::new())
+        })
         .unwrap();
-        assert_eq!(app.profile_json, "registered");
-        assert_eq!(app.id, SERIES_ID);
-        assert_eq!(app.episode_count, 2);
+        assert_eq!(
+            Profile::registered_from_json(&saved).unwrap().install_id,
+            "9007199254740995"
+        );
+        assert_eq!(
+            ensure_profile_with(&saved, |_| panic!("registered guest reused")).unwrap(),
+            saved
+        );
+    }
+
+    fn registration_response() -> Response<Body> {
+        let mut response = Response::with_status(200.into());
+        response.body = br#"{"device_id":9007199254740993,"install_id_str":"9007199254740995"}"#
+            .to_vec()
+            .into();
+        response
+    }
+
+    #[test]
+    fn only_cookies_from_the_new_registration_are_saved() {
+        let mut previous = Profile::new().unwrap();
+        previous.ttreq = "old-ticket".into();
+        previous.store_region = "old-region".into();
+        let mut response = registration_response();
+        response
+            .headers
+            .insert("set-cookie".into(), "ttreq=new-ticket; Path=/".into());
+        let registered = finish_registration(previous.clone(), response, &Cooldown::new()).unwrap();
+        assert_eq!(registered.device_id, "9007199254740993");
+        assert_eq!(registered.ttreq, "new-ticket");
+        assert!(registered.store_region.is_empty());
+
+        let mut incomplete = registration_response();
+        incomplete
+            .headers
+            .insert("set-cookie".into(), "store-region=cn; Path=/".into());
+        assert!(
+            finish_registration(previous.clone(), incomplete, &Cooldown::new())
+                .unwrap_err()
+                .contains("without a guest ticket")
+        );
+
+        let mut cleared = registration_response();
+        cleared
+            .headers
+            .append("set-cookie".into(), "ttreq=old-ticket; Path=/".into());
+        cleared
+            .headers
+            .append("set-cookie".into(), "ttreq=; Max-Age=0; Path=/".into());
+        assert!(finish_registration(previous, cleared, &Cooldown::new()).is_err());
+    }
+
+    #[test]
+    fn registration_rejection_or_empty_body_opens_cooldown() {
+        for (raw, expected) in [
+            (
+                r#"{"status_code":110001,"device_id":123,"install_id":456}"#,
+                "BUSINESS_REJECTED 110001:",
+            ),
+            (" \r\n", "EMPTY_RESPONSE:"),
+        ] {
+            let cooldown = Cooldown::new();
+            let mut response = registration_response();
+            response.body = raw.as_bytes().to_vec().into();
+            let result = finish_registration(Profile::new().unwrap(), response, &cooldown);
+            assert!(result.unwrap_err().starts_with(expected));
+            assert!(
+                cooldown
+                    .check()
+                    .unwrap_err()
+                    .starts_with("RATE_LIMIT_COOLDOWN:")
+            );
+        }
     }
 
     #[test]
     #[ignore = "live Hongguo API; requires network access"]
     fn live_series_detail_returns_episode_ids() {
-        let mut profile = Profile::new().unwrap();
-        register(&mut profile, "DIRECT").unwrap();
+        let profile = register(Profile::new().unwrap(), "DIRECT").unwrap();
         let raw = series_request(&profile, "7706110640078736408", "DIRECT").unwrap();
         let parsed = parse_series(&raw, "7706110640078736408").unwrap();
         println!(

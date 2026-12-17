@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sableen/hongguo_device_rotation.dart';
 import 'package:sableen/hongguo_session.dart';
@@ -24,25 +26,26 @@ void main() {
   test('A limited guest rotates once, persists the new device and retries the episode', () async {
     final disk = _Disk();
     final session = HongguoSession(disk);
-    await session.run<String>((_) async => 'device-a', (value) => value);
+    await session.load((_) async => 'device-a');
     final seen = <String>[];
     var rotations = 0;
-    Future<String> attempt() => session.run<String>((profile) async {
+    Future<String> attempt() async {
+      final profile = await session.load((_) async => fail('Guest lost'));
       seen.add(profile);
       if (profile != 'device-b') {
         throw 'EMPTY_RESPONSE: Hongguo returned no playback model';
       }
       return 'stream';
-    }, (_) => 'device-b');
+    }
 
     final result = await withHongguoDeviceRotation<String>(
       attempt: attempt,
       rotate: () async {
         rotations++;
-        await session.run<String>((profile) async {
+        await session.rotate('device-a', (profile) async {
           expect(profile, 'device-a');
           return 'device-b';
-        }, (value) => value);
+        });
       },
       isLimited: isHongguoIdentityLimited,
       rotation: HongguoDeviceRotation(),
@@ -52,6 +55,32 @@ void main() {
     expect(seen, ['device-a', 'device-b']);
     expect(disk.values.values.single, 'device-b');
   });
+
+  test(
+    'Concurrent replacements and stale failures reuse the latest guest',
+    () async {
+      final disk = _Disk();
+      final session = HongguoSession(disk);
+      await session.load((_) async => 'device-a');
+      final next = Completer<String>();
+      final first = session.rotate('device-a', (_) => next.future);
+      final following = session.rotate(
+        'device-a',
+        (_) async => fail('Duplicate rotation'),
+      );
+      expect(await session.load((_) async => fail('Guest lost')), 'device-a');
+      next.complete('device-b');
+      expect(await Future.wait([first, following]), ['device-b', 'device-b']);
+      expect(
+        await session.rotate(
+          'device-a',
+          (_) async => fail('Obsolete rotation'),
+        ),
+        'device-b',
+      );
+      expect(disk.values.values.single, 'device-b');
+    },
+  );
 
   test(
     'Rotation failures keep the original limit error for fallback',

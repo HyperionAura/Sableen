@@ -47,11 +47,13 @@ Future<PlaybackSource?> prepareCencPlayback(
     try {
       return await openHongguoMedia(episode, request, route: systemMediaRoute);
     } catch (error) {
+      final unavailable =
+          error is String && error.startsWith('NO_COMPATIBLE_RENDITION:');
       if (!request.allowPreview ||
           request.exact ||
           !episode.isPreview ||
           episode.url.isEmpty ||
-          !isHongguoIdentityLimited(error)) {
+          !(unavailable || isHongguoIdentityLimited(error))) {
         rethrow;
       }
       request.checkActive();

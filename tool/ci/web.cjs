@@ -441,9 +441,15 @@ async function checkStreamingRanges(browser, appUrl) {
   try {
     await context.addCookies([{ name: 'test', value: 'media', url: appUrl }]);
     const page = await context.newPage();
+    // Service worker and bootstrap state can change while Chromium throttles
+    // rendering. Keep these checks independent of animation frames.
+    const waitForMediaBootstrap = () => page.waitForFunction(
+      () => typeof window.sableenMediaReady === 'function',
+      undefined, { polling: 200 },
+    );
     for (let i = 0; i < 2; i++) {
       await page.goto(appUrl);
-      await page.waitForFunction(() => typeof window.sableenMediaReady === 'function');
+      await waitForMediaBootstrap();
       assert.equal(await page.evaluate(() => window.sableenMediaReady()), true);
       const before = ranges.length;
       await page.evaluate(async url => {
@@ -472,11 +478,31 @@ async function checkStreamingRanges(browser, appUrl) {
     await page.evaluate(() => navigator.serviceWorker.register(
       new URL('sableen-offline.js', document.baseURI),
     ).then(() => undefined));
-    await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith('/sableen-offline.js'),
-      undefined, {timeout: 120000});
+    try {
+      await page.waitForFunction(() => {
+        const controller = navigator.serviceWorker.controller;
+        return controller?.scriptURL.endsWith('/sableen-offline.js') &&
+          controller.state === 'activated';
+      }, undefined, { polling: 200, timeout: 120000 });
+    } catch (error) {
+      const workerState = await page.evaluate(async () => {
+        const workers = navigator.serviceWorker;
+        const registration = await workers.getRegistration();
+        const state = worker => worker && `${new URL(worker.scriptURL).pathname} (${worker.state})`;
+        return {
+          controller: state(workers.controller),
+          installing: state(registration?.installing),
+          waiting: state(registration?.waiting),
+          active: state(registration?.active),
+          caches: await caches.keys(),
+        };
+      }).catch(() => null);
+      console.error('Offline worker did not take control:', workerState);
+      throw error;
+    }
     await context.setOffline(true);
     await page.reload();
-    await page.waitForFunction(() => typeof window.sableenMediaReady === 'function');
+    await waitForMediaBootstrap();
     assert.equal(await page.evaluate(() => window.sableenMediaReady()), true);
     assert(await page.evaluate(async () => (await caches.keys()).some(name => name.startsWith('sableen-shell:'))));
   } finally {

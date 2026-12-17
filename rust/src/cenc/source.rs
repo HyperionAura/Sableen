@@ -272,7 +272,7 @@ mod tests {
     };
 
     #[test]
-    fn persistent_dispatch_ends_the_partial_movie_without_a_socket_timeout() {
+    fn keep_alive_request_sees_eof_after_repeated_media_dispatch() {
         let size = 2 * BLOCK;
         let server = Server::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}/movie.mp4", server.local_addr().unwrap());
@@ -302,12 +302,22 @@ mod tests {
         let source = Source::Https(Box::new(Remote::new(Client::new(), origin, None)));
         let movie = Movie::progressive(source, size).unwrap();
         let url = crate::cenc::register(movie).unwrap();
-        let result = crate::cenc::tests::read_movie(&url, size);
+        let mut bytes = Vec::new();
+        let result = crate::cenc::tests::movie_response(&url, size)
+            .and_then(|mut body| body.read_to_end(&mut bytes));
+        let prefix = Client::new()
+            .request(&url, courierust::courierust_http::method::Method::GET)
+            .header("range", "bytes=0-7")
+            .send();
         crate::cenc::close(&url);
         server.stop();
         server.join().unwrap();
         assert_eq!(attempts.load(Ordering::Relaxed), 3);
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(result.unwrap(), BLOCK);
+        assert_eq!(&bytes[..8], b"\0\0\0\x08moov");
+        let prefix = prefix.unwrap();
+        assert_eq!(prefix.status.as_u16(), 206);
+        assert_eq!(prefix.bytes().unwrap().as_slice(), &bytes[..8]);
     }
 
     #[test]

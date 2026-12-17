@@ -233,7 +233,7 @@ cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 
 在线测试使用临时访客安装资料。`live_anonymous_playback_decodes` 输出可用档位和选中的短边像素数，并调用 FFmpeg 解码本地代理输出的前 3 秒音视频。默认从 `PATH` 查找 `ffmpeg`，也可用 `SABLEEN_FFMPEG` 指定可执行文件路径。
 
-原生播放器在打开 Rust MP4 回环片源前，通过 libmpv 的 `stream-lavf-o` 关闭 libavformat 的 `multiple_requests`，让实际请求发送 `Connection: close`。已发送响应头后，若上游读取失败，解码器能及时收到连接结束。`live_anonymous_proxy_rewrites_the_container` 检查完整响应长度和 MP4 结构。离线回归让第二个媒体块持续返回 HTTP 302，核对重试次数和提前结束的响应。Flutter 集成测试预先启用持久连接，再核对服务器收到的请求头，并验证静默片源和临时取址失败后的播放恢复。
+Rust MP4 回环代理为每个响应发送 `Connection: close`，并在发送完成或上游读取失败后关闭连接。GET 和 HEAD 保留字节范围与响应长度语义。离线回归让客户端请求持久连接，让第二个媒体块持续返回 HTTP 302，并核对重试次数、客户端收到的提前 EOF，以及新连接能否从同一会话读取有效范围。`live_anonymous_proxy_rewrites_the_container` 检查完整响应长度和 MP4 结构。Flutter 集成测试启用播放器的持久连接选项，验证静默片源和临时取址失败后会在有界重试内恢复解码并保留倍速。
 
 ## Web 部署
 

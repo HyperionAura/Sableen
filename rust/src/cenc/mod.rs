@@ -3,16 +3,26 @@ pub(crate) mod source;
 
 use crate::media_range::byte_range;
 use crate::mp4::Movie;
+use courierust::courierust_h1::{
+    RequestLine, host_header_error, parse_request_line, read_headers, write_response_head,
+};
+use courierust::courierust_http::{
+    header::HeaderMap, method::Method, status::StatusCode, version::Version,
+};
+use courierust::courierust_io;
 use source::{BLOCK, Source};
 use std::collections::HashMap;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use std::time::{Duration, Instant};
 
 const WORKERS: usize = 3;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 static PROXY: Mutex<Option<Proxy>> = Mutex::new(None);
 
 struct Session {
@@ -27,33 +37,45 @@ struct Proxy {
 
 impl Proxy {
     fn start() -> io::Result<Self> {
-        let server = Arc::new(Server::http("127.0.0.1:0").map_err(io::Error::other)?);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let proxy = Self {
-            origin: format!("http://{}", server.server_addr()),
+            origin: format!("http://{}", listener.local_addr()?),
             sessions: Arc::default(),
         };
-        for started in 0..WORKERS {
-            let listener = server.clone();
+        let (sender, receiver) = mpsc::sync_channel(WORKERS);
+        let receiver = Arc::new(Mutex::new(receiver));
+        for _ in 0..WORKERS {
+            let receiver = receiver.clone();
             let sessions = proxy.sessions.clone();
-            let worker = std::thread::Builder::new()
+            std::thread::Builder::new()
                 .name("cenc-playback".into())
                 .spawn(move || {
-                    for req in listener.incoming_requests() {
-                        let session = sessions.lock().ok().and_then(|s| s.get(req.url()).cloned());
-                        if let Some(session) = session {
-                            let _ = serve(req, &session.movie, &session.closed);
-                        } else {
-                            let _ = req.respond(empty(404));
-                        }
+                    loop {
+                        let stream = receiver.lock().ok().and_then(|queue| queue.recv().ok());
+                        let Some(stream) = stream else { break };
+                        let _ = serve_connection(stream, &sessions);
                     }
-                });
-            if let Err(error) = worker {
-                for _ in 0..started {
-                    server.unblock();
-                }
-                return Err(error);
-            }
+                })?;
         }
+        std::thread::Builder::new()
+            .name("cenc-listener".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    match stream {
+                        Ok(stream) => {
+                            if sender.send(stream).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                            ) => {}
+                        Err(_) => break,
+                    }
+                }
+            })?;
         Ok(proxy)
     }
 }
@@ -212,56 +234,120 @@ impl<R: Read> Read for SessionReader<'_, R> {
     }
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name, value).expect("ASCII response header")
+struct RequestReader<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
 }
 
-fn empty(status: u16) -> Response<io::Empty> {
-    Response::empty(status).with_header(header("Cache-Control", "no-store"))
-}
-
-fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
-    if closed.load(Ordering::Acquire) {
-        return req.respond(empty(410));
-    }
-    if !matches!(req.method(), Method::Get | Method::Head) {
-        return req.respond(empty(405).with_header(header("Allow", "GET, HEAD")));
-    }
-    let mut headers = vec![
-        header("Content-Type", "video/mp4"),
-        header("Accept-Ranges", "bytes"),
-        header("Cache-Control", "no-store"),
-    ];
-    let size = movie.size;
-    let range = req.headers().iter().find(|h| h.field.equiv("Range"));
-    let conditional = req.headers().iter().any(|h| h.field.equiv("If-Range"));
-    let (status, start, end) = match range.filter(|_| !conditional) {
-        Some(range) => {
-            let Some((start, end)) = byte_range(range.value.as_str(), size as u64) else {
-                return req.respond(
-                    empty(416).with_header(header("Content-Range", &format!("bytes */{size}"))),
-                );
-            };
-            headers.push(header(
-                "Content-Range",
-                &format!("bytes {start}-{end}/{size}"),
+impl courierust_io::Read for RequestReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> courierust::courierust_error::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(courierust::courierust_error::Error::timeout(
+                "MP4 request timeout",
             ));
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        Ok(Read::read(&mut self.stream, buf)?)
+    }
+}
+
+fn read_request(stream: &TcpStream) -> io::Result<(RequestLine, HeaderMap)> {
+    let mut reader = courierust_io::BufReader::new(
+        RequestReader {
+            stream,
+            deadline: Instant::now() + REQUEST_TIMEOUT,
+        },
+        4096,
+    );
+    let line = reader.read_until(b'\n', 8192)?;
+    if !line.ends_with(b"\r\n") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete request line",
+        ));
+    }
+    let request = parse_request_line(&line)?;
+    let headers = read_headers(&mut reader)?;
+    if let Some(error) = host_header_error(request.version, &headers) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+    }
+    Ok((request, headers))
+}
+
+fn reply(
+    stream: &mut TcpStream,
+    status: u16,
+    mut headers: HeaderMap,
+    length: usize,
+) -> io::Result<()> {
+    headers.insert("content-length".into(), length.to_string().into());
+    headers.insert("cache-control".into(), "no-store".into());
+    headers.insert("connection".into(), "close".into());
+    let mut head = Vec::with_capacity(256);
+    write_response_head(
+        &mut head,
+        StatusCode::from_u16(status),
+        Version::HTTP_11,
+        &headers,
+    )?;
+    stream.write_all(&head)
+}
+
+fn serve_connection(
+    mut stream: TcpStream,
+    sessions: &Mutex<HashMap<String, Arc<Session>>>,
+) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    let (request, request_headers) = match read_request(&stream) {
+        Ok(request) => request,
+        Err(_) => return reply(&mut stream, 400, HeaderMap::new(), 0),
+    };
+    let session = sessions
+        .lock()
+        .ok()
+        .and_then(|s| s.get(request.target.as_str()).cloned());
+    let Some(session) = session else {
+        return reply(&mut stream, 404, HeaderMap::new(), 0);
+    };
+    let mut headers = HeaderMap::new();
+    if session.closed.load(Ordering::Acquire) {
+        return reply(&mut stream, 410, headers, 0);
+    }
+    if !matches!(request.method, Method::GET | Method::HEAD) {
+        headers.insert("allow".into(), "GET, HEAD".into());
+        return reply(&mut stream, 405, headers, 0);
+    }
+    let movie = &session.movie;
+    let size = movie.size;
+    let range = request_headers
+        .get("range")
+        .filter(|_| request_headers.get("if-range").is_none());
+    let (status, start, end) = match range {
+        Some(range) => {
+            let bounds = range
+                .to_str()
+                .ok()
+                .and_then(|range| byte_range(range, size as u64));
+            let Some((start, end)) = bounds else {
+                headers.insert("content-range".into(), format!("bytes */{size}").into());
+                return reply(&mut stream, 416, headers, 0);
+            };
+            headers.insert(
+                "content-range".into(),
+                format!("bytes {start}-{end}/{size}").into(),
+            );
             (206, start as usize, end as usize + 1)
         }
         None => (200, 0, size),
     };
-    if req.method() == &Method::Head {
-        let response = Response::new(
-            StatusCode(status),
-            headers,
-            io::empty(),
-            Some(end - start),
-            None,
-        )
-        .with_chunked_threshold(usize::MAX);
-        return req.respond(response);
+    headers.insert("content-type".into(), "video/mp4".into());
+    headers.insert("accept-ranges".into(), "bytes".into());
+    reply(&mut stream, status, headers, end - start)?;
+    if request.method == Method::HEAD {
+        return Ok(());
     }
-    let reader = SessionReader {
+    let mut reader = SessionReader {
         data: BufReader::with_capacity(
             BLOCK.min(end - start),
             MovieRange {
@@ -270,11 +356,11 @@ fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
                 end,
             },
         ),
-        closed,
+        closed: &session.closed,
     };
-    let response = Response::new(StatusCode(status), headers, reader, Some(end - start), None)
-        .with_chunked_threshold(usize::MAX);
-    req.respond(response)
+    // A connection belongs to this response. Dropping it also terminates a
+    // partially written body if an upstream read fails.
+    io::copy(&mut reader, &mut stream).map(|_| ())
 }
 
 #[cfg(test)]
@@ -284,17 +370,15 @@ pub(crate) mod tests {
     use std::net::{Ipv4Addr, TcpStream};
     use std::time::Duration;
 
-    /// Match a decoder's single-use connection. The pooled HTTP client strips
-    /// Connection headers, leaving a truncated response waiting for a timeout.
-    pub(crate) fn read_movie(url: &str, size: usize) -> io::Result<Vec<u8>> {
+    pub(super) fn movie_response(url: &str, size: usize) -> io::Result<BufReader<TcpStream>> {
         let url = url::Url::parse(url).unwrap();
         assert_eq!(url.host_str(), Some("127.0.0.1"));
         let port = url.port().unwrap();
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-        stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(4)))?;
         write!(
             stream,
-            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\n\r\n",
             url.path()
         )?;
         let mut reader = BufReader::new(stream);
@@ -302,20 +386,33 @@ pub(crate) mod tests {
         let status = lines.next().transpose()?.unwrap_or_default();
         assert!(status.starts_with("HTTP/1.1 200 "), "{status}");
         let mut length = None;
+        let mut closes = false;
         for line in lines {
             let line = line?;
             if line.is_empty() {
                 break;
             }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("Content-Length")
-            {
-                length = value.trim().parse::<usize>().ok();
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("Content-Length") {
+                    length = value.trim().parse::<usize>().ok();
+                } else if name.eq_ignore_ascii_case("Connection") {
+                    closes = value.trim().eq_ignore_ascii_case("close");
+                }
             }
         }
         assert_eq!(length, Some(size));
+        assert!(
+            closes,
+            "the loopback response must advertise connection closure"
+        );
+        Ok(reader)
+    }
+
+    pub(crate) fn read_movie(url: &str, size: usize) -> io::Result<Vec<u8>> {
+        let mut reader = movie_response(url, size)?;
         let mut bytes = vec![0; size];
         reader.read_exact(&mut bytes)?;
+        assert_eq!(reader.read(&mut [0])?, 0);
         Ok(bytes)
     }
 

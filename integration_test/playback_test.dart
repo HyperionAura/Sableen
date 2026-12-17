@@ -77,6 +77,7 @@ Future<int> _loopbackStatus(Uri uri) async {
     final request = await client.headUrl(uri);
     request.followRedirects = false;
     final response = await request.close().timeout(const Duration(seconds: 5));
+    expect(response.headers.value(HttpHeaders.connectionHeader), 'close');
     await response.drain<void>();
     return response.statusCode;
   } finally {
@@ -1391,13 +1392,7 @@ void main() {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
         var requests = 0;
-        var keptAlive = false;
-        final connectionHeaders = <List<String>?>[];
-        server.listen((request) {
-          requests++;
-          keptAlive |= request.persistentConnection;
-          connectionHeaders.add(request.headers[HttpHeaders.connectionHeader]);
-        });
+        server.listen((_) => requests++);
         final silent = 'http://127.0.0.1:${server.port}/silent.mp4';
         final fixture = await _materializeFixture(cencFixture);
         final size = await File(fixture).length();
@@ -1474,14 +1469,10 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
         expect(requests, greaterThan(0));
-        expect(
-          keptAlive,
-          isFalse,
-          reason: 'Loopback MP4 sent Connection headers $connectionHeaders',
-        );
-        expect(connectionHeaders, everyElement(['close']));
         expect(opens, 3);
         expect(player.state.rate, 1.25);
+        final recovered = Uri.parse(player.state.playlist.medias.single.uri);
+        expect(await _loopbackStatus(recovered), 200);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
         await library.pendingWrites;

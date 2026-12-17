@@ -269,6 +269,7 @@ jobs:
     if: ${{ !cancelled() && needs.quality.result == 'success' }}
     env:
       SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -332,19 +333,47 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
           cargo build --locked --manifest-path tool/ci-rs/Cargo.toml --target-dir tool/ci-rs/target --features android-offline
-      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+      - name: Test Android playback and distribution
+        id: android_smoke
+        continue-on-error: true
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
           script: bash tool/ci/android-smoke.sh
-      - name: Save the emulator view on playback failure
-        if: failure()
+      - name: Retry Android tests on a fresh emulator
+        id: android_retry
+        if: steps.android_smoke.outcome == 'failure' && steps.android_smoke.outputs.retry_emulator == 'true'
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          avd-name: sableen-retry
+          emulator-port: 5556
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
+          script: bash tool/ci/android-smoke.sh
+      - name: Require a successful Android smoke test
+        if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' && steps.android_retry.outcome == 'skipped' }}
+        run: exit 1
+      - name: Record emulator host diagnostics
+        if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' }}
+        run: |
+          {
+            free -m
+            sudo dmesg --color=never | grep -Ei 'oom-kill|out of memory|killed process|segfault|qemu-system|kvm:' | tail -n 80 || true
+          } > "$RUNNER_TEMP/android-emulator-host.log"
+      - name: Upload Android emulator diagnostics
+        if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-playback-diagnostic
-          path: ${{ runner.temp }}/android-playback.png
+          path: |
+            ${{ runner.temp }}/android-playback*.png
+            ${{ runner.temp }}/android-playback-*.log
+            ${{ runner.temp }}/android-emulator-host.log
           if-no-files-found: ignore
           retention-days: 2
       - uses: ./.github/actions/artifact

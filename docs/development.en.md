@@ -243,28 +243,23 @@ When a prefetched MP4 starts, the player cancels outstanding prefetch requests f
 
 ### Chrome regression checks
 
-Put `sableen-ci` on `PATH` and prepare a temporary copy of the distribution from the project root. The browser checks start in the catalog. The [Dart test entry point](../tool/ci/web_catalog.dart) activates the startup player’s Theater button on each page load. Only the temporary copy includes this code and the corresponding offline asset digests.
+Run the Chrome checks from the project root. The script loads the release build and uses the Theater button when the startup player appears. The Android smoke test uses system Back to leave the startup player, then checks the catalog channels. [Chrome checks](../tool/ci/web.cjs) · [Android checks](../tool/ci-rs/src/android.rs)
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts
-work=$(mktemp -d)
-cp -R build/web "$work/web"
-dart compile js -O2 --no-source-maps tool/ci/web_catalog.dart -o "$work/web_catalog.js"
-cat "$work/web_catalog.js" >> "$work/web/flutter_bootstrap.js"
-sableen-ci stage-web "$work/web"
-SABLEEN_VERIFY_PLAYBACK=false node tool/ci/web.cjs "$work/web"
+SABLEEN_VERIFY_PLAYBACK=false node tool/ci/web.cjs build/web
 ```
 
 In the same shell, check public preview decoding in both channels, single-resolution labels, playback speed across titles and picture-in-picture when supported.
 
 ```sh
-SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs "$work/web"
+SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs build/web
 ```
 
 When the publisher audit is disabled, the Web workflow generates portrait and landscape clips in a temporary copy of the unpacked release and recomputes the offline asset digests. At 51% and 81% of episode 1, Chrome checks that the byte ranges for the next three episodes grow without gaps or overlaps. On autoplay it checks that the next request for episode 2 starts at the end of the cached prefix. The test also covers swiping in both directions, episode selection, quality changes while paused, resume, download SHA-256 and decoded dimensions after reopening offline. The test removes the temporary copy on exit. To run it locally, put `sableen-ci` and FFmpeg with `libx264` and AAC support on `PATH`. Full-episode verification still requires a verified publisher feed. [Test media](../tool/ci/web-playback.cjs) · [Chrome checks](../tool/ci/web.cjs)
 
 ```sh
-node tool/ci/web-playback.cjs "$work/web"
+node tool/ci/web-playback.cjs build/web
 ```
 
 ### Local Web server

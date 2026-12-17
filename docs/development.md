@@ -243,28 +243,23 @@ Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`�
 
 ### Chrome 回归
 
-将 `sableen-ci` 加入 `PATH`，在项目根目录准备发行目录的临时副本。浏览器脚本从剧场开始检查。[Dart 测试入口](../tool/ci/web_catalog.dart)在每次加载后通过启动播放器的「剧场」按钮进入目录。只在临时副本中加入该入口并重新计算离线资源摘要。
+在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts
-work=$(mktemp -d)
-cp -R build/web "$work/web"
-dart compile js -O2 --no-source-maps tool/ci/web_catalog.dart -o "$work/web_catalog.js"
-cat "$work/web_catalog.js" >> "$work/web/flutter_bootstrap.js"
-sableen-ci stage-web "$work/web"
-SABLEEN_VERIFY_PLAYBACK=false node tool/ci/web.cjs "$work/web"
+SABLEEN_VERIFY_PLAYBACK=false node tool/ci/web.cjs build/web
 ```
 
 在同一终端中运行以下命令，验证两个频道的公开预览解码、单档清晰度、跨作品倍速和浏览器支持时的画中画。
 
 ```sh
-SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs "$work/web"
+SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs build/web
 ```
 
 未启用片方正片审计时，Web 工作流在解压后的发行包副本中生成横竖屏样片，重新计算离线资源摘要。Chrome 在首集的 51% 和 81% 处检查后续三集的字节范围是否连续增长，自动接播后核对第 2 集是否从已缓存的末尾继续请求。测试还覆盖双向滑动、选集、暂停切档、续播、下载文件的 SHA-256 和断网重开后的实际解码尺寸。临时副本在测试结束后清理。要在本地复测，将 `sableen-ci` 和支持 `libx264`、AAC 的 FFmpeg 加入 `PATH`。片方正片验收仍需已核验的片方清单。[样片生成](../tool/ci/web-playback.cjs) · [浏览器回归](../tool/ci/web.cjs)
 
 ```sh
-node tool/ci/web-playback.cjs "$work/web"
+node tool/ci/web-playback.cjs build/web
 ```
 
 ### 本地 Web 服务

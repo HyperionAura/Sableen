@@ -92,17 +92,25 @@ async function selectChannel(page, name) {
   await page.getByRole('checkbox', { ...filter, checked: true }).waitFor();
 }
 
+async function openCatalog(page) {
+  await page.locator('flt-semantics-placeholder').dispatchEvent('click');
+  const input = page.getByRole('searchbox');
+  const playback = page.getByRole('button', { name: /^(播放|暂停)$/ }).first();
+  await input.or(playback).first().waitFor();
+  if (await input.isVisible()) return;
+  // Mouse movement reveals the header if the startup player hid its controls.
+  await page.mouse.move(100, 80);
+  const catalog = page.getByRole('button', { name: '剧场', exact: true });
+  await catalog.or(input).first().waitFor();
+  if (await catalog.isVisible()) await catalog.dispatchEvent('click');
+  await input.waitFor();
+}
+
 async function searchTitles(page, title) {
-  const clear = page.getByRole('button', {name: '清除搜索', exact: true});
-  if (await clear.isVisible()) {
-    await clear.press('Enter');
-    await clear.waitFor({state: 'hidden'});
-  }
   const input = page.getByRole('searchbox');
   await input.click();
   const editor = page.locator('input:focus');
   await editor.fill(title);
-  await clear.waitFor();
   await editor.press('Enter');
 }
 
@@ -214,7 +222,7 @@ async function checkOnlineDiscovery(browser, url) {
     );
     const page = await context.newPage();
     await page.goto(url);
-    await page.locator("flt-semantics-placeholder").dispatchEvent("click");
+    await openCatalog(page);
     await searchTitles(page, title);
     const card = page.getByRole("button", { name: new RegExp(title) });
     await card.press("Enter");
@@ -299,7 +307,7 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
   try {
     const page = await context.newPage();
     await page.goto(url);
-    await page.locator("flt-semantics-placeholder").dispatchEvent("click");
+    await openCatalog(page);
     await searchTitles(page, drama.title);
     await page
       .getByRole("button", { name: drama.title, exact: false })
@@ -509,7 +517,7 @@ async function test() {
       }
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.locator("flt-semantics-placeholder").dispatchEvent("click");
+    await openCatalog(page);
     const recommended = page.getByRole("checkbox", {
       name: "猜你喜欢",
       exact: true,
@@ -561,7 +569,7 @@ async function test() {
     await addFavorite.press("Enter");
     await removeFavorite.waitFor();
     await page.reload();
-    await page.locator("flt-semantics-placeholder").dispatchEvent("click");
+    await openCatalog(page);
     await recommended.waitFor();
     await page.getByRole('button', {name: '我的收藏', exact: true}).press('Enter');
     await cards[0].waitFor();
@@ -751,7 +759,7 @@ async function test() {
       await page.getByRole("tab", { name: "历史纪录" }).waitFor();
     }
     await page.reload();
-    await page.locator("flt-semantics-placeholder").dispatchEvent("click");
+    await openCatalog(page);
     await page.getByRole("tab", { name: "历史纪录" }).press("Enter");
     for (const [, title] of titles)
       await page
@@ -765,9 +773,7 @@ async function test() {
     const offlinePage = await context.newPage();
     offlinePage.on("pageerror", (error) => errors.push(error.message));
     await offlinePage.goto(`http://127.0.0.1:${server.address().port}`);
-    await offlinePage
-      .locator("flt-semantics-placeholder")
-      .dispatchEvent("click");
+    await openCatalog(offlinePage);
     await offlinePage.getByRole("tab", { name: "下载" }).press("Enter");
     for (const [, title] of titles) {
       await offlinePage

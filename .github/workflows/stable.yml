@@ -97,7 +97,7 @@ jobs:
       - name: Test catalog and verified playback
         run: |
           $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
-          flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
+          flutter test --no-pub --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
       - uses: ./.github/actions/artifact
         with: { file: Sableen-windows-x64-setup.exe }
 
@@ -196,7 +196,7 @@ jobs:
       - name: Test catalog and verified playback
         run: |
           pulseaudio --start --exit-idle-time=-1
-          xvfb-run -a bash -euc 'openbox & flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$PWD/rust/tests/data/cenc-av.mp4" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d linux'
+          xvfb-run -a bash -euc 'openbox & flutter test --no-pub --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=$PWD/rust/tests/data/cenc-av.mp4" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d linux'
       - uses: ./.github/actions/artifact
         with: { file: Sableen-ubuntu24-amd64.deb }
 
@@ -377,10 +377,6 @@ jobs:
           mkdir dist
           (cd build/web && zip -qr ../../dist/Sableen-web.zip .)
           unzip -q dist/Sableen-web.zip -d "$RUNNER_TEMP/web-under-test"
-          # Enter the catalog through the startup player's accessibility button.
-          dart compile js -O2 --no-source-maps tool/ci/web_catalog.dart -o "$RUNNER_TEMP/web_catalog.js"
-          cat "$RUNNER_TEMP/web_catalog.js" >> "$RUNNER_TEMP/web-under-test/flutter_bootstrap.js"
-          sableen-ci stage-web "$RUNNER_TEMP/web-under-test"
           npm ci --prefix tool/ci --ignore-scripts
           node tool/ci/web.cjs "$RUNNER_TEMP/web-under-test"
       - name: Check Web playback and offline downloads with local media

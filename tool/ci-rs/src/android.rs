@@ -12,6 +12,7 @@ use std::{
 use wait_timeout::ChildExt;
 
 const CATEGORIES: [(&str, &str); 2] = [("红果短剧", "hongguo"), ("红果漫剧", "comic")];
+const RECOMMENDED: &str = "猜你喜欢";
 const WINDOW: &str = "/data/local/tmp/sableen-window.xml";
 
 fn capture(program: &str, args: &[&str], seconds: u64) -> Result<Vec<u8>> {
@@ -153,11 +154,33 @@ fn wait_for_channel(label: &str) -> Result<()> {
                 .find(|node| node.selected && node.label == label)?;
             let mut categories = items.iter().filter_map(card_category).peekable();
             categories.peek()?;
-            (label == "猜你喜欢" || categories.all(|category| category == label)).then_some(chip)
+            (label == RECOMMENDED || categories.all(|category| category == label)).then_some(chip)
         },
         60,
     )?;
     Ok(())
+}
+
+fn enter_catalog() -> Result<()> {
+    let screen = wait_for_screen(
+        |items| {
+            items
+                .iter()
+                .find(|node| node.selected && node.label == RECOMMENDED)
+                .or_else(|| {
+                    // The center playback action stays in the accessibility
+                    // tree even after the startup player's header hides.
+                    items
+                        .iter()
+                        .find(|node| matches!(node.label.as_str(), "播放" | "暂停"))
+                })
+        },
+        60,
+    )?;
+    if screen.label != RECOMMENDED {
+        adb(&["shell", "input", "keyevent", "KEYCODE_BACK"], 10)?;
+    }
+    wait_for_channel(RECOMMENDED)
 }
 
 fn diagnostic() -> Result<()> {
@@ -172,7 +195,7 @@ fn diagnostic() -> Result<()> {
 
 pub fn catalog() -> Result<()> {
     let result = (|| {
-        wait_for_channel("猜你喜欢")?;
+        enter_catalog()?;
         for (label, key) in CATEGORIES {
             tap(wait_for(|name| name == label, 60)?)?;
             wait_for_channel(label)?;

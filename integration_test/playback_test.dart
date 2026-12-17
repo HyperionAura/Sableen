@@ -1034,20 +1034,22 @@ void main() {
           final requests = <String>[];
           final release = Completer<void>();
           PlaybackRequest? pending;
-          Episode file(int id) => Episode(
+          Episode file(int id, {bool preview = false}) => Episode(
             id: '$id',
             title: '第$id集',
             url: 'https://example.org/$id.mp4',
             bytes: size,
             durationMs: 1000,
-            listedMs: 1000,
+            listedMs: preview ? 4000 : 1000,
           );
           final drama = Drama(
             id: 'swipe-test',
             title: '连续切集',
             tags: const [],
             episodes: [
-              file(1),
+              // A finished preview waits for the viewer. The manual case can
+              // start its first swipe even if CI has already played the clip.
+              file(1, preview: !crossTitle),
               if (!crossTitle) ...[file(2), file(3)],
             ],
           );
@@ -1080,7 +1082,10 @@ void main() {
                     pending = request;
                     await release.future;
                   }
-                  return PlaybackSource(url);
+                  return PlaybackSource(
+                    url,
+                    preview: file.id == '1' && !crossTitle,
+                  );
                 },
               ),
             ),
@@ -1090,12 +1095,17 @@ void main() {
           final player = currentPlayer();
           // Exercise the cold path where no staged title exists at the credits.
           if (crossTitle) binding.handleMemoryPressure();
-          await player.setRate(crossTitle ? .5 : .15);
-          Future<void> until(bool Function() ready) async {
+          await player.setRate(.5);
+          Future<void> until(String phase, bool Function() ready) async {
             final clock = Stopwatch()..start();
             while (!ready()) {
               if (clock.elapsed > const Duration(seconds: 12)) {
-                fail('Timed out after opening $requests');
+                fail(
+                  '$phase timed out. Requests: $requests. '
+                  'Video: ${player.state.width}×${player.state.height}, '
+                  'position: ${player.state.position}, '
+                  'completed: ${player.state.completed}.',
+                );
               }
               await tester.pump(const Duration(milliseconds: 40));
             }
@@ -1110,20 +1120,29 @@ void main() {
           }
 
           try {
-            await until(() => pending != null);
             if (crossTitle) {
+              await until('Automatic title change', () => pending != null);
               expect(library.latest(drama.id)?.completed, isTrue);
               await tester.pump();
             } else {
-              expect(
-                player.state.playlist.medias.single.uri,
-                sessions['1'].toString(),
+              await until(
+                'First episode playback',
+                () =>
+                    sessions.containsKey('1') &&
+                    player.state.playlist.medias.firstOrNull?.uri ==
+                        sessions['1'].toString() &&
+                    player.state.width == 48,
               );
+              expect(requests, ['1']);
               await swipe();
+              await until('First swipe', () => pending != null);
+              await tester.pump();
             }
+            expect(requests, ['1', '2']);
             expect(pending!.active(), isTrue);
             await swipe();
             await until(
+              'Second swipe and decoding',
               () =>
                   sessions.containsKey('3') &&
                   player.state.playlist.medias.firstOrNull?.uri ==
@@ -1136,7 +1155,14 @@ void main() {
           } finally {
             release.complete();
           }
-          await tester.pump(const Duration(milliseconds: 300));
+          final abandoned = sessions['2']!;
+          final closing = Stopwatch()..start();
+          while (await _loopbackStatus(abandoned) != 404) {
+            if (closing.elapsed > const Duration(seconds: 5)) {
+              fail('The superseded playback session was not released');
+            }
+            await tester.pump(const Duration(milliseconds: 40));
+          }
           expect(requests, ['1', '2', '3']);
           expect(currentPlayer(), same(player));
           expect(
@@ -1145,7 +1171,6 @@ void main() {
           );
           expect(library.history.any((entry) => entry.episode == '2'), isFalse);
           expect(await _loopbackStatus(sessions['1']!), 404);
-          expect(await _loopbackStatus(sessions['2']!), 404);
           expect(await _loopbackStatus(sessions['3']!), 200);
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(milliseconds: 300));

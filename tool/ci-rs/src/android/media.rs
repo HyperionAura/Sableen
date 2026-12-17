@@ -467,6 +467,7 @@ fn verify_offline(channels: &[(&str, &str)]) -> Result<()> {
             // Start at the channel selector regardless of the last scroll offset.
             cold_start()?;
         }
+        enter_catalog()?;
         tap(find_title(label, title_name)?)?;
         let (width, height) = observe(&reference)?;
         tap_at(width / 2, height / 2)?;
@@ -496,6 +497,7 @@ fn verify_offline(channels: &[(&str, &str)]) -> Result<()> {
         }
         for (title, frames, transport_stream) in &verified {
             cold_start()?;
+            enter_catalog()?;
             // Watched titles can leave the feed. Downloads opens the saved file.
             tap(wait_for(|name| name.lines().next() == Some("下载"), 60)?)?;
             let saved = saved_download(title)?;

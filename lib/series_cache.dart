@@ -2,8 +2,7 @@ import 'dart:convert';
 
 import 'src/rust/api/library.dart';
 
-/// Persistent cache for series whose episode list came from the anonymous
-/// Hongguo app API.
+/// Persistent cache for episode lists loaded from Hongguo website or App detail.
 ///
 /// Only public metadata and playback URLs are stored. The anonymous device
 /// profile and license material stay in their dedicated stores. Records are

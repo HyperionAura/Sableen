@@ -130,7 +130,7 @@ class _WebMovie implements BufferedMedia {
   }
 
   @override
-  Future<bool> fill(int percent) async {
+  Future<bool> fill(int percent, {bool warmup = false}) async {
     final end = min(_ends[percent ~/ 10 - 1], 32 << 20);
     if (!_used && _length < end) await _append();
     return _used || _length >= end;

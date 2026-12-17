@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sableen/library.dart';
@@ -53,12 +54,14 @@ class _Media implements BufferedMedia {
   @override
   PlaybackSource? get source => null;
   final targets = <int>[];
+  final primes = <bool>[];
   int closes = 0;
   Completer<bool>? part;
 
   @override
-  Future<bool> fill(int percent) async {
+  Future<bool> fill(int percent, {bool warmup = false}) async {
     targets.add(percent);
+    primes.add(warmup);
     return part?.future ?? true;
   }
 
@@ -92,6 +95,213 @@ void main() {
     await select(series, 0);
   });
   tearDown(() => queue.cancel());
+
+  test('a swipe primes a single block without changing autoplay', () async {
+    final other = library.related;
+    final target = (season: other, index: 0);
+    final block = Completer<bool>();
+    final ready = _Media('other1')..part = block;
+    var lookups = 0;
+    queue = PlaybackPrefetch(
+      resolve: library.followingEpisode,
+      prepare: (episode, request) async {
+        lookups++;
+        expect(request.warmup, isTrue);
+        return ready;
+      },
+      canRun: () => available,
+    );
+    await select(series, 0);
+    available = false;
+    queue.update(1, 100, swipe: target);
+    expect(lookups, 0);
+    available = true;
+    queue.update(2, 100, swipe: target);
+    await drain();
+    block.complete(false);
+    await drain();
+    queue.update(5, 100, swipe: target);
+    await drain();
+    expect(ready.targets, [10]);
+    expect(lookups, 1);
+    expect(queue.next, isNull);
+    expect(await select(other, 0), same(ready));
+    queue.cancel();
+    expect(ready.closes, 0);
+    await ready.close();
+  });
+
+  test(
+    'leaving the intro retires the premiere and promotes the next episode',
+    () async {
+      queue.update(2, 100, swipe: (season: library.related, index: 0));
+      await drain();
+      final premiere = media['other1']!;
+      queue.update(10, 100, swipe: (season: series, index: 1));
+      await drain();
+      expect(premiere.closes, 1);
+      final next = media['a2']!;
+      queue.update(50, 100);
+      await drain();
+      expect(next.targets, [10, 30]);
+      expect(next.primes, [true, false]);
+      expect(queue.next, (season: series, index: 1));
+      expect(await select(series, 1), same(next));
+      await next.close();
+    },
+  );
+
+  test(
+    'an in-flight warmup is reused at halfway and revoked on cancellation',
+    () async {
+      final pending = Completer<BufferedMedia?>();
+      final requests = <PlaybackRequest>[];
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) {
+          requests.add(request);
+          return pending.future;
+        },
+        canRun: () => true,
+      );
+      await select(series, 0);
+      queue.update(5, 100, swipe: (season: series, index: 1));
+      queue.update(50, 100);
+      await drain();
+      expect(requests, hasLength(1));
+      expect(queue.next?.index, 1);
+      queue.cancel();
+      expect(requests.single.active(), isFalse);
+      final late = _Media('a2');
+      pending.complete(late);
+      await drain();
+      expect(late.closes, 1);
+      expect(late.targets, isEmpty);
+    },
+  );
+
+  test('a rejected warmup recovers at halfway without a retry loop', () async {
+    final attempts = <bool>[];
+    queue = PlaybackPrefetch(
+      resolve: library.followingEpisode,
+      prepare: (episode, request) async {
+        if (episode.id == 'a2') attempts.add(request.warmup);
+        if (request.warmup) throw const HttpException('unavailable');
+        return media[episode.id] = _Media(episode.id);
+      },
+      canRun: () => true,
+    );
+    await select(series, 0);
+    for (final position in [4, 10, 49]) {
+      queue.update(position, 100, swipe: (season: series, index: 1));
+      await drain();
+    }
+    expect(attempts, [true]);
+    queue.update(51, 100);
+    await drain();
+    expect(attempts, [true, false]);
+    final ready = media['a2']!;
+    expect(ready.targets, [30]);
+    expect(await select(series, 1), same(ready));
+    await ready.close();
+  });
+
+  test(
+    'a failed lookup spanning halfway still gets a staged attempt',
+    () async {
+      final warmup = Completer<BufferedMedia?>();
+      final attempts = <bool>[];
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) async {
+          if (episode.id == 'a2') attempts.add(request.warmup);
+          if (request.warmup) return warmup.future;
+          return media[episode.id] = _Media(episode.id);
+        },
+        canRun: () => available,
+      );
+      await select(series, 0);
+      queue.update(49, 100, swipe: (season: series, index: 1));
+      queue.update(50, 100);
+      await drain();
+      expect(attempts, [true]);
+      warmup.completeError(const HttpException('unavailable'));
+      await drain();
+      expect(attempts, [true, false]);
+      expect(media['a2']!.targets, [30]);
+      expect(media['a4']!.primes, [false]);
+    },
+  );
+
+  test(
+    'a second swipe revokes a lookup already claimed by the first swipe',
+    () async {
+      final pending = Completer<BufferedMedia?>();
+      late PlaybackRequest first;
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) async {
+          if (episode.id == 'a2') {
+            first = request;
+            return pending.future;
+          }
+          return media[episode.id] = _Media(episode.id);
+        },
+        canRun: () => true,
+      );
+      await select(series, 0);
+      queue.update(5, 100, swipe: (season: series, index: 1));
+      final superseded = select(series, 1);
+      expect(first.active(), isTrue);
+      await select(series, 2);
+      expect(first.active(), isFalse);
+      expect(
+        await superseded.timeout(const Duration(milliseconds: 250)),
+        isNull,
+      );
+      queue.update(5, 100, swipe: (season: series, index: 3));
+      final late = _Media('a2');
+      pending.complete(late);
+      await drain();
+      expect(late.closes, 1);
+      expect(late.targets, isEmpty);
+      final current = await select(series, 3);
+      expect(current, same(media['a4']));
+      await current!.close();
+    },
+  );
+
+  test(
+    'a fast advance primes the next resolved but untouched slot once',
+    () async {
+      final writing = Completer<bool>();
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) async {
+          final item = media[episode.id] = _Media(episode.id);
+          if (episode.id == 'a2') item.part = writing;
+          return item;
+        },
+        canRun: () => true,
+      );
+      await select(series, 0);
+      queue.update(50, 100);
+      await drain();
+      final third = media['a3']!;
+      expect(third.targets, isEmpty);
+      final claimed = await select(series, 1);
+      writing.complete(false);
+      queue.update(4, 100, swipe: (season: series, index: 2));
+      await drain();
+      queue.update(6, 100, swipe: (season: series, index: 2));
+      expect(third.targets, [10]);
+      expect(third.primes, [true]);
+      expect(media['a4']!.targets, isEmpty);
+      expect(await select(series, 2), same(third));
+      await claimed!.close();
+      await third.close();
+    },
+  );
 
   test(
     'two thresholds extend the same three sessions and slide on advance',
@@ -340,6 +550,56 @@ void main() {
   });
 
   test(
+    'HLS warmup rejects a segment over 4 MiB without blocking staged buffering',
+    () async {
+      final root = await Directory.systemTemp.createTemp('sableen-prime-');
+      addTearDown(() => root.delete(recursive: true));
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      const length = ((4 << 20) ~/ 188 + 1) * 188;
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        final bytes = Uint8List(length);
+        for (var at = 0; at < length; at += 188) {
+          bytes[at] = 0x47;
+        }
+        request.response.contentLength = length;
+        request.response.add(bytes);
+        try {
+          await request.response.close();
+        } on SocketException {
+          // The warmup closes immediately after checking Content-Length.
+        }
+      });
+      final base = Uri.parse('http://127.0.0.1:${server.port}/');
+      final cached = await BufferedPlaylist.open(
+        (
+          uri: base,
+          proxy: 'DIRECT',
+          segments: [
+            PublisherSegment(url: base.resolve('0.ts').toString(), seconds: 10),
+          ],
+        ),
+        root,
+        8 << 20,
+      );
+      addTearDown(cached.close);
+      final files = root.list(recursive: true).where((f) => f is File);
+      expect(await cached.fill(10, warmup: true), isFalse);
+      expect(await files.isEmpty, isTrue);
+      expect(await cached.fill(10), isTrue);
+      expect(requests, 2);
+      expect(
+        (await root.list(recursive: true).where((f) => f is File).single)
+            .statSync()
+            .size,
+        length,
+      );
+    },
+  );
+
+  test(
     'an oversized HLS segment is discarded and remains playable online',
     () async {
       final root = await Directory.systemTemp.createTemp('sableen-hls-cap-');
@@ -431,6 +691,15 @@ void main() {
       final manifest = utf8.decode(await read('index.m3u8'));
       expect(manifest, contains('#EXTINF:4.000000,\n1.ts'));
       expect(manifest, isNot(contains(base.toString())));
+      for (final path in ['0.ts?url=1', '../0.ts', '0.ts']) {
+        final request = await client.getUrl(
+          Uri.parse(cached.url).resolve(path),
+        );
+        if (path == '0.ts') request.headers.host = 'example.org';
+        final response = await request.close();
+        expect(response.statusCode, HttpStatus.notFound);
+        await response.drain<void>();
+      }
       expect((await read('1.ts')).last, 1);
       expect((await read('2.ts')).last, 2);
       expect(requests, [0, 1, 2]);

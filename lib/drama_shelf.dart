@@ -33,16 +33,52 @@ class DramaShelf extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (titles.isEmpty) {
+      final theme = Theme.of(context);
       return SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 56),
-          child: Center(child: Text(emptyText)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: theme.colorScheme.secondaryContainer,
+                  shape: const StadiumBorder(),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 14,
+                    horizontal: 24,
+                  ),
+                  child: Icon(
+                    history
+                        ? Icons.history_rounded
+                        : Icons.movie_filter_outlined,
+                    size: 30,
+                    color: theme.colorScheme.onSecondaryContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                emptyText,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium,
+              ),
+            ],
+          ),
         ),
       );
     }
     final indices = {
       for (final (index, title) in titles.indexed) title.id: index,
     };
+    // The first record per title is the most recent. Index it once for the
+    // shelf instead of scanning the whole history for every scrolling card.
+    final latest = <String, Progress>{};
+    for (final entry in library.history) {
+      latest.putIfAbsent(entry.drama, () => entry);
+    }
     final theme = Theme.of(context);
     final textScale = MediaQuery.textScalerOf(context);
     final density = MediaQuery.devicePixelRatioOf(context);
@@ -58,18 +94,26 @@ class DramaShelf extends StatelessWidget {
         final width =
             (constraints.crossAxisExtent - gap * (columns - 1)) / columns;
         final horizontal = columns == 1 || width >= 340;
+        final narrow = !horizontal && width < 150;
         final colors = theme.colorScheme;
         final titleStyle =
             (horizontal && width >= 340
                     ? theme.textTheme.titleLarge!
                     : theme.textTheme.titleMedium!)
-                .copyWith(height: 1.24, fontWeight: FontWeight.w700);
+                .copyWith(
+                  fontSize: narrow ? 15 : null,
+                  height: 1.24,
+                  fontWeight: FontWeight.w700,
+                );
         final categoryStyle = theme.textTheme.labelSmall!.copyWith(
           color: colors.primary,
           fontWeight: FontWeight.w700,
         );
-        final statusStyle = theme.textTheme.bodySmall!;
-        const statusLines = 2;
+        final statusStyle = theme.textTheme.bodySmall!.copyWith(
+          fontSize: narrow ? 11.5 : null,
+        );
+        final statusLines =
+            !horizontal && width - 24 >= textScale.scale(12) * 11 ? 1 : 2;
         double lineHeight(TextStyle style) =>
             textScale.scale(style.fontSize!) * (style.height ?? 1.4);
         final textHeight =
@@ -79,7 +123,7 @@ class DramaShelf extends StatelessWidget {
                 width >= 340 ? (width * .42).clamp(148.0, 218.0) : 140.0,
                 32 + textHeight + lineHeight(categoryStyle),
               )
-            : width * 1.34 + textHeight + 24 + (history ? 8 : 0);
+            : width * 1.34 + textHeight + 24;
         final posterWidth = horizontal
             ? math.min(width * .38, extent * .76)
             : width;
@@ -98,12 +142,22 @@ class DramaShelf extends StatelessWidget {
             final listed = titles[index];
             final drama = history ? listed : library.guestEdition(listed);
             final origin = library.publishers[drama.id];
-            final progress = history ? library.latest(drama.id) : null;
-            final start = drama.startingIndex(
-              last: history ? progress : library.latestPlayable(drama),
-              selectedId: progress?.episode,
-            );
+            final progress = latest[drama.id];
+            final start = progress == null
+                ? null
+                : drama.startingIndex(
+                    last: progress,
+                    selectedId: progress.episode,
+                  );
             final ep = start == null ? null : drama.episodes[start];
+            final fraction =
+                progress != null &&
+                    ep != null &&
+                    ep.id == progress.episode &&
+                    !ep.replacesShorterCut(progress) &&
+                    progress.durationMs > 0
+                ? (progress.positionMs / progress.durationMs).clamp(0.0, 1.0)
+                : null;
             final loading = loadingSeries == drama.id;
             final coverage = loading
                 ? context.zh('正在加载分集…', '正在載入分集…')
@@ -111,12 +165,16 @@ class DramaShelf extends StatelessWidget {
                     context,
                     drama,
                     canLoadEpisodes: library.canLoadEpisodes(drama),
+                    compact: narrow,
                   );
             final category = library.catalogId(drama.id) != drama.id
                 ? 'FlickReels'
                 : origin == Publisher.comic
                 ? context.zh('红果漫剧', '紅果漫劇')
                 : context.zh('红果短剧', '紅果短劇');
+            final resumeLabel = history && fraction != null
+                ? '${ep!.title} · ${progress!.completed ? '已看完' : playbackClock(progress.positionMs)}'
+                : null;
             final asset = library.posters[drama.id];
             final ImageProvider original = asset != null
                 ? AssetImage(asset)
@@ -135,22 +193,76 @@ class DramaShelf extends StatelessWidget {
                     policy: ResizeImagePolicy.fit,
                   )
                 : original;
+            final remote = asset == null && drama.cover != null;
             final cover = Image(
               image: image,
               fit: BoxFit.cover,
               excludeFromSemantics: true,
-              errorBuilder: (_, _, _) => ColoredBox(
-                color: colors.surfaceContainerHigh,
-                child: Icon(Icons.movie_outlined, color: colors.primary),
-              ),
+              frameBuilder: remote
+                  ? (_, child, frame, _) =>
+                        frame == null ? const _PosterPlaceholder() : child
+                  : null,
+              errorBuilder: (_, _, _) => const _PosterPlaceholder(),
             );
-            final poster = TheaterMotion.reduced(context)
+            final art = TheaterMotion.reduced(context)
                 ? cover
                 : Hero(
                     tag: drama.id,
                     createRectTween: TheaterMotion.posterPath,
                     child: cover,
                   );
+            final poster = Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: colors.surfaceContainerHigh, child: art),
+                if (!horizontal)
+                  PositionedDirectional(
+                    start: 0,
+                    end: 0,
+                    bottom: 0,
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Colors.black87],
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 32, 12, 10),
+                        child: Text(
+                          resumeLabel ?? category,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (fraction != null &&
+                    (history || fraction > 0 && fraction < 1))
+                  PositionedDirectional(
+                    start: 0,
+                    end: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      value: fraction,
+                      minHeight: 3,
+                      stopIndicatorRadius: 0,
+                      color: theme.brightness == Brightness.dark
+                          ? colors.primary
+                          : colors.primaryContainer,
+                      backgroundColor: Colors.black54,
+                      semanticsLabel:
+                          '${ep!.title} · ${context.zh('已观看', '已觀看')}',
+                      semanticsValue: '${(fraction * 100).floor()}%',
+                    ),
+                  ),
+              ],
+            );
             final details = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: horizontal
@@ -159,9 +271,10 @@ class DramaShelf extends StatelessWidget {
               children: [
                 if (horizontal)
                   Text(
-                    drama.tags.isNotEmpty
-                        ? '$category · ${drama.tags.first}'
-                        : category,
+                    resumeLabel ??
+                        (drama.tags.isNotEmpty
+                            ? '$category · ${drama.tags.first}'
+                            : category),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: categoryStyle,
@@ -185,23 +298,6 @@ class DramaShelf extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (progress != null &&
-                    ep != null &&
-                    !ep.replacesShorterCut(progress))
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Semantics(
-                      label:
-                          '${context.zh('已观看', '已觀看')} ${100 * progress.positionMs ~/ math.max(1, progress.durationMs)}%',
-                      excludeSemantics: true,
-                      child: LinearProgressIndicator(
-                        value:
-                            progress.positionMs /
-                            math.max(1, progress.durationMs),
-                        minHeight: 2,
-                      ),
-                    ),
-                  ),
               ],
             );
             final content = horizontal
@@ -220,47 +316,14 @@ class DramaShelf extends StatelessWidget {
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      SizedBox(
-                        height: width * 1.34,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            poster,
-                            PositionedDirectional(
-                              start: 8,
-                              end: 8,
-                              bottom: 8,
-                              child: Align(
-                                alignment: AlignmentDirectional.bottomStart,
-                                child: DecoratedBox(
-                                  decoration: ShapeDecoration(
-                                    color: colors.surfaceContainerHigh,
-                                    shape: const StadiumBorder(),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 3,
-                                    ),
-                                    child: Text(
-                                      category,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.labelSmall
-                                          ?.copyWith(color: colors.onSurface),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      SizedBox(height: width * 1.34, child: poster),
                       Expanded(
                         child: Align(
                           alignment: Alignment.topLeft,
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                            padding: narrow
+                                ? const EdgeInsets.fromLTRB(10, 10, 10, 6)
+                                : const EdgeInsets.fromLTRB(12, 10, 12, 6),
                             child: details,
                           ),
                         ),
@@ -289,7 +352,8 @@ class DramaShelf extends StatelessWidget {
                             : () => onOpen(
                                 drama,
                                 image,
-                                progress == null ||
+                                !history ||
+                                        progress == null ||
                                         progress.completed &&
                                             (ep?.isPreview != true ||
                                                 ep?.playsHongguoApp == true)
@@ -317,6 +381,31 @@ class DramaShelf extends StatelessWidget {
           },
         );
       },
+    );
+  }
+}
+
+class _PosterPlaceholder extends StatelessWidget {
+  const _PosterPlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [colors.secondaryContainer, colors.surfaceContainerHigh],
+          ),
+        ),
+        child: Icon(
+          Icons.movie_outlined,
+          size: 36,
+          color: colors.onSecondaryContainer.withValues(alpha: .58),
+        ),
+      ),
     );
   }
 }

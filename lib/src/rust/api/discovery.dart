@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `valid_credit`, `valid_id`, `valid_key`, `valid_title`
+// These functions are ignored because they are not marked as `pub`: `fetch_public_episode_list`, `valid_credit`, `valid_id`, `valid_key`, `valid_title`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextencode`, `nextencode`, `nextencode`, `nextencode`
 
 Future<List<PublicCastMember>> decodePublicCast({required String json}) =>

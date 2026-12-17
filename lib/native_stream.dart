@@ -4,6 +4,7 @@ import 'package:native_proxy_resolver/native_proxy_resolver.dart';
 
 import 'episode_media.dart';
 import 'hongguo_playback.dart';
+import 'hongguo_session.dart';
 import 'playback_deadline.dart';
 import 'playback_source.dart';
 import 'publisher_stream.dart';
@@ -41,11 +42,25 @@ Future<PlaybackSource?> prepareCencPlayback(
   String? local,
   PlaybackRequest request,
 ) async {
-  if (local == null && episode.needsHongguoAppStream) {
-    return openHongguoMedia(episode, request, route: systemMediaRoute);
+  final appStream = local == null && episode.needsHongguoAppStream;
+  if (appStream) {
+    try {
+      return await openHongguoMedia(episode, request, route: systemMediaRoute);
+    } catch (error) {
+      if (!request.allowPreview ||
+          request.exact ||
+          !episode.isPreview ||
+          episode.url.isEmpty ||
+          !isHongguoIdentityLimited(error)) {
+        rethrow;
+      }
+      request.checkActive();
+    }
   }
   final license = episode.clearKeyUrl;
-  if (license == null) return null;
+  if (license == null) {
+    return appStream ? PlaybackSource(episode.url, preview: true) : null;
+  }
   final size = episode.bytes;
   if (size == null || size <= 0) {
     throw const FormatException('Missing CENC file size');
@@ -68,7 +83,7 @@ Future<PlaybackSource?> prepareCencPlayback(
         const Duration(seconds: 30),
         (url) => closeCencPlayback(url: url),
       );
-  return PlaybackSource(url);
+  return PlaybackSource(url, preview: appStream);
 }
 
 typedef PublisherPlaylist = ({

@@ -105,6 +105,7 @@ class Library extends ChangeNotifier {
   final _searchCache = <String, ({int at, List<String> ids})>{};
   String catalogId(String id) => _catalogIds[id] ?? id;
   static final _hongguoSeriesId = RegExp(r'^\d{4,30}$');
+  static const _maxSeasonLists = 64;
 
   bool canLoadEpisodes(Drama drama) =>
       !kIsWeb &&
@@ -112,7 +113,7 @@ class Library extends ChangeNotifier {
       catalogId(drama.id) == drama.id &&
       _hongguoSeriesId.hasMatch(drama.id);
 
-  /// Cached app episode lists are refreshed after half a day. A missing or
+  /// Cached episode lists are refreshed after half a day. A missing or
   /// future timestamp is treated as stale so clock changes cannot pin an old
   /// list forever.
   bool shouldRefreshSeries(String id) {
@@ -130,16 +131,7 @@ class Library extends ChangeNotifier {
   );
 
   Future<Drama> _loadSeries(Drama drama) async {
-    late Drama loaded;
-    try {
-      loaded = await seriesLoader(drama);
-    } on FormatException {
-      rethrow;
-    } catch (_) {
-      if (drama.startingIndex() != null) rethrow;
-      await Future<void>.delayed(const Duration(seconds: 1));
-      loaded = await seriesLoader(drama);
-    }
+    final loaded = await seriesLoader(drama);
     adopt(loaded);
     return loaded;
   }
@@ -293,7 +285,7 @@ class Library extends ChangeNotifier {
     return titles;
   }
 
-  /// Replaces one title after its complete app episode list has been fetched.
+  /// Replaces one title after its complete episode list has been fetched.
   /// The catalog order and the online/favorite maps remain untouched. The
   /// episode list is cached so playback still works after a cold start.
   void adopt(Drama drama) {
@@ -762,6 +754,10 @@ class Library extends ChangeNotifier {
       _seasonCatalog = byId;
       _seasonLists.clear();
     }
+    if (_seasonLists.length >= _maxSeasonLists &&
+        !_seasonLists.containsKey(drama.id)) {
+      _seasonLists.remove(_seasonLists.keys.first);
+    }
     return _seasonLists.putIfAbsent(drama.id, () {
       final original = byId[catalogId(drama.id)] ?? drama;
       final seasons = <int, List<Drama>>{};
@@ -1038,5 +1034,13 @@ class Library extends ChangeNotifier {
     historyDamaged = false;
     notifyListeners();
     await _persist();
+  }
+
+  /// Drops reconstructible caches when the platform reports memory pressure.
+  void trimMemory() {
+    _cast.clear();
+    _searchCache.clear();
+    _seasonLists.clear();
+    _seasonCatalog = null;
   }
 }

@@ -97,13 +97,13 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 Search shows local matches first. Ranking considers title prefixes, substrings, term order, genres and synopses, with character-bigram similarity for minor typos. After a 260 ms pause the native client queries the Hongguo App keyword API through the same anonymous installation used for playback. Requests reuse the 7.2.2.32 signer, accept only branch-0 digests, and merge at most three cursor pages. The website index is used when the App request fails or returns an empty page. If it also fails, local results remain; a successful empty App answer does not raise a network warning. Results share the same catalog, episode lookup and playback path as chart entries. [Ranking](../lib/search.dart) · [App search](../rust/src/hongguo/search.rs) · [Website fallback](../rust/src/api/discovery.rs)
 
-Concurrent searches for the same term share one request. Episode lists and cast lookups use the same approach per title. The cache holds up to 20 queries and their result IDs for 60 seconds and resets on chart refresh. The catalog normally keeps 384 recent search-only titles, retaining the current response, chart entries, favorites, history and loaded series separately. Scheduled refreshes run only while a recommendation feed is visible in the foreground. Covers require public HTTPS URLs. Trusted `novel-pic` images use 640-pixel-wide JPEG variants.
+Concurrent searches for the same term share one request. Episode lists and cast lookups use the same approach per title. The cache holds up to 20 queries and their result IDs for 60 seconds and resets on chart refresh. The catalog normally keeps 384 recent search-only titles, retaining the current response, chart entries, favorites, history and loaded series separately. Charts load once at cold start; afterwards they refresh only from the refresh action or pull-to-refresh. Viewing history, bottom-bar tab switches and returning from the player never refresh or rerank the active feed. Covers require public HTTPS URLs. Trusted `novel-pic` images use 640-pixel-wide JPEG variants.
 
 Search, episode lookup and playback share one guest installation. Reads can run concurrently after initialization. Late responses cannot overwrite a newer profile. System proxy lookups share work only for identical URIs in flight. The fixed API origin reuses up to four clients for 30 seconds, keyed by proxy and response size limit. Each client caches up to three idle HTTP/1.1 connections per host. Proxies with credentials bypass this cache. [Guest session](../lib/hongguo_session.dart) · [Network configuration](../rust/src/http.rs)
 
 Cards prompt viewers to open a title to load its episodes when native episode lookup is available. The card shows loading in place and updates when the episode list arrives. Cards and the episode picker display source status for full episodes, on-demand streams and public previews.
 
-`TheaterMotion` defines the Material 3 Expressive springs, panel transitions and poster path. One animation drives the header, controls and scrim. Episode swipes settle from their release position and velocity. With reduced motion, controls and panels switch immediately, swipes still change episodes, and a static icon indicates loading. Flutter composites the poster flight and keeps the video texture mounted. [Motion parameters](../lib/theater_motion.dart) · [Episode swipes](../lib/episode_swipe.dart)
+`TheaterMotion` defines the Material 3 Expressive springs, panel transitions and poster path. Filled, outlined, elevated and icon buttons opt into Expressive shape and state transitions; returning to the Theater tab scrolls to the top with an emphasized decelerate curve. One animation drives the header, controls and scrim. Episode swipes settle from their release position and velocity. With reduced motion, controls and panels switch immediately, swipes still change episodes, and a static icon indicates loading. Flutter composites the poster flight and keeps the video texture mounted. [Motion parameters](../lib/theater_motion.dart) · [Episode swipes](../lib/episode_swipe.dart)
 
 Tap the center to play or pause. Tap the surrounding area or press `C` to toggle the controls. They hide after three idle seconds during playback, and buffering and playback events do not restart the timer. Controls stay up while playback is paused, the timeline is being dragged, or a panel is open. The More menu and accessibility actions can hide them on demand. Autoplay keeps the controls hidden and waits for an open panel to close before advancing. [Playback state](../lib/playback.dart) · [Player controls](../lib/playback_chrome.dart)
 
@@ -115,13 +115,23 @@ Compact portrait layouts place the title, episode picker and timeline in the bot
 
 On mobile, Permissions and Features opens the OS app settings. Android devices with picture-in-picture support can also toggle the player shortcut and manage system authorization from that page. The system authorization status refreshes on return. [Permission settings](../lib/device_access_settings.dart)
 
-Routine episode and quality changes reuse the player and video widget. With disk caching disabled, libmpv limits forward and backward buffers to 8 MiB and 1 MiB on mobile and 16 MiB and 4 MiB on desktop. Flutter’s mobile image cache holds up to 48 entries and 16 MiB. Poster decode sizes use the display width and a pixel ratio capped at 2.5. Decoded frames, textures and platform resources contribute separately to process memory. The comment overlay reuses up to 64 text layouts and interpolates media time for up to 400 ms between samples near active cues. Scrolling stops on pause, buffering and reduced motion. [Buffer limits](../lib/player_open.dart) · [Comment overlays](../lib/danmaku.dart)
+Routine episode and quality changes reuse the player and video widget. With disk caching disabled, libmpv limits forward and backward buffers to 8 MiB and 1 MiB on mobile and 16 MiB and 4 MiB on desktop. Flutter’s image cache holds up to 32 entries and 12 MiB on mobile and 64 entries and 24 MiB on desktop. Poster decode sizes use the display width and a pixel ratio capped at 2.5. Under system memory pressure the image cache is cleared together with reconstructible cast, search and season-list caches while the catalog, favorites, history and loaded episodes remain intact. Decoded frames, textures and platform resources contribute separately to process memory. The comment overlay reuses up to 64 text layouts and interpolates media time for up to 400 ms between samples near active cues. Scrolling stops on pause, buffering and reduced motion. [Buffer limits](../lib/player_open.dart) · [Comment overlays](../lib/danmaku.dart)
 
 The [prefetch queue](../lib/playback_prefetch.dart) follows autoplay across episodes, seasons and related titles. At 50% of the current full episode, it targets the first 30%, 20% and 10% of the next three episodes by duration. At 80% it extends those prefixes to 50%, 40% and 30%. The queue can run one source lookup alongside one media block request. After each block it checks playback progress and prioritizes missing data for the nearest episode. Playback takes ownership of the prepared session and keeps subsequent entries in order. If a source lookup is still pending, playback waits up to two seconds before opening the episode normally.
 
-Prefetching uses no additional decoders. When the player reports a buffered range, the queue reserves about two seconds of playback at the current speed unless the rest of the episode is already buffered. Pausing, seeking and buffering suspend new block requests. Pending entries expire after five minutes. Backgrounding, switching source quality and exit release pending media. Playback from Downloads and standalone previews skip prefetching.
+Before those stages, native clients can prepare one upward swipe target. The next recommended premiere becomes eligible after 800 ms of the intro, and the next episode in the same season after three seconds of regular playback. In addition to source lookup and indexing, warmup attempts a single 256 KiB MP4 block or one HLS segment up to 4 MiB. Warmup cannot rotate a guest device. Matching sessions transfer to the autoplay queue. A suggested premiere never changes autoplay order.
+
+Swipes preview the destination and check the series and episode IDs on release in case the recommendation window ended during the gesture. A swipe during an episode change or automatic retry stops waiting for the previous lookup. After a finale, viewers can swipe to another episode as soon as the player selects the next title, even while its premiere is loading. The player releases late sessions and skips history entries for episodes that never played. Episode changes display the available poster immediately. The loading indicator appears after 200 ms. When resuming, the player shows the saved position first. Once the duration is known, the timeline enables seeking and shows the buffered range. [Playback feedback](../lib/playback_feedback.dart)
+
+Prefetching uses no additional decoders. When the player reports a buffered range, the queue reserves about two seconds of playback at the current speed unless the rest of the episode is already buffered. Pausing, seeking and buffering suspend new block requests. Pending entries expire after five minutes. Backgrounding, switching source quality and exit release pending media. System memory pressure releases pending sessions and suspends prefetch until the episode changes. Playback from Downloads and standalone previews skip prefetching.
 
 The [MP4 index](../rust/src/mp4.rs) maps audio and video sample times to file offsets. Native clients store 256 KiB blocks in anonymous temporary files and keep encrypted media encrypted. Publisher HLS uses complete segments based on cumulative `EXTINF` durations. The local server reads cached segments and streams the rest on demand. Each native episode has a 64 MiB temporary storage limit. Web clients use up to 32 MiB of Blob data per MP4 when CORS exposes byte ranges. The page’s service worker reads the remaining range. Cache misses and preparation failures fall back to ordinary playback. [Native implementation](../lib/playback_prefetch_native.dart) · [Web implementation](../lib/playback_prefetch_web.dart)
+
+Rust writes shared response bytes directly to temporary storage and releases the corresponding memory cache entry after the write. Media block reads that receive HTTP 302 without `Retry-After` retry at most twice, after delays of 150 ms and 450 ms. Each attempt keeps the original address, byte range and any `If-Match` condition. Initial probes skip these retries. The local HLS server checks the loopback host, port and random session path and rejects requests with query parameters.
+
+With `SABLEEN_VERIFY_PREFETCH` enabled, the `Hongguo reuses` integration test checks warmup, autoplay, manual swiping and session cleanup under memory pressure. Timing starts at the previous episode’s completion event or gesture release. It ends when the target session has a positive video width and playhead position and has finished buffering. The test samples every 80 ms, so results include sampling delay.
+
+In one Windows x64 debug run of *搭讪之王*, autoplay to episode 2 took 324 ms and a swipe to episode 3 took 398 ms. Both transitions reused prefetched sessions with `d3d11va-copy` decoding. These timings apply only to this desktop run.
 
 ### Android prefetch measurements
 
@@ -137,6 +147,18 @@ The 1.0.4 universal release APK (build 6, SHA-256 prefix `b941a91bfe04438e`) pla
 | 7 seconds after leaving the player | 179989 | 0 |
 
 All playback samples reported `c2.goldfish.hevc.decoder`. These process-wide measurements from a single emulator run cannot isolate cache memory or establish hardware decoder performance on a handset.
+
+On the same emulator configuration, the 1.0.4 x86_64 release build (4011, SHA-256 prefix `b550885af537b254`) opened *搭讪之王* episode 1 through a handoff link. Two consecutive swipes advanced to episode 3. A seek near the end led to automatic playback of episode 4, followed by a swipe to episode 5. All samples came from one process before the change to show the poster immediately between episodes of the same series.
+
+| Sample | PSS (KiB) | Decoders |
+| --- | ---: | ---: |
+| Episode 1 at 0:27, paused | 191352 | 1 |
+| Episode 3 at 0:01, paused | 188536 | 1 |
+| Episode 4 at 0:06, playing | 192092 | 1 |
+| Episode 5 at 0:03, paused | 187300 | 1 |
+| 7 seconds after leaving the player | 183714 | 0 |
+
+On the same emulator, build 4011 with swipe support during retries (SHA-256 prefix `892afdc91da633c8`) resumed episode 1 at 0:27 from a handoff link. The timeline showed `0:27 / --:--` during loading. After two swipes, the process reported 184485 KiB PSS and one active decoder at 0:04 in episode 3. Seven seconds after leaving the player, the same process reported 182508 KiB PSS and no active decoders. History showed episode 3 at 0:51.
 
 ### Android handset measurements
 
@@ -155,6 +177,8 @@ At 1× the 0.1.6 build used 81.2 and 81.7 MiB less PSS than build 2004 after the
 
 Read actual presentation timestamps for the playback SurfaceView with `adb -s SERIAL shell dumpsys SurfaceFlinger --latency LAYER`. All three playback samples with 0.1.6 at 1× had a median interval of about 33.2 ms. Intervals above 50.5 ms accounted for 0/61, 0/62 and 1/61 respectively. These short samples cover one handset and source. [Playback integration tests](../integration_test/playback_test.dart) · [Presentation tests](../test/playback_presentation_test.dart)
 
+On a PLK110, two consecutive swipes took *魔神人生:弃子问天第三季* from episode 1 to episode 3 with the ARM64 release build of 1.0.4 (2011, SHA-256 prefix `a29fefb666b999a4`). The same process reported 280585 KiB PSS during episode 1 and 285338 KiB during episode 3. Both samples showed a single `c2.qti.hevc.decoder` instance. Playback later stalled during episode 3 and triggered a retry. This build predates support for swiping during retries.
+
 ### Android emulator measurements
 
 The universal APK (SHA-256 prefix `6f591c6ca2cbbc32`) played *搭讪之王* at 1080P and 1× on an Android 17 x86-64 emulator. Home PSS was sampled 15 seconds after a cold start. Each playback sample was taken 12 seconds after opening or switching episodes, before pausing to confirm the episode number. No decoder was active at either post-exit sample. The emulator used SwiftShader and reported zero `Graphics` memory in `dumpsys meminfo`. Compare these values only within the same emulator environment.
@@ -171,7 +195,9 @@ The native proxy supports non-fragmented MP4, `cenc` AES-CTR, inline `senc` in `
 
 ### Hongguo app playback
 
-For entries with only a Hongguo page or preview, the native client loads the episode list and resolves streams on demand. The guest profile stays on the device. For encrypted media, the content key stays in Rust memory. The local CENC proxy serves byte ranges to the player over `127.0.0.1`. [Anonymous device and API](../rust/src/hongguo/) · [Flutter playback bridge](../lib/hongguo_playback.dart)
+Native episode lookup checks the website’s `vid_list` against the structured episode count for the same series. When the public list is missing, contains opaque aliases or fails validation, the client requests signed App detail through the guest session. The App response must identify the requested series and provide the declared number of episodes with unique IDs and consecutive indices. Disabled entries retain their place in the published order. Independently verified full episodes remain available. An empty response body gets one immediate retry on the same session. [Website detail parser](../rust/src/api/discovery.rs) · [App episode validation](../rust/src/hongguo/api.rs)
+
+Playback lookup signs a `video_tab` GET request with the 7.3.9.32 V5 layout, tries `api5-normal-sinfonlineb`, `api5-normal-hl` and `api5-normal-lf` in order, and reads `data.video_model_data[episode ID].video_model`. An empty body or missing model on one host moves to the next host; the 60-second cooldown is opened for the current guest only after all three hosts return an empty body. Guest registration, App search and episode detail share process-wide cooldowns. The playback cooldown is scoped to the guest installation, so a rotated device is not blocked by the previous device's state. HTTP 429 and guest-session rejections start a cooldown. A longer `Retry-After` takes precedence. An empty App search body and two consecutive empty detail bodies also trigger cooldowns. When playback lookup returns `EMPTY_RESPONSE`, `RATE_LIMIT_COOLDOWN` or a guest-session rejection (`110001`, `263175` or `263176`), the client registers a fresh anonymous guest and retries the current episode once, throttled to one rotation every 30 seconds. Rotation or retry failures preserve the original error for fallback. Verified full episodes, offline files and public previews remain available. A same-episode fallback is labeled as a preview and preserves full-episode progress. Content keys stay in Rust memory, and the local CENC proxy serves byte ranges over `127.0.0.1`. [Cooldown handling](../rust/src/hongguo/cooldown.rs) · [Device rotation](../lib/hongguo_device_rotation.dart) · [Native source preparation](../lib/native_stream.dart)
 
 Quality labels use the shorter video dimension and show the full pixel dimensions alongside it. Only renditions available for the current episode appear. A single source displays its dimensions. Manual selection requires an exact match. The original source stays active if preparation fails. Later episodes use the next lower quality when the selected one is missing, or the lowest available if all are higher. Closing the player clears this preference. [Source selection](../rust/src/hongguo/playback.rs) · [Quality picker](../lib/video_quality.dart)
 
@@ -191,13 +217,15 @@ Native clients cache episode lists for up to 12 titles for 12 hours. Progress, f
 
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
-flutter test "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater" integration_test/playback_test.dart -d windows
+flutter test "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater|Consecutive swipes|Swiping during a retry" integration_test/playback_test.dart -d windows
 
 $env:SABLEEN_HONGGUO_LIVE_EPISODE = "7706514645208534041"
 cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 ```
 
 Live tests use temporary guest installations. `live_anonymous_playback_decodes` reports the available sizes and the selected short edge in pixels, then runs FFmpeg to decode the first three seconds of video and audio from the local proxy. It looks for `ffmpeg` on `PATH` by default. Set `SABLEEN_FFMPEG` to specify the executable path.
+
+`live_anonymous_proxy_rewrites_the_container` checks the response length and MP4 structure over a single loopback request with `Connection: close`. An offline regression test returns HTTP 302 for every attempt to read the second block and checks the retry count and premature EOF. Native playback tests also verify the loopback connection behavior and recovery from a stalled stream.
 
 ## Web deployment
 
@@ -238,7 +266,7 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 
 Use `--season-metadata` to refresh verified series relationships and season numbers, and `--guest-pages` to refresh official episode links. For SDR ByteVC2 media with a compatible decoder, the conversion tool can create an H.264 rendition and verify frame counts, dimensions and track boundaries. [Catalog refresh](../tool/refresh_catalogs.py) · [Compatibility conversion](../tool/transcode_bytevc2.py)
 
-The [prefetch tests](../test/playback_prefetch_test.dart) cover both thresholds, season and title boundaries, manual skips, cancellation, capacity limits and duplicate HLS requests. The live Hongguo test checks that sessions for episodes 2 through 4 open in order during episode 1, autoplay reuses the session for episode 2 and all four addresses are revoked on exit. It measures from completion to the first sample with a positive playhead, video dimensions and no buffering on the next episode. Replace `DEVICE` with an identifier reported by `flutter devices`.
+The [prefetch tests](../test/playback_prefetch_test.dart) cover both thresholds, season and title boundaries, consecutive skips, recovery after failed warmup, capacity limits and duplicate HLS requests. The live Hongguo test checks that sessions for episodes 2 through 4 open in order, autoplay and swipes reuse prepared sessions, memory pressure releases pending media and all four addresses are revoked on exit. Replace `DEVICE` with an identifier reported by `flutter devices`.
 
 ```sh
 flutter test --no-pub test/playback_prefetch_test.dart

@@ -29,9 +29,30 @@ class PlaybackStartup extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
     body: Center(
-      child: CircularProgressIndicator(
-        color: Colors.white70,
-        semanticsLabel: context.zh('正在准备播放', '正在準備播放'),
+      child: Semantics(
+        label: context.zh('正在准备播放', '正在準備播放'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset(
+              'assets/brand/sableen.png',
+              width: 72,
+              height: 72,
+              excludeFromSemantics: true,
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              width: 60,
+              height: 3,
+              child: TheaterMotion.reduced(context)
+                  ? null
+                  : const LinearProgressIndicator(
+                      color: Colors.white70,
+                      backgroundColor: Colors.white12,
+                    ),
+            ),
+          ],
+        ),
       ),
     ),
   );
@@ -78,8 +99,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String? loadingSeries;
   bool refreshing = false;
   bool refreshFailed = false;
-  Timer? chartTimer;
-  DateTime? lastRefresh;
+  final _catalogScroll = ScrollController();
   late bool _startupPending = widget.autoPlayRecommendations;
   late bool _showStartup = widget.autoPlayRecommendations;
   int _handoffRevision = 0;
@@ -90,13 +110,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (!_showStartup) {
-      ranked = library.ranked();
-      unawaited(_refreshCharts());
-    }
-    chartTimer = Timer.periodic(const Duration(minutes: 5), (_) {
-      _refreshIfDue();
-    });
+    if (!_showStartup) ranked = library.ranked();
+    unawaited(_refreshCharts());
     widget.handoffs?.addListener(_incomingHandoff);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -114,7 +129,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         state != AppLifecycleState.inactive) {
       return;
     }
-    _refreshIfDue();
     unawaited(_playPendingHandoff());
     unawaited(_openStartup());
   }
@@ -155,7 +169,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _showStartup = false;
       ranked = library.ranked();
     });
-    _refreshIfDue();
   }
 
   void _incomingHandoff() {
@@ -233,25 +246,40 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  void _refreshIfDue() {
-    if (_showStartup ||
-        enteringTheater ||
-        tab != 0 ||
-        query.isNotEmpty ||
-        onlyFavorites ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-        ModalRoute.isCurrentOf(context) == false) {
+  void _scrollCatalogToTop() {
+    final controller = _catalogScroll;
+    if (!controller.hasClients || controller.position.pixels <= 0) return;
+    if (TheaterMotion.reduced(context)) {
+      controller.jumpTo(0);
       return;
     }
-    final last = lastRefresh;
-    if (last != null && DateTime.now().difference(last).inMinutes < 5) return;
-    unawaited(_refreshCharts());
+    unawaited(
+      controller.animateTo(
+        0,
+        duration: Durations.long2,
+        curve: Easing.emphasizedDecelerate,
+      ),
+    );
+  }
+
+  void _selectTab(int index) {
+    if (index == tab) {
+      if (index == 0) _scrollCatalogToTop();
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => tab = index);
+    if (index == 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && tab == 0) _scrollCatalogToTop();
+      });
+    }
   }
 
   @override
   void dispose() {
-    chartTimer?.cancel();
     searchTimer?.cancel();
+    _catalogScroll.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.handoffs?.removeListener(_incomingHandoff);
     search.dispose();
@@ -420,7 +448,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       return;
     }
     setState(() => refreshing = true);
-    lastRefresh = DateTime.now();
     final success = await library.refreshCharts();
     if (!mounted) return;
     setState(() {
@@ -530,8 +557,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (_pendingHandoff != null) {
       unawaited(_playPendingHandoff());
     } else if (tab == 0) {
-      _setFilter(filter);
-      _refreshIfDue();
+      // Keep the current ranking and scroll position; update progress only.
+      setState(() {});
     }
   }
 
@@ -648,8 +675,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget _catalog(BuildContext context, {required bool history}) {
     final seen = <String>{};
-    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final wide = screenWidth >= 760;
+    final compact = screenWidth < 360;
+    final filterSize = compact ? 12.0 : 13.0;
     final insets = wide ? 36.0 : 16.0;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final reduced = TheaterMotion.reduced(context);
     final keyboardOpen =
         !history && MediaQuery.viewInsetsOf(context).bottom > 0;
     final searchField = SearchBar(
@@ -705,6 +738,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ];
     final scroll = CustomScrollView(
       key: PageStorageKey(history ? 'history' : 'catalog'),
+      controller: history ? null : _catalogScroll,
       physics: history ? null : const AlwaysScrollableScrollPhysics(),
       scrollCacheExtent: const rendering.ScrollCacheExtent.pixels(150),
       slivers: [
@@ -716,88 +750,121 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             wide ? 20 : 12,
           ),
           sliver: SliverToBoxAdapter(
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 4,
               children: [
-                if (!history && MediaQuery.sizeOf(context).width >= 380) ...[
-                  Image.asset(
-                    'assets/brand/sableen.png',
-                    width: 38,
-                    height: 38,
-                    cacheWidth: 96,
-                    excludeFromSemantics: true,
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                Expanded(
-                  child: Text(
-                    history
-                        ? context.zh('历史纪录', '歷史紀錄')
-                        : onlyFavorites
-                        ? context.zh('我的收藏', '我的收藏')
-                        : context.zh('剧场', '劇場'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -1.2,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!history &&
+                        screenWidth >= (onlyFavorites ? 420 : 360) &&
+                        MediaQuery.textScalerOf(context).scale(28) <= 34) ...[
+                      Image.asset(
+                        'assets/brand/sableen.png',
+                        width: 34,
+                        height: 34,
+                        cacheWidth: 96,
+                        excludeFromSemantics: true,
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Flexible(
+                      child: Text(
+                        history
+                            ? context.zh('历史纪录', '歷史紀錄')
+                            : onlyFavorites
+                            ? context.zh('我的收藏', '我的收藏')
+                            : context.zh('剧场', '劇場'),
+                        style: theme.textTheme.headlineMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -.6,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-                if (wide && !history) SizedBox(width: 300, child: searchField),
-                if (!history)
-                  IconButton(
-                    tooltip: context.zh('接力续看', '接力續看'),
-                    icon: const Icon(Icons.qr_code_scanner_rounded),
-                    onPressed: _receiveHandoff,
-                  ),
-                if (!history)
-                  IconButton(
-                    tooltip: refreshing
-                        ? context.zh('正在刷新榜单', '正在重新整理榜單')
-                        : refreshFailed
-                        ? context.zh('刷新推荐（使用缓存榜单）', '重新整理推薦（使用快取榜單）')
-                        : context.zh('刷新推荐', '重新整理推薦'),
-                    icon: const Icon(Icons.refresh_rounded),
-                    onPressed: refreshing
-                        ? null
-                        : () => _refreshCharts(manual: true),
-                  ),
-                if (!history)
-                  IconButton(
-                    tooltip: widget.preferences.columns == 2
-                        ? context.zh('切换为单列', '切換為單列')
-                        : context.zh('切换为双列', '切換為雙列'),
-                    icon: Icon(
-                      widget.preferences.columns == 2
-                          ? Icons.view_agenda_outlined
-                          : Icons.grid_view_rounded,
-                    ),
-                    onPressed: () => context.choosePreference(
-                      widget.preferences,
-                      'columns',
-                      widget.preferences.columns == 2 ? '1' : '2',
-                    ),
-                  ),
-                if (!history)
-                  IconButton.filledTonal(
-                    tooltip: onlyFavorites
-                        ? context.zh('退出收藏', '退出收藏')
-                        : context.zh('我的收藏', '我的收藏'),
-                    isSelected: onlyFavorites,
-                    icon: const Icon(Icons.bookmarks_outlined),
-                    selectedIcon: const Icon(Icons.bookmarks_rounded),
-                    onPressed: () {
-                      selectionFeedback();
-                      setState(() => onlyFavorites = !onlyFavorites);
-                    },
-                  ),
-                if (history &&
-                    (library.history.isNotEmpty || library.historyDamaged))
-                  IconButton(
-                    tooltip: context.zh('清空历史', '清空歷史'),
-                    onPressed: _clear,
-                    icon: const Icon(Icons.delete_outline),
-                  ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (wide && !history)
+                      SizedBox(width: 300, child: searchField),
+                    if (!history)
+                      IconButton(
+                        tooltip: context.zh('接力续看', '接力續看'),
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        onPressed: _receiveHandoff,
+                      ),
+                    if (!history)
+                      IconButton(
+                        tooltip: refreshing
+                            ? context.zh('正在刷新榜单', '正在重新整理榜單')
+                            : refreshFailed
+                            ? context.zh('刷新推荐（使用缓存榜单）', '重新整理推薦（使用快取榜單）')
+                            : context.zh('刷新推荐', '重新整理推薦'),
+                        icon: AnimatedSwitcher(
+                          duration: TheaterMotion.duration(
+                            context,
+                            Durations.short3,
+                          ),
+                          switchInCurve: Easing.emphasizedDecelerate,
+                          switchOutCurve: Easing.emphasizedAccelerate,
+                          child: refreshing && !reduced
+                              ? const SizedBox.square(
+                                  key: ValueKey('refreshing'),
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.refresh_rounded,
+                                  key: ValueKey('refresh'),
+                                ),
+                        ),
+                        onPressed: refreshing
+                            ? null
+                            : () => _refreshCharts(manual: true),
+                      ),
+                    if (!history)
+                      IconButton(
+                        tooltip: widget.preferences.columns == 2
+                            ? context.zh('切换为单列', '切換為單列')
+                            : context.zh('切换为双列', '切換為雙列'),
+                        icon: Icon(
+                          widget.preferences.columns == 2
+                              ? Icons.view_agenda_outlined
+                              : Icons.grid_view_rounded,
+                        ),
+                        onPressed: () => context.choosePreference(
+                          widget.preferences,
+                          'columns',
+                          widget.preferences.columns == 2 ? '1' : '2',
+                        ),
+                      ),
+                    if (!history)
+                      IconButton.filledTonal(
+                        tooltip: onlyFavorites
+                            ? context.zh('退出收藏', '退出收藏')
+                            : context.zh('我的收藏', '我的收藏'),
+                        isSelected: onlyFavorites,
+                        icon: const Icon(Icons.bookmarks_outlined),
+                        selectedIcon: const Icon(Icons.bookmarks_rounded),
+                        onPressed: () {
+                          selectionFeedback();
+                          setState(() => onlyFavorites = !onlyFavorites);
+                        },
+                      ),
+                    if (history &&
+                        (library.history.isNotEmpty || library.historyDamaged))
+                      IconButton(
+                        tooltip: context.zh('清空历史', '清空歷史'),
+                        onPressed: _clear,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -820,20 +887,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (!wide) ...[searchField, const SizedBox(height: 8)],
+                  if (!wide) ...[searchField, const SizedBox(height: 10)],
                   Wrap(
-                    spacing: 5,
-                    runSpacing: 2,
+                    spacing: compact ? 4 : 5,
+                    runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (widget.autoPlayRecommendations)
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 32),
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: compact ? 6 : 9,
+                            ),
                             tapTargetSize: MaterialTapTargetSize.padded,
-                            shape: const StadiumBorder(),
-                            iconSize: 16,
+                            textStyle: theme.textTheme.labelLarge?.copyWith(
+                              fontSize: filterSize,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            iconSize: 18,
                           ),
                           icon: const Icon(Icons.play_arrow_rounded),
                           label: Text(context.zh('播放推荐', '播放推薦')),
@@ -843,12 +915,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ChoiceChip(
                           chipAnimationStyle: TheaterMotion.chip(context),
                           materialTapTargetSize: MaterialTapTargetSize.padded,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 6,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compact
+                                ? 1
+                                : screenWidth < 380
+                                ? 4
+                                : 7,
+                            vertical: compact ? 8 : 7,
                           ),
                           labelPadding: const EdgeInsets.symmetric(
-                            horizontal: 6,
+                            horizontal: 4,
+                          ),
+                          labelStyle: theme.textTheme.labelLarge?.copyWith(
+                            fontSize: filterSize,
+                            fontWeight: filter == item
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: filter == item
+                                ? colors.onSecondaryContainer
+                                : colors.onSurfaceVariant,
+                          ),
+                          side: BorderSide(
+                            color: filter == item
+                                ? colors.secondaryContainer
+                                : colors.outlineVariant,
                           ),
                           label: Text(labels[item.index]),
                           showCheckmark: false,
@@ -863,7 +953,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                   SizedBox(
                     height: 4,
-                    child: searchLoading
+                    child: searchLoading && reduced
+                        ? Semantics(
+                            liveRegion: true,
+                            label: context.zh('正在搜索', '正在搜尋'),
+                            child: ColoredBox(color: colors.secondaryContainer),
+                          )
+                        : searchLoading
                         ? LinearProgressIndicator(
                             minHeight: 3,
                             semanticsLabel: context.zh('正在搜索', '正在搜尋'),
@@ -874,7 +970,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
           ),
-        if (query.isNotEmpty && searchFailed)
+        if (!history && query.isNotEmpty && searchFailed)
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
@@ -969,7 +1065,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             final page = switch (tab) {
               0 => ListenableBuilder(
                 listenable: Listenable.merge([
-                  library.favorites,
+                  if (onlyFavorites) library.favorites,
                   library.catalogChanges,
                 ]),
                 builder: (context, _) => _catalog(context, history: false),
@@ -1011,19 +1107,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           child: TheaterNavigation(
                             mode: widget.preferences.glass,
                             index: tab,
-                            select: (index) {
-                              if (tab == index) return;
-                              FocusManager.instance.primaryFocus?.unfocus();
-                              setState(() {
-                                tab = index;
-                                if (tab == 0) {
-                                  ranked = library.ranked(
-                                    publisher: filter.publisher,
-                                  );
-                                }
-                              });
-                              if (tab == 0) _refreshIfDue();
-                            },
+                            select: _selectTab,
                           ),
                         ),
                       ),

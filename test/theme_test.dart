@@ -4,6 +4,26 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sableen/design.dart';
 
 void main() {
+  test('Theme opts into Material 3 Expressive widgets and motion', () {
+    final theme = theaterTheme(Brightness.light, null, Palette.monet);
+    expect(theme.colorScheme.brightness, Brightness.light);
+    expect(theme.filledButtonTheme.variant, StyleVariant.material3Expressive);
+    expect(theme.elevatedButtonTheme.variant, StyleVariant.material3Expressive);
+    expect(theme.iconButtonTheme.variant, StyleVariant.material3Expressive);
+    expect(theme.outlinedButtonTheme.variant, StyleVariant.material3Expressive);
+    expect(theme.filledButtonTheme.style?.shape?.resolve({}), isNull);
+    expect(theme.elevatedButtonTheme.style?.shape?.resolve({}), isNull);
+    expect(theme.outlinedButtonTheme.style?.shape?.resolve({}), isNull);
+    expect(
+      theme.pageTransitionsTheme.builders[TargetPlatform.android],
+      isA<PredictiveBackPageTransitionsBuilder>(),
+    );
+    expect(
+      theme.pageTransitionsTheme.builders[TargetPlatform.windows],
+      isA<FadeForwardsPageTransitionsBuilder>(),
+    );
+  });
+
   testWidgets('Expressive chips and segmented buttons keep labels readable', (
     tester,
   ) async {

@@ -81,7 +81,6 @@ class TheaterNavigation extends StatelessWidget {
         child: NavigationBar(
           selectedIndex: index,
           onDestinationSelected: (next) {
-            if (next == index) return;
             selectionFeedback();
             select(next);
           },

@@ -7,7 +7,8 @@
 //! keeps only series rows and drops upstream substitutions that do not contain
 //! any of the query terms.
 
-use super::api::{decode, register, reset};
+use super::api::{check_business_limit, decode, guest_profile};
+use super::cooldown::Cooldown;
 use super::profile::Profile;
 use super::sign;
 use super::tt;
@@ -29,7 +30,7 @@ const SEARCH_UA: &str =
 const MAX_BODY: usize = 4 << 20;
 const MAX_TITLES: usize = 100;
 const MAX_EPISODES: u32 = 2000;
-const ATTEMPTS: usize = 3;
+static SEARCH_COOLDOWN: Cooldown = Cooldown::new();
 
 #[derive(Clone, Debug)]
 pub struct SearchTitle {
@@ -56,88 +57,52 @@ struct Cursor {
     offset: u64,
 }
 
-#[derive(Debug)]
-enum LookupFailure {
-    Empty,
-    Rejected,
-    Other(String),
-}
-
 pub fn search(profile_json: &str, query: &str, route: &str) -> Result<SearchInfo, String> {
     let query = query.trim();
     if query.is_empty() || query.chars().count() > 80 || query.chars().any(char::is_control) {
         return Err("invalid App search query".into());
     }
-    let mut profile = Profile::from_json(profile_json)?;
-    let mut last = String::new();
-    for attempt in 0..ATTEMPTS {
-        if !profile.registered() || profile.ttreq.is_empty() {
-            register(&mut profile, route)?;
-        }
-        match request(&profile, query, &Cursor::default(), route) {
-            Ok(raw) => {
-                let mut first = parse(&raw, query)?;
-                // An empty tab is how the service intermittently answers while
-                // a new anonymous identity propagates. One immediate retry
-                // recovers without charging the query to another device.
-                if first.titles.is_empty() && !first.has_rows {
-                    std::thread::sleep(Duration::from_millis(350));
-                    if let Ok(raw) = request(&profile, query, &Cursor::default(), route)
-                        && let Ok(retry) = parse(&raw, query)
-                    {
-                        first = retry;
-                    }
-                }
-                let mut titles = first.titles;
-                let mut cursor = first.cursor;
-                let mut has_more = first.has_more;
-                let mut pages = 1;
-                while has_more && pages < 3 {
-                    let Ok(raw) = request(&profile, query, &cursor, route) else {
-                        break;
-                    };
-                    let Ok(next) = parse(&raw, query) else {
-                        break;
-                    };
-                    if next.titles.is_empty() {
-                        has_more = next.has_more;
-                        break;
-                    }
-                    titles.extend(next.titles);
-                    titles.truncate(MAX_TITLES);
-                    cursor = next.cursor;
-                    has_more = next.has_more;
-                    pages += 1;
-                }
-                return Ok(SearchInfo {
-                    profile,
-                    query: query.to_owned(),
-                    pages,
-                    has_more,
-                    titles,
-                });
-            }
-            Err(LookupFailure::Other(error)) => return Err(error),
-            Err(LookupFailure::Empty) if attempt + 1 < ATTEMPTS => {
-                last = "the App search returned an empty response".into();
-                reset(&mut profile)?;
-            }
-            Err(LookupFailure::Rejected) if attempt + 1 < ATTEMPTS => {
-                last = "the App search rejected the anonymous device".into();
-                reset(&mut profile)?;
-            }
-            Err(LookupFailure::Empty) => {
-                return Err(last_or(&last, "the App search returned an empty response"));
-            }
-            Err(LookupFailure::Rejected) => {
-                return Err(last_or(
-                    &last,
-                    "the App search rejected the anonymous device",
-                ));
-            }
+    SEARCH_COOLDOWN.check()?;
+    let profile = guest_profile(profile_json, route)?;
+    let start = Cursor::default();
+    let mut first = parse(&request(&profile, query, &start, route)?, query)?;
+    // A valid empty tab can be temporary immediately after initial registration.
+    if first.titles.is_empty() && !first.has_rows {
+        std::thread::sleep(Duration::from_millis(350));
+        if let Ok(raw) = request(&profile, query, &start, route)
+            && let Ok(retry) = parse(&raw, query)
+        {
+            first = retry;
         }
     }
-    Err(last_or(&last, "App search is unavailable"))
+    let mut titles = first.titles;
+    let mut cursor = first.cursor;
+    let mut has_more = first.has_more;
+    let mut pages = 1;
+    while has_more && pages < 3 {
+        let Ok(raw) = request(&profile, query, &cursor, route) else {
+            break;
+        };
+        let Ok(next) = parse(&raw, query) else {
+            break;
+        };
+        if next.titles.is_empty() {
+            has_more = next.has_more;
+            break;
+        }
+        titles.extend(next.titles);
+        titles.truncate(MAX_TITLES);
+        cursor = next.cursor;
+        has_more = next.has_more;
+        pages += 1;
+    }
+    Ok(SearchInfo {
+        profile,
+        query: query.to_owned(),
+        pages,
+        has_more,
+        titles,
+    })
 }
 
 struct ParsedSearch {
@@ -152,7 +117,8 @@ fn request(
     query: &str,
     cursor: &Cursor,
     route: &str,
-) -> Result<Vec<u8>, LookupFailure> {
+) -> Result<Vec<u8>, String> {
+    SEARCH_COOLDOWN.check()?;
     let now = tt::now_millis();
     let signed = sign::sign_search(
         profile,
@@ -161,11 +127,11 @@ fn request(
         &cursor.search_id,
         &cursor.passback,
         now,
-    )
-    .map_err(LookupFailure::Other)?;
+    )?;
     let url = format!("{SEARCH_ORIGIN}{SEARCH_PATH}?{}", signed.query);
     let mut error = String::from("no supported system proxy route");
     for client in api_clients(route, MAX_BODY) {
+        SEARCH_COOLDOWN.check()?;
         let mut request = client
             .request(&url, Method::GET)
             .header("User-Agent", SEARCH_UA)
@@ -183,42 +149,33 @@ fn request(
             .header("Cookie", profile.cookie_header())
             .header("cache-control", "no-store");
         for (name, value) in &signed.headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| LookupFailure::Other("invalid App search header".into()))?;
+            let name =
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| "invalid App search header")?;
             request = request.header(name, value.clone());
         }
         match request.send() {
             Ok(response) => {
+                SEARCH_COOLDOWN.check_response(&response)?;
                 let status = response.status.as_u16();
-                if matches!(status, 429 | 500..=599) {
+                if matches!(status, 500..=599) {
                     error = format!("App search HTTP {status}");
                     continue;
                 }
                 if !(200..300).contains(&status) {
-                    return Err(LookupFailure::Other(format!("App search HTTP {status}")));
+                    return Err(format!("App search HTTP {status}"));
                 }
-                let raw = decode(response, MAX_BODY).map_err(LookupFailure::Other)?;
+                let raw = decode(response, MAX_BODY)?;
                 if raw.iter().all(u8::is_ascii_whitespace) {
-                    return Err(LookupFailure::Empty);
+                    SEARCH_COOLDOWN.open()?;
+                    return Err("EMPTY_RESPONSE: Hongguo returned no App search response".into());
                 }
-                if rejected(&raw) {
-                    return Err(LookupFailure::Rejected);
-                }
+                check_business_limit(&raw, &SEARCH_COOLDOWN)?;
                 return Ok(raw);
             }
             Err(value) => error = format!("App search request failed ({:?})", value.kind),
         }
     }
-    Err(LookupFailure::Other(error))
-}
-
-fn rejected(raw: &[u8]) -> bool {
-    let Ok(doc) = Value::nextdecode(&mut Decoder::new(raw)) else {
-        return false;
-    };
-    doc.get("code")
-        .and_then(Value::as_i64)
-        .is_some_and(|code| matches!(code, 10008 | 10010 | 10015 | 10101 | 10202))
+    Err(error)
 }
 
 fn parse(raw: &[u8], query: &str) -> Result<ParsedSearch, String> {
@@ -518,14 +475,6 @@ fn plain_text(value: &str) -> String {
 
 fn numeric(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn last_or(last: &str, fallback: &str) -> String {
-    if last.is_empty() {
-        fallback.into()
-    } else {
-        last.into()
-    }
 }
 
 /// Search result encoded for the Flutter bridge. The field names match

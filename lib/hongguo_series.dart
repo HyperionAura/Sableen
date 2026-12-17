@@ -4,9 +4,7 @@ import 'native_stream.dart';
 import 'src/rust/api/hongguo.dart';
 import 'src/rust/api/library.dart';
 
-/// Fetches the complete episode list for one Red Fruit series through the
-/// anonymous app API. Existing verified public previews/full files are kept;
-/// missing entries become app-backed episodes with no web fallback.
+/// Loads the public episode list or falls back to the signed App detail API.
 Future<Drama> hydrateHongguoSeries(Drama drama) async {
   final apiRoute = await systemMediaRoute(hongguoOrigin);
   final series = await hongguoSession.run<HongguoSeries>(
@@ -22,8 +20,8 @@ Future<Drama> hydrateHongguoSeries(Drama drama) async {
   final published = <String>[];
   for (final episode in series.episodes) {
     published.add(episode.id);
-    if (!episode.playable) continue;
     final current = existing[episode.id];
+    if (!episode.playable && current?.isFullLength != true) continue;
     episodes.add(
       current != null && (current.isFullLength || current.isPreview)
           ? current

@@ -200,6 +200,11 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
         );
     final openCatalog = widget.onOpenCatalog;
+    final roomBelowPicture =
+        portrait &&
+        widget.videoAspectRatio != null &&
+        MediaQuery.sizeOf(context).height >= 700 &&
+        MediaQuery.textScalerOf(context).scale(22) <= 26;
     final metadata = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -211,7 +216,11 @@ class _PlaybackChromeState extends State<PlaybackChrome>
             excludeFromSemantics: true,
             child: Text(
               widget.title,
-              maxLines: portrait ? 2 : 1,
+              maxLines: roomBelowPicture
+                  ? 3
+                  : portrait
+                  ? 2
+                  : 1,
               overflow: TextOverflow.ellipsis,
               style:
                   (portrait
@@ -252,9 +261,6 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           foregroundColor: onPicture
               ? Colors.white
               : colors.onSecondaryContainer,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
         ),
         onPressed: widget.onPickEpisode,
         child: Row(

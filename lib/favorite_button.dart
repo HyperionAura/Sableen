@@ -47,8 +47,21 @@ class FavoriteButton extends StatelessWidget {
           onPressed: toggle,
         );
       }
+      final colors = Theme.of(context).colorScheme;
+      final opaque = MediaQuery.highContrastOf(context);
       return IconButton.filledTonal(
         isSelected: saved,
+        iconSize: 20,
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(36),
+          fixedSize: const Size.square(36),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          foregroundColor: saved ? colors.onPrimaryContainer : Colors.white,
+          backgroundColor: saved
+              ? colors.primaryContainer
+              : (opaque ? Colors.black : Colors.black54),
+          animationDuration: TheaterMotion.duration(context, Durations.short3),
+        ),
         icon: const Icon(Icons.bookmark_border_rounded),
         selectedIcon: const Icon(Icons.bookmark_rounded),
         tooltip: saved

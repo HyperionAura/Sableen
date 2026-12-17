@@ -5,10 +5,111 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/episode_swipe.dart';
 import 'package:sableen/playback_chrome.dart';
+import 'package:sableen/playback_feedback.dart';
 import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_sheet.dart';
 
 void main() {
+  testWidgets(
+    'fast loads never flash, sustained waits stay readable and dismiss',
+    (tester) async {
+      Future<void> show(String? label, {bool reduced = false}) =>
+          tester.pumpWidget(
+            MaterialApp(
+              home: MediaQuery(
+                data: MediaQueryData(disableAnimations: reduced),
+                child: Scaffold(body: PlaybackWait(label: label)),
+              ),
+            ),
+          );
+
+      await show('正在打开视频');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await show(null);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await show('正在打开视频');
+      await tester.pump(const Duration(milliseconds: 150));
+      await show('正在缓冲');
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.bySemanticsLabel('正在缓冲'), findsOneWidget);
+      await show('正在缓冲', reduced: true);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byIcon(Icons.hourglass_top_rounded), findsOneWidget);
+      await show(null);
+      expect(find.text('正在缓冲'), findsNothing);
+    },
+  );
+
+  testWidgets('switching titles during a fade releases the previous poster', (
+    tester,
+  ) async {
+    const first = AssetImage('assets/brand/sableen.png');
+    const second = ResizeImage(first, width: 96);
+    Future<void> show(ImageProvider? poster, {bool reduced = false}) =>
+        tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(disableAnimations: reduced),
+              child: PlaybackWait(
+                label: poster == null ? null : '正在打开视频',
+                poster: poster,
+                showPosterImmediately: true,
+              ),
+            ),
+          ),
+        );
+    await show(first);
+    expect(find.image(first), findsOneWidget);
+    await show(null);
+    await tester.pump(const Duration(milliseconds: 50));
+    await show(second);
+    await tester.pump(const Duration(milliseconds: 170));
+    expect(find.image(first), findsNothing);
+    expect(find.image(second), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await show(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNothing);
+    await show(first, reduced: true);
+    await show(null, reduced: true);
+    expect(find.byType(Image), findsNothing);
+  });
+
+  testWidgets('a held swipe cannot switch to a different destination', (
+    tester,
+  ) async {
+    var target = (series: 'a', episode: '2', label: '第2集');
+    final steps = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: EpisodeSwipe(
+          picture: const ColoredBox(color: Colors.black),
+          enabled: true,
+          preview: (_) => target,
+          onStep: (step) {
+            steps.add(step);
+            return true;
+          },
+        ),
+      ),
+    );
+    final start = tester.getCenter(find.byType(EpisodeSwipe));
+    final gesture = await tester.startGesture(start);
+    await gesture.moveBy(const Offset(0, -140));
+    await tester.pump();
+    expect(find.text(target.label), findsOneWidget);
+    target = (series: 'b', episode: '2', label: '第2集');
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(steps, isEmpty);
+    await tester.drag(find.byType(EpisodeSwipe), const Offset(0, -160));
+    await tester.pumpAndSettle();
+    expect(steps, [1]);
+  });
+
   test('Local landscape rotation also rotates system insets', () {
     final rotated = clockwisePlaybackViewport(
       const MediaQueryData(
@@ -138,7 +239,8 @@ void main() {
           child: EpisodeSwipe(
             picture: const ColoredBox(key: key, color: Colors.black),
             enabled: true,
-            canStep: (step) => step == 1,
+            preview: (step) =>
+                step == 1 ? (series: 'a', episode: '2', label: '第2集') : null,
             onStep: (step) {
               if (step < 0) return false;
               steps.add(step);
@@ -157,8 +259,11 @@ void main() {
     await gesture.moveBy(const Offset(0, -130));
     await tester.pump();
     expect(tester.getCenter(picture).dy, lessThan(start.dy));
+    expect(find.text('第2集'), findsOneWidget);
     expect(tester.element(picture), same(initialElement));
     await gesture.up();
+    await tester.pump();
+    expect(find.text('第2集'), findsNothing);
     await tester.pumpAndSettle();
     expect(steps, [1]);
     expect(tester.getCenter(picture), start);
@@ -186,7 +291,7 @@ void main() {
           child: EpisodeSwipe(
             picture: const ColoredBox(key: key, color: Colors.black),
             enabled: true,
-            canStep: (_) => true,
+            preview: (_) => (series: 'a', episode: '2', label: '第2集'),
             onStep: (_) {
               steps++;
               return true;

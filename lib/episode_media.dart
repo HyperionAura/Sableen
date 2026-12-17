@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'src/rust/api/library.dart';
 import 'season_identity.dart';
 
-final _hongguoEpisodeId = RegExp(r'^\d{4,25}$');
+final _hongguoEpisodeId = RegExp(r'^\d{4,30}$');
 
 typedef EpisodeChoice = ({Drama season, int index});
 

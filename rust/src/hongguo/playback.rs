@@ -37,14 +37,6 @@ pub struct Playback {
     pub streams: Vec<Stream>,
 }
 
-/// The service reports a rejected anonymous device in `BaseResp.StatusCode`.
-/// Other failures, including an empty model, are handled separately.
-pub fn device_rejected(raw: &[u8]) -> bool {
-    nextjson::nextdecode::<Value>(raw)
-        .map(|value| rejected(&value))
-        .unwrap_or(false)
-}
-
 fn rejected(value: &Value) -> bool {
     let status = value
         .get("BaseResp")
@@ -68,7 +60,7 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
         return Err("playback response is too large".into());
     }
     let envelope: Value = nextjson::nextdecode(raw).map_err(|_| "playback response is not JSON")?;
-    if let Some(code) = envelope.get("code") {
+    if let Some(code) = envelope.get("code").or_else(|| envelope.get("Code")) {
         let code = match code {
             Value::String(text) => text.trim().to_owned(),
             value => value
@@ -87,16 +79,21 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
     let data = envelope
         .get("data")
         .ok_or("playback response has no data")?;
-    let entry = data
-        .get("1004")
-        .filter(|group| group.as_object().is_some())
-        .unwrap_or(data);
-    let entry = if entry.get("video_model").is_some() {
-        entry
-    } else {
-        entry
-            .get(episode_id)
+    let entry = if let Some(rows) = data.get("video_model_data") {
+        rows.get(episode_id)
             .ok_or("playback model is missing for the requested episode")?
+    } else {
+        let entry = data
+            .get("1004")
+            .filter(|group| group.as_object().is_some())
+            .unwrap_or(data);
+        if entry.get("video_model").is_some() {
+            entry
+        } else {
+            entry
+                .get(episode_id)
+                .ok_or("playback model is missing for the requested episode")?
+        }
     };
     let model = entry
         .get("video_model")
@@ -133,8 +130,8 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
             url: String::new(),
             backup_url: None,
             size: number_or(meta, item, "size"),
-            height: number_or(meta, item, "vheight"),
-            width: number_or(meta, item, "vwidth"),
+            height: dimension_or(meta, item, "vheight", "height"),
+            width: dimension_or(meta, item, "vwidth", "width"),
             codec: text_or(meta, item, "codec_type"),
             hls: vtype.eq_ignore_ascii_case("dash")
                 || vtype.eq_ignore_ascii_case("hls")
@@ -143,8 +140,28 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
             encrypted: false,
             key_material: Zeroizing::new(String::new()),
         };
+        let mut candidates = Vec::new();
         for field in ["main_url", "backup_url", "backup_url_1", "backup_url_2"] {
-            let Ok(url) = playback_url(text(item, field), seed) else {
+            let value = text(item, field);
+            if !value.is_empty() && !candidates.contains(&value) {
+                candidates.push(value);
+            }
+        }
+        for value in item
+            .get("backup_url_list")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !candidates.iter().any(|existing| existing == value) {
+                candidates.push(value.to_owned());
+            }
+        }
+        for candidate in candidates {
+            let Ok(url) = playback_url(candidate, seed) else {
                 continue;
             };
             if !valid_address(&url) || url == stream.url {
@@ -269,6 +286,14 @@ fn number(value: &Value, name: &str) -> Option<u32> {
 fn number_or(primary: &Value, fallback: &Value, name: &str) -> u32 {
     number(primary, name)
         .or_else(|| number(fallback, name))
+        .unwrap_or(0)
+}
+
+fn dimension_or(primary: &Value, fallback: &Value, first: &str, second: &str) -> u32 {
+    number(primary, first)
+        .or_else(|| number(primary, second))
+        .or_else(|| number(fallback, first))
+        .or_else(|| number(fallback, second))
         .unwrap_or(0)
 }
 
@@ -453,11 +478,30 @@ mod tests {
     }
 
     #[test]
+    fn video_tab_response_selects_the_requested_video_model() {
+        let raw = br#"{"code":0,"data":{"video_model_data":{
+          "12345":{"video_model":"{\"video_duration\":21,\"video_list\":[{\"main_url\":\"https://cdn.example/tab.mp4\",\"vwidth\":720,\"vheight\":1280,\"size\":4096,\"codec_type\":\"h264\",\"backup_url_list\":[\"https://mirror.example/tab.mp4\"]}]}"},
+          "99999":{"video_model":{"video_duration":9,"video_list":[]}}
+        }}}"#;
+        let parsed = parse(raw, "12345").unwrap();
+        assert_eq!(parsed.duration_ms, 21000);
+        let stream = parsed.playable().remove(0);
+        assert_eq!(stream.url, "https://cdn.example/tab.mp4");
+        assert_eq!(
+            stream.backup_url.as_deref(),
+            Some("https://mirror.example/tab.mp4")
+        );
+        assert_eq!((stream.width, stream.height), (720, 1280));
+        assert!(parse(raw, "54321").is_err());
+    }
+
+    #[test]
     fn rejected_device_status_is_classified() {
         let raw = br#"{"BaseResp":{"StatusCode":263175},"code":0}"#;
-        assert!(device_rejected(raw));
-        assert!(!device_rejected(
-            br#"{"BaseResp":{"StatusCode":0},"code":0}"#
-        ));
+        let envelope = nextjson::nextdecode::<Value>(raw).unwrap();
+        assert!(rejected(&envelope));
+        let raw = br#"{"BaseResp":{"StatusCode":0},"code":0}"#;
+        let envelope = nextjson::nextdecode::<Value>(raw).unwrap();
+        assert!(!rejected(&envelope));
     }
 }

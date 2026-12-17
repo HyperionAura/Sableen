@@ -6,6 +6,7 @@
 
 mod aes;
 pub(crate) mod api;
+mod cooldown;
 mod f13;
 mod hash;
 mod helios;
@@ -17,6 +18,7 @@ pub(crate) mod search;
 mod sign;
 mod spade;
 mod tt;
+mod v5;
 
 #[cfg(test)]
 mod tests {
@@ -206,31 +208,21 @@ mod tests {
     #[test]
     #[ignore = "live Hongguo API; set SABLEEN_HONGGUO_LIVE_EPISODE"]
     fn live_anonymous_proxy_rewrites_the_container() {
-        use courierust::courierust_http::method::Method;
-
         let id = std::env::var("SABLEEN_HONGGUO_LIVE_EPISODE")
             .expect("set SABLEEN_HONGGUO_LIVE_EPISODE to run the live test");
         let prepared = api::prepare("", &id, "DIRECT", 0).expect("anonymous playback");
         assert!(prepared.encrypted, "expected an encrypted episode");
         let url = start_live(&prepared.token);
-        let client = courierust::courierust_client::Client::with_config(
-            courierust::courierust_client::ClientConfig {
-                max_body: prepared.size as usize + 1,
-                ..Default::default()
-            },
-        );
-        let response = client
-            .request(&url, Method::GET)
-            .send()
-            .expect("proxy request");
-        assert_eq!(response.status.as_u16(), 200);
-        let media = response
-            .body
-            .collect_limited(prepared.size as usize)
-            .expect("proxy body")
-            .into_vec();
+        let started = std::time::Instant::now();
+        let media = crate::cenc::tests::read_movie(&url, prepared.size as usize);
         crate::api::media::close_cenc_playback(url);
-        assert_eq!(media.len(), prepared.size as usize);
+        let media = media.expect("complete proxy body");
+        println!(
+            "Read {} bytes in {:?}, movie duration {} ms",
+            media.len(),
+            started.elapsed(),
+            prepared.duration_ms
+        );
         let mut top = Vec::new();
         let mut pos = 0;
         while pos + 8 <= media.len() {

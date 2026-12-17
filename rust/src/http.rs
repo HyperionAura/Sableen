@@ -95,23 +95,46 @@ fn cdn_redirect(origin: &str, location: &str) -> Option<RangeRedirect> {
         .then(|| RangeRedirect(location.to_owned()))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RangeRequest<'a> {
+    Probe,
+    Read { etag: Option<&'a str> },
+}
+
 /// Size probes and MP4 reads must use the same untransformed representation.
 /// Report only the error category or HTTP status, never the signed URL.
 pub(crate) fn request_range(
     client: &Client,
     url: &str,
     range: &str,
-    etag: Option<&str>,
+    purpose: RangeRequest<'_>,
 ) -> io::Result<Response<Body>> {
-    let mut request = client
-        .request(url, Method::GET)
-        .header("range", format!("bytes={range}"))
-        .header("cache-control", "no-store")
-        .header("accept-encoding", "identity");
-    if let Some(tag) = etag {
-        request = request.header("if-match", tag);
+    let send = || {
+        let mut request = client
+            .request(url, Method::GET)
+            .header("range", format!("bytes={range}"))
+            .header("cache-control", "no-store")
+            .header("accept-encoding", "identity");
+        if let RangeRequest::Read { etag: Some(tag) } = purpose {
+            request = request.header("if-match", tag);
+        }
+        request.send()
+    };
+    // Allow a transient CDN dispatch to settle. Never send a range or its
+    // validator to a new host after the player has started consuming bytes.
+    let mut result = send();
+    if matches!(purpose, RangeRequest::Read { .. }) {
+        for delay in [150, 450] {
+            let Ok(response) = &result else { break };
+            if response.status.as_u16() != 302 || response.headers.get("retry-after").is_some() {
+                break;
+            }
+            drop(result);
+            std::thread::sleep(Duration::from_millis(delay));
+            result = send();
+        }
     }
-    let response = request.send().map_err(|error| {
+    let response = result.map_err(|error| {
         let kind = match error.kind {
             ErrorKind::Io | ErrorKind::Canceled | ErrorKind::H2(_) => {
                 io::ErrorKind::ConnectionAborted
@@ -348,13 +371,82 @@ mod tests {
             ("overloaded", true),
         ] {
             let url = format!("{origin}/{path}?secret=redacted");
-            let error = request_range(&client, &url, "0-0", None).err().unwrap();
+            let error = request_range(&client, &url, "0-0", RangeRequest::Probe)
+                .err()
+                .unwrap();
             if path.ends_with("redirect") {
                 assert_eq!(error.to_string(), "publisher range HTTP 302");
             }
             assert_eq!(can_try_mirror(&error), retry, "{path}");
             assert!(!error.to_string().contains("secret"));
         }
+        server.stop();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_transient_dispatch_retries_only_the_original_media_range() {
+        use courierust::courierust_http::request::Request;
+        use courierust::courierust_server::Server;
+        use std::sync::Arc;
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        let server = server
+            .serve_background(move |req: Request<Body>| {
+                let mut log = seen.lock().unwrap();
+                let path = req.uri.path();
+                log.push(path.to_owned());
+                assert_eq!(
+                    req.headers.get("range").unwrap().to_str().unwrap(),
+                    "bytes=64-95"
+                );
+                assert_eq!(
+                    req.headers.get("if-match").map(|h| h.to_str().unwrap()),
+                    (path != "/untagged").then_some("\"movie\"")
+                );
+                let attempt = log.iter().filter(|p| *p == path).count();
+                if (path == "/movie" && attempt == 2) || (path == "/untagged" && attempt == 3) {
+                    return Response::with_status(206.into());
+                }
+                let mut reply = Response::with_status(302.into());
+                reply.headers.insert("location".into(), "/other".into());
+                if path == "/later" {
+                    reply.headers.insert("retry-after".into(), "30".into());
+                }
+                reply
+            })
+            .unwrap();
+        let client = routed_clients("DIRECT").next().unwrap();
+        let get = |path| {
+            request_range(
+                &client,
+                &format!("{origin}/{path}"),
+                "64-95",
+                RangeRequest::Read {
+                    etag: (path != "untagged").then_some("\"movie\""),
+                },
+            )
+        };
+        assert_eq!(get("movie").unwrap().status.as_u16(), 206);
+        assert_eq!(get("untagged").unwrap().status.as_u16(), 206);
+        assert!(get("persistent").is_err());
+        assert!(get("later").is_err());
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "/movie",
+                "/movie",
+                "/untagged",
+                "/untagged",
+                "/untagged",
+                "/persistent",
+                "/persistent",
+                "/persistent",
+                "/later"
+            ]
+        );
         server.stop();
         server.join().unwrap();
     }

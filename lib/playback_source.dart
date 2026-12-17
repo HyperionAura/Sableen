@@ -2,11 +2,19 @@ import 'src/rust/api/hongguo.dart';
 
 /// A manual switch must resolve exactly. A new episode can use a lower tier.
 class PlaybackRequest {
-  const PlaybackRequest(this.active, {this.shortEdge = 0, this.exact = false});
+  const PlaybackRequest(
+    this.active, {
+    this.shortEdge = 0,
+    this.exact = false,
+    this.allowPreview = false,
+    this.warmup = false,
+  });
 
   final bool Function() active;
   final int shortEdge;
   final bool exact;
+  final bool allowPreview;
+  final bool warmup;
 
   void checkActive() {
     if (!active()) throw StateError('Playback request superseded');
@@ -19,10 +27,12 @@ class PlaybackSource {
     this.qualities = const [],
     this.selected = 0,
     this.bytes,
+    this.preview = false,
   });
 
   final String url;
   final List<HongguoQuality> qualities;
   final int selected;
   final int? bytes;
+  final bool preview;
 }

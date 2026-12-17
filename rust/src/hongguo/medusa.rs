@@ -372,7 +372,7 @@ fn seal(message: &[u8], input: &Input, random: Random, flags: &[u8]) -> String {
     STANDARD.encode(out)
 }
 
-fn key_hash(random: u32) -> ([u8; 32], [u8; 4]) {
+pub(super) fn key_hash(random: u32) -> ([u8; 32], [u8; 4]) {
     let sign_key = hex::decode(SIGN_KEY).expect("sign key");
     let mut input = Vec::with_capacity(sign_key.len() * 2 + 4);
     input.extend_from_slice(&sign_key);
@@ -384,7 +384,7 @@ fn key_hash(random: u32) -> ([u8; 32], [u8; 4]) {
     (hash, le32(d2))
 }
 
-fn xmxor(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
+pub(super) fn xmxor(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
     let n = data.len();
     let mut encoded = vec![0u8; n];
     for i in 0..n {

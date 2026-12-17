@@ -1,3 +1,4 @@
+import 'hongguo_device_rotation.dart';
 import 'hongguo_session.dart';
 import 'playback_deadline.dart';
 import 'playback_source.dart';
@@ -17,18 +18,13 @@ Future<PlaybackSource> openHongguoMedia(
 }) async {
   final apiRoute = await route(hongguoOrigin);
   request.checkActive();
-  final resolution = await hongguoSession.run<HongguoPlayback>((profile) {
-    request.checkActive();
-    return resolveHongguoPlayback(
-      profileJson: profile,
-      episodeId: episode.id,
-      proxyRoute: apiRoute,
-      preferredShortEdge: request.shortEdge,
-    ).withPlaybackDeadline(
-      const Duration(seconds: 75),
-      (lateResult) => discardHongguoPlayback(token: lateResult.token),
-    );
-  }, (value) => value.profileJson);
+  final resolution = await withHongguoDeviceRotation<HongguoPlayback>(
+    isLimited: (error) =>
+        !request.warmup && request.active() && isHongguoIdentityLimited(error),
+    isCancelled: (error) => error is StateError,
+    attempt: () => _resolveHongguoPlayback(episode, request, apiRoute),
+    rotate: () => _rotateHongguoDevice(request, apiRoute),
+  );
   PlaybackSource source(String url) => PlaybackSource(
     url,
     qualities: resolution.qualities,
@@ -63,6 +59,38 @@ Future<PlaybackSource> openHongguoMedia(
   } finally {
     if (token.isNotEmpty) await discardHongguoPlayback(token: token);
   }
+}
+
+Future<HongguoPlayback> _resolveHongguoPlayback(
+  Episode episode,
+  PlaybackRequest request,
+  String apiRoute,
+) => hongguoSession.run<HongguoPlayback>((profile) {
+  request.checkActive();
+  return resolveHongguoPlayback(
+    profileJson: profile,
+    episodeId: episode.id,
+    proxyRoute: apiRoute,
+    preferredShortEdge: request.shortEdge,
+  ).withPlaybackDeadline(
+    const Duration(seconds: 75),
+    (lateResult) => discardHongguoPlayback(token: lateResult.token),
+  );
+}, (value) => value.profileJson);
+
+Future<void> _rotateHongguoDevice(
+  PlaybackRequest request,
+  String apiRoute,
+) async {
+  request.checkActive();
+  await hongguoSession.run<String>((profile) {
+    request.checkActive();
+    return rotateHongguoProfile(
+      profileJson: profile,
+      proxyRoute: apiRoute,
+    ).timeout(const Duration(seconds: 30));
+  }, (value) => value);
+  request.checkActive();
 }
 
 Future<void> _releaseLateMedia(HongguoMedia media) {

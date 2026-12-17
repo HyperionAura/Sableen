@@ -176,7 +176,12 @@ struct MovieRange<'a> {
 
 impl Read for MovieRange<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let len = buf.len().min(self.end - self.pos);
+        // A seek can start in the middle of a cached block. Return its tail
+        // immediately instead of waiting for the next upstream range too.
+        let len = buf
+            .len()
+            .min(self.end - self.pos)
+            .min(BLOCK - self.pos % BLOCK);
         if len > 0 {
             self.movie.read(self.pos, &mut buf[..len])?;
             self.pos += len;
@@ -273,8 +278,46 @@ fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::io::{BufRead, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::time::Duration;
+
+    /// Match a decoder's single-use connection. The pooled HTTP client strips
+    /// Connection headers, leaving a truncated response waiting for a timeout.
+    pub(crate) fn read_movie(url: &str, size: usize) -> io::Result<Vec<u8>> {
+        let url = url::Url::parse(url).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        let port = url.port().unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+        write!(
+            stream,
+            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+            url.path()
+        )?;
+        let mut reader = BufReader::new(stream);
+        let mut lines = reader.by_ref().lines();
+        let status = lines.next().transpose()?.unwrap_or_default();
+        assert!(status.starts_with("HTTP/1.1 200 "), "{status}");
+        let mut length = None;
+        for line in lines {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("Content-Length")
+            {
+                length = value.trim().parse::<usize>().ok();
+            }
+        }
+        assert_eq!(length, Some(size));
+        let mut bytes = vec![0; size];
+        reader.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
 
     #[test]
     fn revocation_stops_reads_from_an_already_filled_buffer() {

@@ -1,5 +1,5 @@
 use crate::api::library::valid_address;
-use crate::http::{can_try_mirror, request_range, routed_clients};
+use crate::http::{RangeRequest, can_try_mirror, request_range, routed_clients};
 use courierust::courierust_bytes::Bytes;
 use courierust::courierust_client::Client;
 use std::fs::File;
@@ -46,7 +46,14 @@ impl Source {
         }
         let mut last = None;
         for client in routed_clients(route) {
-            let (prefix, etag) = match fetch(&client, &source, size, 0, size.min(4096), None) {
+            let (prefix, etag) = match fetch(
+                &client,
+                &source,
+                size,
+                0,
+                size.min(4096),
+                RangeRequest::Probe,
+            ) {
                 Ok(result) => result,
                 Err(error) if can_try_mirror(&error) => {
                     last = Some(error);
@@ -90,8 +97,9 @@ impl Source {
         if start >= target {
             return Ok(true);
         }
-        let mut bytes = vec![0; BLOCK.min(target - start)];
-        remote.read_upstream(size, start, &mut bytes)?;
+        // Share the immutable response with a concurrent playback reader.
+        // Avoid allocating and copying a second full block for the file write.
+        let bytes = remote.block(size, start, BLOCK.min(target - start))?;
         let mut guard = lock()?;
         let prefix = guard
             .as_mut()
@@ -101,7 +109,16 @@ impl Source {
             prefix.file.write_all(&bytes)?;
             prefix.len += bytes.len();
         }
-        Ok(prefix.len >= target)
+        let complete = prefix.len >= target;
+        drop(guard);
+        // Only evict this exact block after the entire write has committed.
+        // A seek may already have populated this slot with a different range.
+        if let Ok(mut slot) = remote.slot(start).try_lock()
+            && slot.as_ref().is_some_and(|block| block.start == start)
+        {
+            *slot = None;
+        }
+        Ok(complete)
     }
 
     pub fn read(&self, size: usize, start: usize, buffer: &mut [u8]) -> io::Result<()> {
@@ -146,45 +163,56 @@ impl Remote {
                 copied = count;
             }
         }
-        self.read_upstream(size, pos + copied, &mut out[copied..])
-    }
-
-    fn read_upstream(&self, size: usize, mut pos: usize, mut out: &mut [u8]) -> io::Result<()> {
-        while !out.is_empty() {
-            let index = pos / BLOCK;
-            let start = index * BLOCK;
-            let offset = pos - start;
-            let count = out.len().min(BLOCK - offset);
-            let (dest, rest) = out.split_at_mut(count);
-            let mut slot = self.blocks[index % self.blocks.len()]
-                .lock()
-                .map_err(|_| io::Error::other("block lock"))?;
-            if let Some(bytes) = slot
-                .as_ref()
-                .filter(|b| b.start == start)
-                .and_then(|b| b.data.get(offset..offset + count))
-            {
-                dest.copy_from_slice(bytes);
-            } else if let Some(tag) = &self.etag {
-                let (data, _) = fetch(
-                    &self.client,
-                    &self.url,
-                    size,
-                    start,
-                    BLOCK.min(size - start),
-                    Some(tag),
-                )?;
-                dest.copy_from_slice(&data[offset..offset + count]);
-                *slot = Some(CachedBlock { start, data });
-            } else {
-                drop(slot);
-                let (data, _) = fetch(&self.client, &self.url, size, pos, count, None)?;
-                dest.copy_from_slice(&data);
-            }
-            pos += count;
-            out = rest;
+        while copied < out.len() {
+            let start = pos + copied;
+            let count = (out.len() - copied).min(BLOCK - start % BLOCK);
+            out[copied..copied + count].copy_from_slice(&self.block(size, start, count)?);
+            copied += count;
         }
         Ok(())
+    }
+
+    fn slot(&self, pos: usize) -> &Mutex<Option<CachedBlock>> {
+        &self.blocks[(pos / BLOCK) % self.blocks.len()]
+    }
+
+    fn block(&self, size: usize, pos: usize, count: usize) -> io::Result<Bytes> {
+        let offset = pos % BLOCK;
+        let start = pos - offset;
+        let range = offset..offset + count;
+        let mut slot = self
+            .slot(pos)
+            .lock()
+            .map_err(|_| io::Error::other("block lock"))?;
+        if let Some(block) = slot.as_ref()
+            && block.start == start
+            && block.data.len() >= range.end
+        {
+            return Ok(block.data.slice(range));
+        }
+        let Some(tag) = &self.etag else {
+            drop(slot);
+            return fetch(
+                &self.client,
+                &self.url,
+                size,
+                pos,
+                count,
+                RangeRequest::Read { etag: None },
+            )
+            .map(|(data, _)| data);
+        };
+        let (data, _) = fetch(
+            &self.client,
+            &self.url,
+            size,
+            start,
+            BLOCK.min(size - start),
+            RangeRequest::Read { etag: Some(tag) },
+        )?;
+        let bytes = data.slice(range);
+        *slot = Some(CachedBlock { start, data });
+        Ok(bytes)
     }
 }
 
@@ -194,13 +222,13 @@ fn fetch(
     size: usize,
     start: usize,
     len: usize,
-    etag: Option<&str>,
+    purpose: RangeRequest<'_>,
 ) -> io::Result<(Bytes, Option<String>)> {
     if len == 0 || start >= size || len > size - start {
         return Err(io::Error::other("invalid upstream range"));
     }
     let range = format!("{start}-{}", start + len - 1);
-    let response = request_range(client, url, &range, etag)?;
+    let response = request_range(client, url, &range, purpose)?;
     let header = |name: &str| response.headers.get(name).and_then(|h| h.to_str().ok());
     if header("content-range") != Some(&format!("bytes {range}/{size}"))
         || header("content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
@@ -210,7 +238,11 @@ fn fetch(
     let tag = header("etag")
         .filter(|v| v.starts_with('"') && v.ends_with('"'))
         .map(str::to_owned);
-    if etag.is_some() && tag.as_deref() != etag {
+    if let RangeRequest::Read {
+        etag: Some(expected),
+    } = purpose
+        && tag.as_deref() != Some(expected)
+    {
         return Err(io::Error::other("publisher media changed during playback"));
     }
     let body = response
@@ -238,6 +270,45 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn persistent_dispatch_ends_the_partial_movie_without_a_socket_timeout() {
+        let size = 2 * BLOCK;
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}/movie.mp4", server.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let observed = attempts.clone();
+        let server = server
+            .serve_background(move |req: Request<Body>| {
+                let range = req.headers.get("range").unwrap().to_str().unwrap();
+                let (lo, hi) = byte_range(range, size as u64).unwrap();
+                if lo >= BLOCK as u64 {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                    return Response::with_status(302.into());
+                }
+                let mut bytes = vec![0; (hi - lo + 1) as usize];
+                if lo == 0 {
+                    bytes[..16].copy_from_slice(b"\0\0\0\x08moov\0\0\0\0mdat");
+                }
+                let mut reply = Response::with_status(206.into());
+                reply.headers.insert(
+                    "content-range".into(),
+                    format!("bytes {lo}-{hi}/{size}").into(),
+                );
+                reply.body = bytes.into();
+                reply
+            })
+            .unwrap();
+        let source = Source::Https(Box::new(Remote::new(Client::new(), origin, None)));
+        let movie = Movie::progressive(source, size).unwrap();
+        let url = crate::cenc::register(movie).unwrap();
+        let result = crate::cenc::tests::read_movie(&url, size);
+        crate::cenc::close(&url);
+        server.stop();
+        server.join().unwrap();
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     #[test]
     fn prefetch_extends_the_encrypted_prefix_and_replays_after_ram_eviction() {
@@ -274,6 +345,15 @@ mod tests {
                 .unwrap()
             {}
             assert_eq!(ranges.lock().unwrap().len(), blocks);
+            let Source::Https(remote) = &source else {
+                unreachable!()
+            };
+            assert!(
+                remote
+                    .blocks
+                    .iter()
+                    .all(|slot| slot.lock().unwrap().is_none())
+            );
         }
         let mut bytes = vec![0; BLOCK * 6];
         source.read(size, 0, &mut bytes).unwrap();
@@ -346,11 +426,25 @@ mod tests {
                 size,
                 1,
                 1,
-                tag.as_deref()
+                RangeRequest::Read {
+                    etag: tag.as_deref()
+                }
             )
             .is_err()
         );
-        assert!(fetch(&client, &url, size + 1, 1, 1, tag.as_deref()).is_err());
+        assert!(
+            fetch(
+                &client,
+                &url,
+                size + 1,
+                1,
+                1,
+                RangeRequest::Read {
+                    etag: tag.as_deref()
+                }
+            )
+            .is_err()
+        );
         let source = Source::Https(Box::new(Remote::new(client, url, tag)));
         let before = reads.load(Ordering::Relaxed);
         let movie = Movie::open(source, size, |_| {

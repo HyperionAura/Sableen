@@ -155,7 +155,7 @@ mod official {
     use courierust::courierust_client::Client;
     use courierust::courierust_http::method::Method;
     use nextjson::{Decoder, Value};
-    use std::sync::Mutex;
+    use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use url::Url;
 
@@ -207,9 +207,15 @@ mod official {
         (!titles.is_empty() && pages >= page).then_some((titles, pages))
     }
 
+    fn scripts(html: &str) -> impl Iterator<Item = (&str, &str)> {
+        html.split("<script").skip(1).filter_map(|script| {
+            let (attributes, contents) = script.split_once('>')?;
+            Some((attributes, contents.split_once("</script>")?.0))
+        })
+    }
+
     fn router_data(html: &str) -> Option<Value> {
-        html.split("<script").skip(1).find_map(|script| {
-            let contents = script.split_once('>')?.1.split_once("</script>")?.0;
+        scripts(html).find_map(|(_, contents)| {
             let json = contents.trim_start().strip_prefix("_ROUTER_DATA")?;
             let json = json.trim_start().strip_prefix('=')?.trim_start();
             Value::nextdecode(&mut Decoder::new(json.as_bytes())).ok()
@@ -546,25 +552,96 @@ mod official {
         nextjson::to_string(&search).map_err(|_| "search encoding".into())
     }
 
+    fn detail_url(id: &str) -> String {
+        format!("{ORIGIN}/detail?series_id={id}")
+    }
+
+    fn fetch_detail(id: &str) -> Result<String, String> {
+        crate::http::read_text(&crate::http::public_client(), &detail_url(id), MAX_RESPONSE)
+    }
+
     pub(super) fn fetch_cast(id: &str) -> Result<String, String> {
-        let html = crate::http::read_text(
-            &crate::http::public_client(),
-            &format!("{ORIGIN}/detail?series_id={id}"),
-            MAX_RESPONSE,
-        )?;
+        let html = fetch_detail(id)?;
         let cast = parse_cast(&html, id).ok_or("public series identity")?;
         nextjson::to_string(&cast).map_err(|_| "public cast encoding".into())
     }
 
-    pub(super) fn parse_cast(html: &str, id: &str) -> Option<Vec<PublicCastMember>> {
-        let json = router_data(html)?;
+    fn series_detail<'a>(json: &'a Value, id: &str) -> Option<&'a Value> {
         let series = json
             .get("loaderData")?
             .get("detail_page")?
             .get("seriesDetail")?;
-        if member(series, "series_id").as_str() != Some(id) {
+        (member(series, "series_id").as_str() == Some(id)).then_some(series)
+    }
+
+    pub(super) fn fetch_episodes(id: &str) -> Result<(String, Vec<String>), String> {
+        let html = fetch_detail(id)?;
+        parse_episodes(&html, id).ok_or_else(|| "public series has no complete episode list".into())
+    }
+
+    pub(super) fn parse_episodes(html: &str, id: &str) -> Option<(String, Vec<String>)> {
+        static JSON_LD: LazyLock<regex_lite::Regex> = LazyLock::new(|| {
+            regex_lite::Regex::new(r#"(?i)\stype\s*=\s*("application/ld\+json"|'application/ld\+json'|application/ld\+json(?:\s|$))"#)
+                .expect("valid JSON-LD attribute pattern")
+        });
+        let router = router_data(html)?;
+        let detail = series_detail(&router, id)?;
+        let ids = detail.get("vid_list")?.as_array()?;
+        if !(1..=MAX_EPISODES as usize).contains(&ids.len()) {
             return None;
         }
+        let mut unique = HashSet::with_capacity(ids.len());
+        let ids: Vec<_> = ids
+            .iter()
+            .map(|value| {
+                let id = value.as_str().filter(|id| valid_id(id) && id.len() >= 4)?;
+                unique.insert(id).then(|| id.to_owned())
+            })
+            .collect::<Option<_>>()?;
+
+        let url = detail_url(id);
+        let mut found = false;
+        for (attributes, contents) in scripts(html) {
+            if !JSON_LD.is_match(attributes) {
+                continue;
+            }
+            let Ok(doc) = nextjson::from_str::<Value>(contents.trim()) else {
+                continue;
+            };
+            let nodes = doc
+                .get("@graph")
+                .and_then(Value::as_array)
+                .or_else(|| doc.as_array())
+                .map_or_else(|| std::slice::from_ref(&doc), Vec::as_slice);
+            for node in nodes {
+                if member(node, "url").as_str() != Some(url.as_str())
+                    || !matches!(
+                        member(node, "@type").as_str(),
+                        Some("TVSeries" | "TVSeason")
+                    )
+                {
+                    continue;
+                }
+                let Some(count) = node.get("numberOfEpisodes") else {
+                    continue;
+                };
+                if count
+                    .as_number()
+                    .filter(|n| !n.is_f64())
+                    .and_then(|n| n.as_u64())
+                    != Some(ids.len() as u64)
+                {
+                    return None;
+                }
+                found = true;
+            }
+        }
+        found.then(|| (text(detail, "series_name").unwrap_or_default(), ids))
+    }
+
+    pub(super) fn parse_cast(html: &str, id: &str) -> Option<Vec<PublicCastMember>> {
+        let json = router_data(html)?;
+        let series = series_detail(&json, id)?;
         let mut ids = HashSet::new();
         Some(
             member(series, "celebrities")
@@ -590,6 +667,14 @@ mod official {
                 .collect(),
         )
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_public_episode_list(id: &str) -> Result<(String, Vec<String>), String> {
+    if !valid_id(id) {
+        return Err("invalid series ID".into());
+    }
+    official::fetch_episodes(id)
 }
 
 pub fn fetch_public_charts() -> Result<String, String> {
@@ -639,7 +724,7 @@ pub fn fetch_public_search(query: String, page: u32) -> Result<String, String> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::official::{parse_cast, parse_page, parse_search};
+    use super::official::{parse_cast, parse_episodes, parse_page, parse_search};
     use super::{PublicCharts, decode_public_charts};
 
     #[test]
@@ -735,5 +820,25 @@ mod tests {
         let decoded = decode_public_charts(json).unwrap();
         assert_eq!(decoded.titles[0].guest_keys.len(), 41);
         assert_eq!(decoded.titles[0].guest_keys.last().unwrap(), "41");
+    }
+
+    #[test]
+    fn public_episode_list_requires_complete_numeric_ids_for_the_requested_title() {
+        let html = r#"<script type = 'application/ld+json'>{"@graph":[
+          {"@type":"TVSeason","url":"https://hongguoduanju.com/detail?series_id=1234","numberOfEpisodes":2}
+        ]}</script><script>_ROUTER_DATA = {"loaderData":{"detail_page":{"seriesDetail":{
+          "series_id":"1234","series_name":"Public title","vid_list":["9007199254740992","9007199254740993"]
+        }}}};</script>"#;
+        let (title, ids) = parse_episodes(html, "1234").unwrap();
+        assert_eq!(title, "Public title");
+        assert_eq!(ids, ["9007199254740992", "9007199254740993"]);
+        assert!(parse_episodes(html, "1235").is_none());
+        for invalid in [
+            html.replace("numberOfEpisodes\":2", "numberOfEpisodes\":3"),
+            html.replace("9007199254740993", "9007199254740992"),
+            html.replace("9007199254740993", "v1_episode_alias"),
+        ] {
+            assert!(parse_episodes(&invalid, "1234").is_none());
+        }
     }
 }

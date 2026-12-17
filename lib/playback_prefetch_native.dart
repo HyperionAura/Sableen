@@ -62,7 +62,7 @@ class _BufferedMovie implements BufferedMedia {
   @override
   String get url => source.url;
   @override
-  Future<bool> fill(int percent) =>
+  Future<bool> fill(int percent, {bool warmup = false}) =>
       prefetchPlaybackBlock(url: url, directory: directory, percent: percent);
   @override
   Future<void> close() => closeCencPlayback(url: url);
@@ -136,29 +136,30 @@ class BufferedPlaylist implements BufferedMedia {
   }
 
   @override
-  Future<bool> fill(int percent) =>
-      _writing ??= _fill(percent).whenComplete(() => _writing = null);
+  Future<bool> fill(int percent, {bool warmup = false}) =>
+      _writing ??= _fill(percent, warmup).whenComplete(() => _writing = null);
 
-  Future<bool> _fill(int percent) async {
+  Future<bool> _fill(int percent, bool warmup) async {
     final target = _total * percent / 100;
     if (_closed || _full || _seconds >= target || _bytes >= _limit) return true;
     final index = _files.length;
+    final remaining = warmup ? min(_limit - _bytes, 4 << 20) : _limit - _bytes;
     final file = File('${_root.path}/$index.ts');
     final output = await file.open(mode: FileMode.write);
     var length = 0;
     var complete = false;
     try {
       final response = await _fetch(index);
-      if (response.contentLength > _limit - _bytes) {
-        _full = true;
+      if (response.contentLength > remaining) {
+        _full = !warmup;
         await response.listen(null).cancel();
-        return true;
+        return _full;
       }
       await for (final bytes in response.timeout(_timeout)) {
         if (_closed) return true;
-        if (_bytes + length + bytes.length > _limit) {
-          _full = true;
-          return true;
+        if (length + bytes.length > remaining) {
+          _full = !warmup;
+          return _full;
         }
         if (length == 0 && bytes.isNotEmpty && bytes.first != 0x47) {
           throw const FormatException('Invalid transport stream');
@@ -203,7 +204,11 @@ class BufferedPlaylist implements BufferedMedia {
     try {
       response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       final path = request.uri.path;
-      if (!path.startsWith(_path) ||
+      if (_closed ||
+          request.headers.host != InternetAddress.loopbackIPv4.address ||
+          request.headers.port != _server.port ||
+          request.uri.hasQuery ||
+          !path.startsWith(_path) ||
           !const {'GET', 'HEAD'}.contains(request.method)) {
         response.statusCode = HttpStatus.notFound;
         return;

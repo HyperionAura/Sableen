@@ -21,8 +21,8 @@ void main() {
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
   PaintingBinding.instance.imageCache
-    ..maximumSize = mobile ? 48 : 96
-    ..maximumSizeBytes = (mobile ? 16 : 24) << 20;
+    ..maximumSize = mobile ? 32 : 64
+    ..maximumSizeBytes = (mobile ? 12 : 24) << 20;
   runApp(const Sableen());
 }
 
@@ -32,7 +32,7 @@ class Sableen extends StatefulWidget {
   State<Sableen> createState() => _SableenState();
 }
 
-class _SableenState extends State<Sableen> {
+class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   late final disk = SharedPreferencesAsync();
   late final prefs = Preferences(disk);
   late final library = Library(disk);
@@ -46,8 +46,16 @@ class _SableenState extends State<Sableen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initialLink = _listenForHandoffs();
     unawaited(_load());
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    // PaintingBinding already evicts unused images. Keep live image keys so
+    // the visible posters don't get decoded twice during memory pressure.
+    library.trimMemory();
   }
 
   Future<void> _listenForHandoffs() async {
@@ -100,6 +108,7 @@ class _SableenState extends State<Sableen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_links?.cancel());
     handoffs.dispose();
     super.dispose();

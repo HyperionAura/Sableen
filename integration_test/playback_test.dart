@@ -15,6 +15,7 @@ import 'package:sableen/episode_media.dart';
 import 'package:sableen/episode_picker.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/hongguo_playback.dart';
+import 'package:sableen/hongguo_session.dart' show isHongguoIdentityLimited;
 import 'package:sableen/library.dart';
 import 'package:sableen/native_stream.dart' show systemMediaRoute;
 import 'package:sableen/offline.dart' hide prepareCencPlayback;
@@ -309,6 +310,8 @@ void main() {
       );
       final sessions = <String>[];
       final opened = <String>[];
+      final warmups = <String>[];
+      var warmupFailed = false;
       await tester.pumpWidget(
         MaterialApp(
           home: Theater(
@@ -317,6 +320,7 @@ void main() {
             initial: 0,
             openCenc: (episode, local, request) async {
               final clock = Stopwatch()..start();
+              if (request.warmup) warmups.add(episode.id);
               try {
                 final result = await prepareCencPlayback(
                   episode,
@@ -330,13 +334,15 @@ void main() {
                 );
                 return result;
               } catch (error) {
+                if (request.warmup) warmupFailed = true;
                 // The bridge can throw a String. Only log known status codes
                 // and transport categories, never source addresses or tokens.
-                final reason =
-                    error is String &&
-                        RegExp(
-                          r'^(?:Hongguo playback HTTP \d{3}|publisher range HTTP \d{3}|playback service code -?\d+|(?:playback|publisher|registration) request failed \([A-Za-z]+\))$',
-                        ).hasMatch(error)
+                final reason = isHongguoIdentityLimited(error)
+                    ? 'guest limit'
+                    : error is String &&
+                          RegExp(
+                            r'^(?:Hongguo playback HTTP \d{3}|publisher range HTTP \d{3}|playback service code -?\d+|(?:playback|publisher|registration) request failed \([A-Za-z]+\))$',
+                          ).hasMatch(error)
                     ? error
                     : error.runtimeType;
                 debugPrint(
@@ -371,6 +377,17 @@ void main() {
       );
       expect(sessions, hasLength(1));
       final duration = player.state.duration;
+      await until(
+        () =>
+            sessions.length > 1 ||
+            warmupFailed ||
+            player.state.position >= duration * .5,
+      );
+      expect(warmups, [series.episodes[1].id]);
+      expect(player.state.position, lessThan(duration * .5));
+      // The publisher can reject a speculative lookup. The staged request
+      // must then succeed and the same ordered sessions must still be reused.
+      expect(sessions, hasLength(warmupFailed ? 1 : 2));
       await player.seek(duration * .51);
       await until(() => opened.contains(series.episodes.last.id));
       expect(
@@ -413,6 +430,43 @@ void main() {
         'hwdec=${await native.getProperty('hwdec-current')}',
       );
       await until(() => player.state.position.inSeconds >= 3);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const ValueKey('center-playback'))),
+      );
+      await gesture.moveBy(const Offset(0, -30));
+      await gesture.moveBy(const Offset(0, -160));
+      await tester.pump();
+      expect(find.text('第3集'), findsOneWidget);
+      final swipe = Stopwatch()..start();
+      await gesture.up();
+      await until(
+        () =>
+            player.state.playlist.medias.firstOrNull?.uri == sessions[2] &&
+            player.state.position > Duration.zero &&
+            (player.state.width ?? 0) > 0 &&
+            !player.state.buffering,
+      );
+      swipe.stop();
+      expect(
+        tester.widget<Video>(find.byType(Video)).controller.player,
+        same(player),
+      );
+      expect(sessions, hasLength(series.episodes.length));
+      debugPrint(
+        'Prefetched swipe advanced in ${swipe.elapsedMilliseconds} ms',
+      );
+      binding.handleMemoryPressure();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(await _loopbackStatus(Uri.parse(sessions[3])), 404);
+      expect(await _loopbackStatus(Uri.parse(sessions[2])), 200);
+      await player.seek(player.state.duration * .55);
+      await until(
+        () =>
+            player.state.position >= player.state.duration * .57 &&
+            player.state.playing &&
+            !player.state.buffering,
+      );
+      expect(sessions, hasLength(series.episodes.length));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 600));
       for (final session in sessions) {
@@ -965,6 +1019,142 @@ void main() {
   }
   const cencFixture = String.fromEnvironment('SABLEEN_CENC_TEST_FILE');
   if (cencFixture.isNotEmpty) {
+    for (final crossTitle in [false, true]) {
+      testWidgets(
+        crossTitle
+            ? 'Native theater can swipe during an uncached title transition'
+            : 'Consecutive swipes skip a pending session without reopening it',
+        (tester) async {
+          final fixture = await _materializeFixture(cencFixture);
+          final size = await File(fixture).length();
+          final disk = _TestPreferences();
+          addTearDown(() => disk.clear(allowList: disk.keys));
+          final library = Library(disk);
+          final sessions = <String, Uri>{};
+          final requests = <String>[];
+          final release = Completer<void>();
+          PlaybackRequest? pending;
+          Episode file(int id) => Episode(
+            id: '$id',
+            title: '第$id集',
+            url: 'https://example.org/$id.mp4',
+            bytes: size,
+            durationMs: 1000,
+            listedMs: 1000,
+          );
+          final drama = Drama(
+            id: 'swipe-test',
+            title: '连续切集',
+            tags: const [],
+            episodes: [
+              file(1),
+              if (!crossTitle) ...[file(2), file(3)],
+            ],
+          );
+          if (crossTitle) {
+            final next = Drama(
+              id: 'next-title',
+              title: '自动换剧',
+              tags: const [],
+              episodes: [file(2), file(3)],
+            );
+            library.dramas = [drama, next];
+            library.byId = {drama.id: drama, next.id: next};
+          }
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Theater(
+                library: library,
+                drama: drama,
+                initial: 0,
+                openCenc: (file, _, request) async {
+                  requests.add(file.id);
+                  final url = await openCencPlayback(
+                    source: fixture,
+                    size: size,
+                    proxyRoute: 'DIRECT',
+                    keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
+                  );
+                  sessions[file.id] = Uri.parse(url);
+                  if (file.id == '2') {
+                    pending = request;
+                    await release.future;
+                  }
+                  return PlaybackSource(url);
+                },
+              ),
+            ),
+          );
+          Player currentPlayer() =>
+              tester.widget<Video>(find.byType(Video)).controller.player;
+          final player = currentPlayer();
+          // Exercise the cold path where no staged title exists at the credits.
+          if (crossTitle) binding.handleMemoryPressure();
+          await player.setRate(crossTitle ? .5 : .15);
+          Future<void> until(bool Function() ready) async {
+            final clock = Stopwatch()..start();
+            while (!ready()) {
+              if (clock.elapsed > const Duration(seconds: 12)) {
+                fail('Timed out after opening $requests');
+              }
+              await tester.pump(const Duration(milliseconds: 40));
+            }
+          }
+
+          Future<void> swipe() async {
+            await tester.drag(
+              find.byKey(const ValueKey('center-playback')),
+              const Offset(0, -180),
+            );
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+
+          try {
+            await until(() => pending != null);
+            if (crossTitle) {
+              expect(library.latest(drama.id)?.completed, isTrue);
+              await tester.pump();
+            } else {
+              expect(
+                player.state.playlist.medias.single.uri,
+                sessions['1'].toString(),
+              );
+              await swipe();
+            }
+            expect(pending!.active(), isTrue);
+            await swipe();
+            await until(
+              () =>
+                  sessions.containsKey('3') &&
+                  player.state.playlist.medias.firstOrNull?.uri ==
+                      sessions['3'].toString() &&
+                  player.state.width == 48 &&
+                  player.state.position > Duration.zero,
+            );
+            expect(pending!.active(), isFalse);
+            await player.pause();
+          } finally {
+            release.complete();
+          }
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(requests, ['1', '2', '3']);
+          expect(currentPlayer(), same(player));
+          expect(
+            player.state.playlist.medias.single.uri,
+            sessions['3'].toString(),
+          );
+          expect(library.history.any((entry) => entry.episode == '2'), isFalse);
+          expect(await _loopbackStatus(sessions['1']!), 404);
+          expect(await _loopbackStatus(sessions['2']!), 404);
+          expect(await _loopbackStatus(sessions['3']!), 200);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(await _loopbackStatus(sessions['3']!), 404);
+          await library.pendingWrites;
+        },
+      );
+    }
+
     testWidgets('Native theater decodes CENC through loopback', (tester) async {
       final fixture = await _materializeFixture(cencFixture);
       final size = await File(fixture).length();
@@ -1160,8 +1350,10 @@ void main() {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
         var requests = 0;
+        var keptAlive = false;
         server.listen((request) {
           requests++;
+          keptAlive |= request.persistentConnection;
         });
         final silent = 'http://127.0.0.1:${server.port}/silent.mp4';
         final fixture = await _materializeFixture(cencFixture);
@@ -1226,6 +1418,9 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
         }
         expect(requests, greaterThan(0));
+        // A truncated MP4 response must reach EOF when the proxy drops its
+        // writer, even if the decoder still expects more bytes.
+        expect(keptAlive, isFalse);
         expect(opens, 3);
         expect(player.state.rate, 1.25);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1235,6 +1430,73 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
   }
+  testWidgets('Swiping during a retry abandons a stalled resume', (
+    tester,
+  ) async {
+    final opens = <String>[];
+    final release = Completer<void>();
+    PlaybackRequest? retry;
+    final library = Library(_TestPreferences());
+    addTearDown(library.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Theater(
+          library: library,
+          drama: const Drama(
+            id: 'interrupted',
+            title: '断点续播',
+            tags: [],
+            episodes: [
+              Episode(id: '11111', title: '第一集', url: ''),
+              Episode(id: '22222', title: '第二集', url: ''),
+            ],
+          ),
+          initial: 0,
+          initialPositionMs: 27000,
+          openCenc: (episode, _, request) async {
+            opens.add(episode.id);
+            if (opens.length == 1) throw const SocketException('Interrupted');
+            if (episode.id == '11111') {
+              retry = request;
+              await release.future;
+            }
+            throw UnsupportedError('No media');
+          },
+        ),
+      ),
+    );
+    final clock = Stopwatch()..start();
+    Future<void> waitUntil(bool Function() ready) async {
+      while (!ready()) {
+        if (clock.elapsed > const Duration(seconds: 8)) {
+          fail('Retry navigation timed out after $opens');
+        }
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+    }
+
+    try {
+      await waitUntil(() => retry != null);
+      await tester.pump();
+      expect(find.text('0:27 / --:--'), findsOneWidget);
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      expect(slider.value, 0);
+      expect(slider.onChanged, isNull);
+      await tester.drag(
+        find.byKey(const ValueKey('center-playback')),
+        const Offset(0, -180),
+      );
+      await waitUntil(() => opens.last == '22222');
+      expect(retry!.active(), isFalse);
+    } finally {
+      release.complete();
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(opens, ['11111', '11111', '22222']);
+    expect(library.history, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
   testWidgets(
     'Native theater cancels pending retries on pause, episode change and exit',
     (tester) async {

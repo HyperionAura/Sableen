@@ -5,6 +5,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 final hongguoOrigin = Uri.https('api5-normal-sinfonlinea.fqnovel.com', '/');
 final hongguoSession = HongguoSession(SharedPreferencesAsync());
 
+bool isHongguoIdentityLimited(Object error) {
+  if (error is! String) return false;
+  if (error.startsWith('EMPTY_RESPONSE:') ||
+      error.startsWith('RATE_LIMIT_COOLDOWN:')) {
+    return true;
+  }
+  return error.startsWith('BUSINESS_REJECTED 110001:') ||
+      error.startsWith('BUSINESS_REJECTED 263175:') ||
+      error.startsWith('BUSINESS_REJECTED 263176:');
+}
+
 /// Only the first request needs to establish the guest installation. Once it
 /// exists, unrelated reads can run concurrently without rewriting it to disk.
 class HongguoSession {

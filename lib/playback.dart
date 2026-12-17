@@ -15,6 +15,7 @@ import 'episode_picker.dart';
 import 'episode_swipe.dart';
 import 'favorite_button.dart';
 import 'handoff_sheet.dart';
+import 'hongguo_session.dart';
 import 'playback_handoff.dart';
 import 'startup_recommendations.dart';
 import 'library.dart';
@@ -28,6 +29,7 @@ import 'playback_prefetch_web.dart'
 import 'playback_shortcuts.dart';
 import 'playback_source.dart';
 import 'playback_stall.dart';
+import 'playback_feedback.dart';
 import 'playback_window.dart';
 import 'preferences.dart';
 import 'src/rust/api/library.dart';
@@ -112,6 +114,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool choosingEpisode = false;
   DanmakuSettings danmaku = const DanmakuSettings();
   BufferedMedia? buffered;
+  bool _prefetchSuspended = false;
+  bool _showOpeningPoster = false;
+  bool _canSkipOpening = false;
+  EpisodeChoice? _premiere;
+  EpisodeChoice? _following;
   late final prefetch = PlaybackPrefetch(
     resolve: widget.library.followingEpisode,
     prepare: (file, request) =>
@@ -623,6 +630,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
 
   bool _canPrefetch() {
     if (closed ||
+        _prefetchSuspended ||
         !mediaOpened ||
         opening ||
         background ||
@@ -634,6 +642,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         dragging != null ||
         switchingQuality ||
         widget.preferOffline ||
+        cencSource?.preview == true ||
         !(episode.isFullLength || episode.needsHongguoAppStream)) {
       return false;
     }
@@ -681,7 +690,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     mediaOpened = false;
     awaitingNetworkStart = false;
     needsStreamingWorker = false;
-    failed = false;
     completed = false;
     advancePending = false;
     dragging = null;
@@ -692,7 +700,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     index = next;
     episode = file ?? drama.episodes[index];
-    if (existing != (drama.id, episode.id)) {
+    final changedEpisode = existing != (drama.id, episode.id);
+    _canSkipOpening = changedEpisode || recovering || failed;
+    failed = false;
+    // MediaCodec may clear the surface as soon as the old track stops.
+    // Reuse the cover during a switch, keeping the delay for the spinner.
+    _showOpeningPoster = revision == 1 || changedEpisode;
+    _premiere = _recommendationIntro
+        ? widget.recommendations?.after(drama)
+        : null;
+    final following = drama.nextEpisodeIndex(index);
+    _following = following == null ? null : (season: drama, index: following);
+    if (changedEpisode) {
+      _prefetchSuspended = false;
       danmaku = danmaku.withCues(const []);
     }
     pendingStart = null;
@@ -764,24 +784,35 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         if (!current()) return;
       }
       final stored = widget.library.latest(drama.id, episode.id);
-      final prior =
-          stored != null &&
-              !episode.replacesShorterCut(stored, localFile: local != null) &&
-              !episode.hasLongerHistory(stored, localFile: local != null)
-          ? stored
-          : null;
-      previous =
-          resumeMs ?? (prior == null || prior.completed ? 0 : prior.positionMs);
-      watched = prior?.watchedMs ?? 0;
-      watchedSinceSave = false;
-      timeline.value = previous;
+      void restorePosition({bool preview = false}) {
+        final shortSource = local != null || preview;
+        final prior =
+            stored != null &&
+                !episode.replacesShorterCut(stored, localFile: shortSource) &&
+                !episode.hasLongerHistory(stored, localFile: shortSource)
+            ? stored
+            : null;
+        previous =
+            resumeMs ??
+            (prior == null || prior.completed ? 0 : prior.positionMs);
+        if (preview && previous >= episode.durationMs!) previous = 0;
+        watched = prior?.watchedMs ?? 0;
+        watchedSinceSave = false;
+        timeline.value = previous;
+      }
+
+      restorePosition();
       final cenc = buffered != null
           ? buffered!.source
           : replacement ??
                 await widget.openCenc(
                   episode,
                   local,
-                  PlaybackRequest(current, shortEdge: preferredShortEdge),
+                  PlaybackRequest(
+                    current,
+                    shortEdge: preferredShortEdge,
+                    allowPreview: true,
+                  ),
                 );
       if (!current()) {
         if (cenc != null && replacement == null) {
@@ -790,6 +821,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         return;
       }
       cencSource = cenc;
+      if (cenc?.preview == true) restorePosition(preview: true);
       final surfaceReady =
           directOutput &&
           await prepareAndroidSurface(player, cenc, local, current);
@@ -856,7 +888,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         retryable:
             !needsStreamingWorker &&
             error is! FormatException &&
-            error is! UnsupportedError,
+            error is! UnsupportedError &&
+            !isHongguoIdentityLimited(error),
       );
     }
     if (!current()) return;
@@ -874,10 +907,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   }
 
   EpisodeChoice? _adjacentEpisode(int offset) {
-    final next = offset > 0
-        ? drama.nextEpisodeIndex(index)
-        : drama.previousEpisodeIndex(index);
-    if (next != null) return (season: drama, index: next);
+    if (offset > 0) {
+      if (_following != null) return _following;
+    } else {
+      final previous = drama.previousEpisodeIndex(index);
+      if (previous != null) return (season: drama, index: previous);
+    }
     final atBoundary = offset > 0
         ? drama.endsSeasonAt(index)
         : drama.startsSeasonAt(index);
@@ -888,8 +923,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     return first == null ? null : (season: season, index: first);
   }
 
-  bool get _canChangeEpisode =>
-      !opening &&
+  bool get _canNavigate =>
       !choosingNext &&
       !choosingEpisode &&
       !seeking &&
@@ -897,6 +931,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       !closed &&
       !background &&
       !smallWindow;
+
+  bool get _canChangeEpisode => !opening && _canNavigate;
+
+  // A slow retry or advance must not trap the viewer in an episode. Picker
+  // and quality changes still require the selected file to finish opening.
+  bool get _canStepEpisode => (!opening || _canSkipOpening) && _canNavigate;
 
   Future<void> _advance() async {
     if (closed ||
@@ -914,7 +954,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     advancePending = false;
     if (!episode.isFullLength &&
-        (!episode.playsHongguoApp || localSource != null)) {
+        (!episode.playsHongguoApp ||
+            localSource != null ||
+            cencSource?.preview == true)) {
       _reveal();
       return;
     }
@@ -936,8 +978,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         revision == openRevision &&
         !background &&
         routeCurrent;
+    EpisodeChoice? choice;
     try {
-      final choice = await widget.library.followingEpisode(
+      choice = await widget.library.followingEpisode(
         (season: drama, index: index),
         playedInSession,
         active,
@@ -948,35 +991,43 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         }
         return;
       }
-      if (choice != null) {
-        await _open(choice.index, series: choice.season, automatic: true);
-        return;
-      }
     } catch (error) {
-      if (kDebugMode) debugPrint('Playlist selection failed: $error');
+      if (kDebugMode) {
+        debugPrint('Playlist selection failed: ${error.runtimeType}');
+      }
     } finally {
+      // Once the next title is known, swipes can supersede its media lookup.
       choosingNext = false;
       _update();
     }
-    _reveal();
+    if (choice != null) {
+      await _open(choice.index, series: choice.season, automatic: true);
+    } else {
+      _reveal();
+    }
   }
 
-  bool get _canSkipRecommendation =>
-      _recommendationIntro &&
-      !closed &&
-      !background &&
-      !smallWindow &&
-      !choosingEpisode &&
-      !seeking &&
-      dragging == null &&
-      !choosingNext;
+  bool get _canSkipRecommendation => _recommendationIntro && _canNavigate;
 
   EpisodeChoice? get _nextRecommendation =>
-      _canSkipRecommendation ? widget.recommendations?.after(drama) : null;
+      _canSkipRecommendation ? _premiere : null;
 
-  bool _canStep(int offset) =>
-      offset > 0 && _nextRecommendation != null ||
-      _canChangeEpisode && _adjacentEpisode(offset) != null;
+  SwipePreview? _stepPreview(int offset) {
+    final premiere = offset > 0 ? _nextRecommendation : null;
+    final target =
+        premiere ?? (_canStepEpisode ? _adjacentEpisode(offset) : null);
+    if (target == null) return null;
+    final file = target.season.episodes[target.index];
+    return (
+      series: target.season.id,
+      episode: file.id,
+      label: premiere != null
+          ? target.season.title
+          : target.season.id == drama.id
+          ? file.title
+          : '${target.season.title} · ${file.title}',
+    );
+  }
 
   bool _stepEpisode(int offset) {
     if ((offset > 0 ? _nextRecommendation : null) case final target?) {
@@ -991,7 +1042,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       );
       return true;
     }
-    if (!_canChangeEpisode) return false;
+    if (!_canStepEpisode) return false;
     if (_adjacentEpisode(offset) case final target?) {
       selectionFeedback();
       unawaited(_open(target.index, series: target.season));
@@ -1083,17 +1134,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
 
   bool _matchesDuration(int duration) =>
       duration > 0 &&
-      (!episode.isFullLength || (duration - episode.durationMs!).abs() <= 1000);
+      (!(episode.isFullLength || cencSource?.preview == true) ||
+          (duration - episode.durationMs!).abs() <= 1000);
 
   void _position(Duration position) {
     if (closed || opening || seeking || background || !mediaOpened) return;
     final ms = position.inMilliseconds, now = elapsed.elapsedMilliseconds;
     if (ms > 0 && awaitingNetworkStart) {
       awaitingNetworkStart = false;
-      if (widget.recommendations != null) {
-        _scheduleControls();
-        _update();
-      }
+      _scheduleControls();
+      _update();
     }
     if (_recommendationIntro &&
         ms >= StartupRecommendations.introLimit.inMilliseconds &&
@@ -1102,7 +1152,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       _update();
     }
     final duration = player.state.duration.inMilliseconds;
-    if (episode.isFullLength && duration > 0 && !_matchesDuration(duration)) {
+    if (duration > 0 && !_matchesDuration(duration)) {
       _recover(retryable: false);
       return;
     }
@@ -1146,7 +1196,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         (timeline.value - ms).abs() >= (comments ? 125 : 250)) {
       timeline.value = ms;
     }
-    if (advancing) prefetch.update(ms, duration);
+    if (advancing && !_prefetchSuspended) {
+      final premiere = _nextRecommendation;
+      final warmup =
+          !kIsWeb && math.min(ms, now) >= (premiere == null ? 3000 : 800);
+      prefetch.update(
+        ms,
+        duration,
+        swipe: warmup ? premiere ?? _following : null,
+      );
+    }
     if (now - lastWrite >= 10000) {
       _save();
       lastWrite = now;
@@ -1163,7 +1222,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     final prior = widget.library.latest(drama.id, episode.id);
     if (prior != null &&
-        episode.hasLongerHistory(prior, localFile: localSource != null)) {
+        episode.hasLongerHistory(
+          prior,
+          localFile: localSource != null || cencSource?.preview == true,
+        )) {
       return;
     }
     final position = (completed ? duration : previous).clamp(0, duration);
@@ -1215,6 +1277,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (next == requested) return;
     requested = next;
     unawaited(displayChannel.invokeMethod<void>('cadence', next));
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    // Keep the decoder and its current source alive. Wait until a new episode
+    // before spending memory on another speculative session.
+    _prefetchSuspended = true;
+    prefetch.cancel();
   }
 
   @override
@@ -1311,7 +1381,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           closeCencPlayback(url: url),
       ]);
     } catch (error) {
-      if (kDebugMode) debugPrint('Playback teardown failed: $error');
+      if (kDebugMode) {
+        debugPrint('Playback teardown failed: ${error.runtimeType}');
+      }
     } finally {
       releaseOfflinePath(file);
     }
@@ -1349,16 +1421,28 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           child: ValueListenableBuilder(
             valueListenable: timeline,
             builder: (context, position, _) {
-              final duration = player.state.duration.inMilliseconds;
-              final value = (dragging ?? position.toDouble()).clamp(
-                0.0,
-                math.max(1, duration).toDouble(),
-              );
+              final duration = opening
+                  ? 0
+                  : player.state.duration.inMilliseconds;
+              final bufferedMs = player.state.buffer.inMilliseconds;
+              // A resume position can arrive before the new duration. Keep
+              // the disabled slider at the start until it has a real scale.
+              final value = duration > 0
+                  ? (dragging ?? position.toDouble()).clamp(
+                      0.0,
+                      duration.toDouble(),
+                    )
+                  : 0.0;
               final seekBar = SliderTheme(
                 data: SliderTheme.of(context).copyWith(trackHeight: 6),
                 child: Slider(
                   value: value,
                   max: math.max(1, duration).toDouble(),
+                  secondaryTrackValue: bufferedMs > value && duration > 0
+                      ? math.min(bufferedMs, duration).toDouble()
+                      : null,
+                  secondaryActiveColor: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: .48),
                   semanticFormatterCallback: (v) => playbackClock(v.round()),
                   onChangeStart: (v) {
                     dragging = v;
@@ -1378,7 +1462,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                 ),
               );
               final clock = Text(
-                '${playbackClock(value.round())} / ${playbackClock(duration)}',
+                duration > 0
+                    ? '${playbackClock(value.round())} / ${playbackClock(duration)}'
+                    : '${playbackClock(position)} / --:--',
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   color: portrait && !MediaQuery.highContrastOf(context)
                       ? Colors.white
@@ -1430,16 +1516,34 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         ? () => _selectQuality(rotate)
         : null;
     final count = drama.episodeCount;
-    final episodeLabel = count == null
-        ? episode.title
-        : '${episode.title} · 共 $count 集';
-    final loadingPoster =
-        widget.recommendations != null &&
-            !smallWindow &&
-            !failed &&
-            (opening || awaitingNetworkStart)
-        ? widget.library.posters[drama.id]
+    final episodeLabel = [
+      episode.title,
+      if (count != null) '共 $count 集',
+      if (cencSource?.preview == true) context.zh('预览', '預覽'),
+    ].join(' · ');
+    final waiting = retryPending
+        ? context.zh('正在重新加载', '正在重新載入')
+        : choosingNext
+        ? context.zh('正在准备续播', '正在準備續播')
+        : failed
+        ? null
+        : opening || awaitingNetworkStart
+        ? context.zh('正在打开视频', '正在開啟影片')
+        : player.state.buffering && (playing || seeking)
+        ? context.zh('正在缓冲', '正在緩衝')
         : null;
+    ImageProvider? loadingPoster;
+    if (!smallWindow && !failed && (opening || awaitingNetworkStart)) {
+      if (drama.id == widget.drama.id) loadingPoster = widget.poster;
+      if (widget.library.posters[drama.id] case final asset?) {
+        loadingPoster ??= ResizeImage(
+          AssetImage(asset),
+          width: 480,
+          height: 720,
+          policy: ResizeImagePolicy.fit,
+        );
+      }
+    }
     final theater = PlaybackViewport(
       pane: pane,
       rotated: rotate,
@@ -1451,8 +1555,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             if (!smallWindow && event.delta != Offset.zero) _reveal();
           },
           child: EpisodeSwipe(
-            enabled: _canChangeEpisode || _canSkipRecommendation,
-            canStep: _canStep,
+            enabled: _canStepEpisode || _canSkipRecommendation,
+            preview: _stepPreview,
             onStep: _stepEpisode,
             picture: Stack(
               fit: StackFit.expand,
@@ -1469,14 +1573,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                if (loadingPoster != null)
-                  Image.asset(
-                    loadingPoster,
-                    fit: BoxFit.contain,
-                    alignment: alignment,
-                    cacheWidth: 480,
-                    excludeFromSemantics: true,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                if (!smallWindow)
+                  PlaybackWait(
+                    key: ValueKey(openRevision),
+                    label: waiting,
+                    poster: loadingPoster,
+                    showPosterImmediately: _showOpeningPoster,
                   ),
               ],
             ),
@@ -1552,28 +1654,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  if (retryPending ||
-                      choosingNext ||
-                      !failed &&
-                          (opening ||
-                              player.state.buffering &&
-                                  (playing || awaitingNetworkStart || seeking)))
-                    IgnorePointer(
-                      child: Center(
-                        child: Semantics(
-                          label: retryPending
-                              ? context.zh('正在重新加载', '正在重新載入')
-                              : choosingNext
-                              ? context.zh('正在准备续播', '正在準備續播')
-                              : opening
-                              ? context.zh('正在打开视频', '正在開啟影片')
-                              : context.zh('正在缓冲', '正在緩衝'),
-                          child: TheaterMotion.reduced(context)
-                              ? const Icon(Icons.hourglass_top_rounded)
-                              : const CircularProgressIndicator(),
-                        ),
-                      ),
-                    ),
                   if (failed && !retryPending)
                     Center(
                       child: Column(
@@ -1817,7 +1897,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                           tooltip: context.zh('上一集', '上一集'),
                           icon: const Icon(Icons.skip_previous_rounded),
                           onPressed:
-                              _canChangeEpisode && _adjacentEpisode(-1) != null
+                              _canStepEpisode && _adjacentEpisode(-1) != null
                               ? () => _stepEpisode(-1)
                               : null,
                         ),
@@ -1826,7 +1906,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               ? context.zh('下一集', '下一集')
                               : context.zh('下一部推荐', '下一部推薦'),
                           icon: const Icon(Icons.skip_next_rounded),
-                          onPressed: _canStep(1) ? () => _stepEpisode(1) : null,
+                          onPressed: _stepPreview(1) != null
+                              ? () => _stepEpisode(1)
+                              : null,
                         ),
                       ],
                       Tooltip(

@@ -237,6 +237,177 @@ void main() {
   final api = _DiscoveryApi();
   setUpAll(() => RustLib.initMock(api: api));
 
+  testWidgets(
+    'Returning to the theater keeps its ranking and reselecting scrolls to top',
+    (tester) async {
+      final disk = _Disk();
+      final library = Library(disk);
+      final titles = [
+        for (var i = 0; i < 24; i++)
+          Drama(
+            id: 'scroll-$i',
+            title: '剧目 $i',
+            tags: const [],
+            episodes: const [],
+          ),
+      ];
+      library.dramas = titles;
+      library.byId = {for (final title in titles) title.id: title};
+      library.publishers = {
+        for (final title in titles) title.id: Publisher.hongguo,
+      };
+      final preferences = Preferences(disk);
+      addTearDown(library.dispose);
+      addTearDown(preferences.dispose);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Home(library: library, preferences: preferences),
+        ),
+      );
+      await tester.pumpAndSettle();
+      ScrollPosition catalogPosition() => tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!
+          .position;
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(catalogPosition().pixels, greaterThan(0));
+
+      final rankings = api.rankings.length;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(api.rankings.length, rankings);
+
+      final navigation = find.byType(TheaterNavigation);
+      await tester.tap(
+        find.descendant(of: navigation, matching: find.text('剧场')),
+      );
+      await tester.pumpAndSettle();
+      expect(catalogPosition().pixels, 0);
+
+      await tester.tap(
+        find.descendant(of: navigation, matching: find.text('历史纪录')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: navigation, matching: find.text('剧场')),
+      );
+      await tester.pumpAndSettle();
+      expect(api.rankings.length, rankings);
+      expect(catalogPosition().pixels, 0);
+    },
+  );
+
+  testWidgets('History shows and opens only the latest episode per title', (
+    tester,
+  ) async {
+    const drama = Drama(
+      id: 'watch',
+      title: '续播测试',
+      tags: [],
+      episodes: [
+        Episode(id: '10000', title: '第1集', url: ''),
+        Episode(id: '10001', title: '第2集', url: ''),
+      ],
+    );
+    const finished = Progress(
+      drama: 'watch',
+      episode: '10000',
+      positionMs: 90000,
+      durationMs: 90000,
+      watchedMs: 90000,
+      updated: 1,
+      completed: true,
+    );
+    const ongoing = Progress(
+      drama: 'watch',
+      episode: '10001',
+      positionMs: 65000,
+      durationMs: 130000,
+      watchedMs: 65000,
+      updated: 2,
+      completed: false,
+    );
+    final library = Library(_Disk())..history = const [ongoing, finished];
+    addTearDown(library.dispose);
+    final selections = <Episode?>[];
+    Future<void> show({required bool history, required int columns}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 320,
+                child: CustomScrollView(
+                  slivers: [
+                    DramaShelf(
+                      library: library,
+                      titles: const [drama],
+                      columns: columns,
+                      history: history,
+                      emptyText: '',
+                      onOpen: (_, _, episode) => selections.add(episode),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    LinearProgressIndicator progress() =>
+        tester.widget(find.byType(LinearProgressIndicator));
+    await show(history: true, columns: 2);
+    expect(find.text('第2集 · 1:05'), findsOneWidget);
+    expect(progress().value, .5);
+    expect(progress().semanticsValue, '50%');
+    await tester.tap(find.byKey(const ValueKey('watch')));
+    await show(history: false, columns: 1);
+    expect(progress().value, .5);
+    expect(find.text('第2集 · 1:05'), findsNothing);
+    library.history = const [finished];
+    await show(history: true, columns: 1);
+    expect(find.text('第1集 · 已看完'), findsOneWidget);
+    expect(progress().value, 1);
+    await tester.tap(find.byKey(const ValueKey('watch')));
+    expect(selections, [drama.episodes.last, null]);
+    await show(history: false, columns: 2);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  test('Memory trim keeps the catalog and history intact', () {
+    final library = Library(_Disk());
+    const title = Drama(
+      id: 'trim',
+      title: '剧目',
+      tags: [],
+      episodes: [Episode(id: '10000', title: '第1集', url: '')],
+    );
+    library.dramas = const [title];
+    library.byId = const {'trim': title};
+    library.publishers = const {'trim': Publisher.hongguo};
+    library.history = const [
+      Progress(
+        drama: 'trim',
+        episode: '10000',
+        positionMs: 1,
+        durationMs: 2,
+        watchedMs: 1,
+        updated: 1,
+        completed: false,
+      ),
+    ];
+    library.trimMemory();
+    expect(library.byId['trim'], same(title));
+    expect(library.history.single.episode, '10000');
+  });
+
   test('Concurrent episode-list requests coalesce and long sessions release old lists', () async {
     final pending = Completer<Drama>();
     var requests = 0;
@@ -269,6 +440,37 @@ void main() {
       library.byId.values.where((d) => d.episodes.isNotEmpty).length,
       maxCachedSeries,
     );
+  });
+
+  test('An unavailable episode refresh preserves the cached list', () async {
+    const cached = Drama(
+      id: '7706110640078736408',
+      title: '缓存剧目',
+      tags: [],
+      episodeCount: 1,
+      publishedIds: ['7706112726304558105'],
+      episodes: [Episode(id: '7706112726304558105', title: '第1集', url: '')],
+    );
+    const cooldown = 'RATE_LIMIT_COOLDOWN: retry in 60 seconds';
+    var calls = 0;
+    final library = Library(
+      _Disk(),
+      seriesLoader: (_) async {
+        calls++;
+        throw cooldown;
+      },
+    )..adopt(cached);
+
+    await expectLater(library.loadSeries(cached), throwsA(cooldown));
+    expect(library.byId[cached.id], same(cached));
+    expect(calls, 1);
+    await expectLater(
+      library.loadSeries(
+        const Drama(id: '1111', title: '新剧', tags: [], episodes: []),
+      ),
+      throwsA(cooldown),
+    );
+    expect(calls, 2);
   });
 
   testWidgets(
@@ -1154,6 +1356,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('我的收藏'));
+    await tester.pumpAndSettle();
+    final title = tester.getRect(find.text('我的收藏'));
+    final handoff = tester.getRect(find.byTooltip('接力续看'));
+    expect(title.bottom, lessThanOrEqualTo(handoff.top));
+    expect(find.byTooltip('退出收藏').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.text('设置'));

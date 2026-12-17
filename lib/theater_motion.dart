@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 abstract final class TheaterMotion {
   static bool reduced(BuildContext context) =>
-      MediaQuery.maybeOf(context)?.disableAnimations == true ||
+      MediaQuery.maybeDisableAnimationsOf(context) == true ||
       WidgetsBinding
           .instance
           .platformDispatcher

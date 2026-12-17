@@ -1,32 +1,43 @@
 //! Anonymous device registration and playback resolution.
 
+use super::cooldown::{Cooldown, DeviceCooldown};
 use super::playback::{self, MAX_MEDIA};
 use super::profile::Profile;
 use super::sign;
 use super::spade;
 use super::tt;
+use crate::api::discovery::fetch_public_episode_list;
 use crate::api::hongguo::HongguoMedia;
 use crate::api::library::valid_address;
-use crate::http::{RangeRedirect, api_clients, can_try_mirror, request_range, routed_clients_with};
+use crate::http::{
+    RangeRedirect, RangeRequest, api_clients, can_try_mirror, request_range, routed_clients_with,
+};
 use courierust::courierust_body::Body;
 use courierust::courierust_http::header::HeaderName;
 use courierust::courierust_http::response::Response;
-use flate2::Compression;
 use flate2::read::MultiGzDecoder;
-use flate2::write::GzEncoder;
-use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use nextjson::Value;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const API_ORIGIN: &str = "https://api5-normal-sinfonlinea.fqnovel.com";
 const REGISTER_ORIGIN: &str = "https://log5-applog-lq.fqnovel.com";
-const PLAYBACK_PATH: &str = "/novel/player/multi_video_model/player/v1";
+const TAB_ORIGINS: [&str; 3] = [
+    "https://api5-normal-sinfonlineb.fqnovel.com",
+    "https://api5-normal-hl.fqnovel.com",
+    "https://api5-normal-lf.fqnovel.com",
+];
+const TAB_PATH: &str = "/reading/bookapi/video_tab/multi_video_model/v1/";
 const SERIES_PATH: &str = "/novel/player/video_detail/v1/";
 const REGISTER_PATH: &str = "/service/2/device_register/";
 const MAX_API_BODY: usize = 8 << 20;
-const DEVICE_ATTEMPTS: usize = 3;
+const MAX_EPISODES: u32 = 2000;
+static PLAYBACK_COOLDOWN: DeviceCooldown = DeviceCooldown::new();
+static SERIES_COOLDOWN: Cooldown = Cooldown::new();
+static REGISTRATION_COOLDOWN: Cooldown = Cooldown::new();
 
 struct Pending {
     url: String,
@@ -49,107 +60,107 @@ pub struct SeriesEpisode {
 }
 
 pub struct SeriesInfo {
-    pub profile: Profile,
+    pub profile_json: String,
     pub id: String,
     pub title: String,
     pub episode_count: u32,
     pub episodes: Vec<SeriesEpisode>,
 }
 
-/// Resolves one episode and keeps the derived key in Rust.
-///
-/// An empty playback body or a device-rejection status rotates the anonymous
-/// installation, up to two fresh devices. A malformed model or a transport
-/// failure is returned immediately; repeating it would only spend identities.
 fn resolve(
     profile_json: &str,
     episode_id: &str,
     route: &str,
 ) -> Result<(Profile, playback::Playback), String> {
-    if !(4..=25).contains(&episode_id.len()) || !episode_id.bytes().all(|b| b.is_ascii_digit()) {
+    if !valid_id(episode_id) {
         return Err("invalid Hongguo episode id".into());
     }
-    let mut profile = Profile::from_json(profile_json)?;
-    let mut last = String::new();
-    for attempt in 0..DEVICE_ATTEMPTS {
-        if !profile.registered() || profile.ttreq.is_empty() {
-            register(&mut profile, route)?;
-        }
-        match playback(&profile, episode_id, route) {
-            Ok(raw) => return Ok((profile, playback::parse(&raw, episode_id)?)),
-            Err(Failure::Other(error)) => return Err(error),
-            Err(Failure::Empty) if attempt + 1 < DEVICE_ATTEMPTS => {
-                last = "the service returned an empty playback model".into();
-                reset(&mut profile)?;
-            }
-            Err(Failure::Rejected) if attempt + 1 < DEVICE_ATTEMPTS => {
-                last = "the service rejected the anonymous device".into();
-                reset(&mut profile)?;
-            }
-            Err(Failure::Empty) => {
-                return Err(last_or(
-                    &last,
-                    "the service returned an empty playback model",
-                ));
-            }
-            Err(Failure::Rejected) => {
-                return Err(last_or(&last, "the service rejected the anonymous device"));
-            }
-        }
-    }
-    Err(last_or(&last, "Hongguo playback is unavailable"))
+    let profile = guest_profile(profile_json, route)?;
+    let device = device_key(&profile);
+    PLAYBACK_COOLDOWN.check(&device)?;
+    let model = playback(&profile, &device, episode_id, route)?;
+    Ok((profile, model))
 }
 
-/// Loads a complete episode list through the anonymous player detail API.
-/// This is the source of truth for titles whose local catalogs only carry
-/// guest page keys. A successful call returns the refreshed profile so the
-/// caller can persist the same guest installation.
+/// Loads a complete numeric episode list from the website or the App detail API.
 pub fn series(profile_json: &str, series_id: &str, route: &str) -> Result<SeriesInfo, String> {
-    if !(4..=30).contains(&series_id.len()) || !series_id.bytes().all(|b| b.is_ascii_digit()) {
+    load_series(profile_json, series_id, fetch_public_episode_list, || {
+        SERIES_COOLDOWN.check()?;
+        let profile = guest_profile(profile_json, route)?;
+        let raw = retry_series_response(&profile, &SERIES_COOLDOWN, |profile| {
+            series_request(profile, series_id, route)
+        })?;
+        Ok((parse_series(&raw, series_id)?, profile.to_json()?))
+    })
+}
+
+fn load_series(
+    profile_json: &str,
+    series_id: &str,
+    public: impl FnOnce(&str) -> Result<(String, Vec<String>), String>,
+    app: impl FnOnce() -> Result<(ParsedSeries, String), String>,
+) -> Result<SeriesInfo, String> {
+    if !valid_id(series_id) {
         return Err("invalid Hongguo series id".into());
     }
-    let mut profile = Profile::from_json(profile_json)?;
-    let mut last = String::new();
-    for attempt in 0..DEVICE_ATTEMPTS {
-        if !profile.registered() || profile.ttreq.is_empty() {
-            register(&mut profile, route)?;
+    let (title, episodes, profile_json) = match public(series_id) {
+        Ok((title, ids)) => {
+            let episodes = ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| {
+                    let number = index as u32 + 1;
+                    SeriesEpisode {
+                        id,
+                        number,
+                        title: format!("第{number}集"),
+                        duration_ms: 0,
+                        playable: true,
+                    }
+                })
+                .collect();
+            (title, episodes, profile_json.to_owned())
         }
-        match series_request(&profile, series_id, route) {
-            Ok(raw) => {
-                let parsed = parse_series(&raw, series_id)?;
-                return Ok(SeriesInfo {
-                    profile,
-                    id: parsed.id,
-                    title: parsed.title,
-                    episode_count: parsed.episode_count,
-                    episodes: parsed.episodes,
-                });
-            }
-            Err(Failure::Other(error)) => return Err(error),
-            Err(Failure::Empty) if attempt + 1 < DEVICE_ATTEMPTS => {
-                last = "the service returned an empty series model".into();
-                reset(&mut profile)?;
-            }
-            Err(Failure::Rejected) if attempt + 1 < DEVICE_ATTEMPTS => {
-                last = "the service rejected the anonymous device".into();
-                reset(&mut profile)?;
-            }
-            Err(Failure::Empty) => {
-                return Err(last_or(&last, "the service returned an empty series model"));
-            }
-            Err(Failure::Rejected) => {
-                return Err(last_or(&last, "the service rejected the anonymous device"));
-            }
+        Err(_) => {
+            let (parsed, profile_json) = app()?;
+            (parsed.title, parsed.episodes, profile_json)
         }
-    }
-    Err(last_or(&last, "Hongguo series is unavailable"))
+    };
+    Ok(SeriesInfo {
+        profile_json,
+        id: series_id.to_owned(),
+        title,
+        episode_count: episodes.len() as u32,
+        episodes,
+    })
 }
 
 struct ParsedSeries {
-    id: String,
     title: String,
-    episode_count: u32,
     episodes: Vec<SeriesEpisode>,
+}
+
+fn retry_series_response<T>(
+    profile: &Profile,
+    cooldown: &Cooldown,
+    mut request: impl FnMut(&Profile) -> Result<T, Failure>,
+) -> Result<T, String> {
+    cooldown.check()?;
+    let result = match request(profile) {
+        Err(Failure::Empty) => {
+            cooldown.check()?;
+            request(profile)
+        }
+        response => response,
+    };
+    match result {
+        Ok(raw) => Ok(raw),
+        Err(Failure::Other(error)) => Err(error),
+        Err(Failure::Empty) => {
+            cooldown.open()?;
+            Err("EMPTY_RESPONSE: Hongguo returned no series detail".into())
+        }
+    }
 }
 
 fn series_body(series_id: &str) -> String {
@@ -190,6 +201,7 @@ fn series_request(
 
     let mut error = String::from("no supported system proxy route");
     for client in api_clients(route, MAX_API_BODY) {
+        SERIES_COOLDOWN.check().map_err(Failure::Other)?;
         let mut request = client.request(&url, courierust::courierust_http::method::Method::POST);
         for (name, value) in &headers {
             let name = HeaderName::from_bytes(name.as_bytes())
@@ -198,8 +210,11 @@ fn series_request(
         }
         match request.body(body.clone()).send() {
             Ok(response) => {
+                SERIES_COOLDOWN
+                    .check_response(&response)
+                    .map_err(Failure::Other)?;
                 let status = response.status.as_u16();
-                if matches!(status, 429 | 500..=599) {
+                if matches!(status, 500..=599) {
                     error = format!("Hongguo series HTTP {status}");
                     continue;
                 }
@@ -210,9 +225,7 @@ fn series_request(
                 if raw.iter().all(u8::is_ascii_whitespace) {
                     return Err(Failure::Empty);
                 }
-                if playback::device_rejected(&raw) {
-                    return Err(Failure::Rejected);
-                }
+                check_business_limit(&raw, &SERIES_COOLDOWN).map_err(Failure::Other)?;
                 return Ok(Zeroizing::new(raw));
             }
             Err(value) => error = format!("series request failed ({:?})", value.kind),
@@ -230,59 +243,57 @@ fn ticket(query: &str) -> String {
 }
 
 fn parse_series(raw: &[u8], requested: &str) -> Result<ParsedSeries, String> {
-    let envelope: nextjson::Value =
-        nextjson::nextdecode(raw).map_err(|_| "series response is not JSON")?;
-    if let Some(code) = envelope.get("code") {
-        let code = match code {
-            nextjson::Value::String(text) => text.trim().to_owned(),
-            value => value
-                .as_i64()
-                .map(|number| number.to_string())
-                .or_else(|| value.as_u64().map(|number| number.to_string()))
-                .unwrap_or_default(),
-        };
-        if !code.is_empty() && code != "0" {
-            return Err(format!("series service code {code}"));
-        }
+    let envelope: Value = nextjson::nextdecode(raw).map_err(|_| "series response is not JSON")?;
+    if envelope
+        .get("code")
+        .is_some_and(|code| number_value(code) != Some(0))
+    {
+        return Err("series service rejected the request".into());
     }
     let data = envelope
         .get("data")
         .and_then(|value| value.get("video_data"))
         .ok_or("series response has no video data")?;
-    let id = data
-        .get("series_id_str")
-        .and_then(value_text)
-        .or_else(|| data.get("series_id").and_then(value_text))
-        .unwrap_or_else(|| requested.to_owned());
-    if id != requested {
+    let mut identities = ["series_id_str", "series_id"]
+        .into_iter()
+        .filter_map(|field| data.get(field))
+        .filter(|value| !value.is_null() && value.as_str() != Some(""))
+        .peekable();
+    if identities.peek().is_none()
+        || !identities.all(|value| decimal_id(value).as_deref() == Some(requested))
+    {
         return Err("series response id does not match the request".into());
     }
     let title = data
         .get("series_title")
-        .and_then(nextjson::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or_default()
         .trim()
         .to_owned();
     let intro = data
         .get("series_intro")
-        .and_then(nextjson::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
     let count = data
         .get("episode_cnt")
         .and_then(number_value)
         .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(0);
+        .filter(|count| (1..=MAX_EPISODES).contains(count))
+        .ok_or("invalid series episode count")?;
     let list = data
         .get("video_list")
-        .and_then(nextjson::Value::as_array)
+        .and_then(Value::as_array)
         .ok_or("series response has no episode list")?;
+    if list.len() != count as usize {
+        return Err("series episode count does not match the list".into());
+    }
     let mut shared: Option<&str> = None;
     let mut shared_title = list.len() > 1;
     for item in list {
         let candidate = item
             .get("title")
-            .and_then(nextjson::Value::as_str)
+            .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default();
         if let Some(first) = shared {
@@ -295,25 +306,28 @@ fn parse_series(raw: &[u8], requested: &str) -> Result<ParsedSeries, String> {
         }
     }
     let mut episodes = Vec::with_capacity(list.len());
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::with_capacity(list.len());
+    let mut numbers = HashSet::with_capacity(list.len());
     for item in list {
-        let Some(id) = item.get("vid").and_then(value_text) else {
-            continue;
-        };
-        if !(4..=30).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
+        let id = item
+            .get("vid")
+            .and_then(decimal_id)
+            .ok_or("invalid episode id")?;
+        if !ids.insert(id.clone()) {
+            return Err("duplicate episode id".into());
         }
         let number = item
             .get("vid_index")
             .and_then(number_value)
             .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(0);
-        if number == 0 || !ids.insert(id.clone()) {
-            continue;
+            .filter(|number| (1..=count).contains(number))
+            .ok_or("invalid episode index")?;
+        if !numbers.insert(number) {
+            return Err("duplicate episode index".into());
         }
         let raw_title = item
             .get("title")
-            .and_then(nextjson::Value::as_str)
+            .and_then(Value::as_str)
             .unwrap_or_default()
             .trim()
             .to_owned();
@@ -323,7 +337,7 @@ fn parse_series(raw: &[u8], requested: &str) -> Result<ParsedSeries, String> {
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or(0)
             .saturating_mul(1000);
-        let playable = item.get("disable_play").and_then(nextjson::Value::as_bool) != Some(true);
+        let playable = item.get("disable_play").and_then(Value::as_bool) != Some(true);
         let generated = raw_title.is_empty()
             || raw_title == intro
             || (shared_title && shared == Some(raw_title.as_str()));
@@ -340,58 +354,88 @@ fn parse_series(raw: &[u8], requested: &str) -> Result<ParsedSeries, String> {
         });
     }
     episodes.sort_by_key(|episode| episode.number);
-    if episodes.is_empty() {
-        return Err("series response contains no playable episode records".into());
-    }
-    Ok(ParsedSeries {
-        id,
-        title: if title.is_empty() {
-            requested.to_owned()
-        } else {
-            title
-        },
-        episode_count: count.max(episodes.len() as u32),
-        episodes,
-    })
+    Ok(ParsedSeries { title, episodes })
 }
 
-fn value_text(value: &nextjson::Value) -> Option<String> {
-    value
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            value
-                .as_u64()
-                .map(|number| number.to_string())
-                .or_else(|| value.as_i64().map(|number| number.to_string()))
-        })
+fn valid_id(value: &str) -> bool {
+    (4..=30).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn number_value(value: &nextjson::Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+fn decimal_id(value: &Value) -> Option<String> {
+    let id = match value {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Number(number) if !number.is_f64() => number.as_u128()?.to_string(),
+        _ => return None,
+    };
+    valid_id(&id).then_some(id)
 }
 
-pub(super) fn reset(profile: &mut Profile) -> Result<(), String> {
-    let device = profile.device.clone();
-    *profile = Profile::new()?;
-    profile.device = device;
-    std::thread::sleep(Duration::from_millis(300));
-    Ok(())
-}
-
-fn last_or(last: &str, fallback: &str) -> String {
-    if last.is_empty() {
-        fallback.into()
-    } else {
-        last.into()
+fn number_value(value: &Value) -> Option<u64> {
+    match value {
+        Value::String(text) => text.trim().parse().ok(),
+        Value::Number(number) if !number.is_f64() => number.as_u64(),
+        _ => None,
     }
 }
 
-pub(super) fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
+pub(super) fn business_rejection(raw: &[u8]) -> Option<u64> {
+    let value = nextjson::nextdecode::<Value>(raw).ok()?;
+    let base = value.get("BaseResp");
+    let codes = [
+        value.get("code"),
+        value.get("status_code"),
+        base.and_then(|base| base.get("StatusCode")),
+        base.and_then(|base| base.get("status_code")),
+    ];
+    codes
+        .into_iter()
+        .flatten()
+        .filter_map(number_value)
+        .find(|code| matches!(code, 110001 | 263175 | 263176))
+}
+
+pub(super) fn business_error(code: u64) -> String {
+    format!("BUSINESS_REJECTED {code}: Hongguo rejected the anonymous session")
+}
+
+pub(super) fn check_business_limit(raw: &[u8], cooldown: &Cooldown) -> Result<(), String> {
+    let Some(code) = business_rejection(raw) else {
+        return Ok(());
+    };
+    cooldown.open()?;
+    Err(business_error(code))
+}
+
+pub(super) fn guest_profile(profile_json: &str, route: &str) -> Result<Profile, String> {
+    let mut profile = Profile::from_json(profile_json)?;
+    if !profile.registered() || profile.ttreq.is_empty() {
+        register(&mut profile, route)?;
+    }
+    Ok(profile)
+}
+
+fn device_key(profile: &Profile) -> String {
+    format!("{}:{}", profile.cdid, profile.install_id)
+}
+
+fn fresh_profile(profile_json: &str) -> Result<Profile, String> {
+    let mut profile = Profile::new()?;
+    if let Ok(previous) = Profile::from_json(profile_json) {
+        profile.device = previous.device;
+    }
+    Ok(profile)
+}
+
+/// Creates and registers a fresh anonymous installation. The phone model is
+/// retained when the previous profile is readable; all installation IDs are new.
+pub fn rotate(profile_json: &str, route: &str) -> Result<String, String> {
+    let mut profile = fresh_profile(profile_json)?;
+    register(&mut profile, route)?;
+    profile.to_json()
+}
+
+fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
+    REGISTRATION_COOLDOWN.check()?;
     let now = tt::now_millis();
     let body = tt::body(profile, now)?;
     let url = format!(
@@ -409,6 +453,7 @@ pub(super) fn register(profile: &mut Profile, route: &str) -> Result<(), String>
     let mut response = None;
     let mut error = String::from("no supported system proxy route");
     for client in routed_clients_with(route, tt::MAX_REGISTRATION_BODY, Duration::from_secs(10)) {
+        REGISTRATION_COOLDOWN.check()?;
         let request = client
             .request(&url, courierust::courierust_http::method::Method::POST)
             .header("User-Agent", user_agent.clone())
@@ -423,10 +468,12 @@ pub(super) fn register(profile: &mut Profile, route: &str) -> Result<(), String>
             .header("cache-control", "no-store")
             .body(body.clone());
         match request.send() {
-            Ok(value) if matches!(value.status.as_u16(), 429 | 500..=599) => {
-                error = format!("anonymous registration HTTP {}", value.status.as_u16());
-            }
             Ok(value) => {
+                REGISTRATION_COOLDOWN.check_response(&value)?;
+                if matches!(value.status.as_u16(), 500..=599) {
+                    error = format!("anonymous registration HTTP {}", value.status.as_u16());
+                    continue;
+                }
                 response = Some(value);
                 break;
             }
@@ -508,82 +555,84 @@ fn cookies(response: &Response<Body>) -> Cookies {
 #[derive(Debug)]
 enum Failure {
     Empty,
-    Rejected,
     Other(String),
 }
 
 fn playback(
     profile: &Profile,
+    device: &str,
     episode_id: &str,
     route: &str,
-) -> Result<Zeroizing<Vec<u8>>, Failure> {
-    let body = playback_body(episode_id).map_err(Failure::Other)?;
-    let now = tt::now_millis();
-    let signed = sign::sign(profile, &body, now).map_err(Failure::Other)?;
-    let url = format!("{API_ORIGIN}{PLAYBACK_PATH}?{}", signed.query);
-    let mut headers = signed.headers;
-    headers.push(("User-Agent".into(), sign::user_agent(profile)));
-    headers.push((
-        "Accept".into(),
-        "application/json; charset=utf-8,application/x-protobuf".into(),
-    ));
-    headers.push(("x-xs-from-web".into(), "0".into()));
-    headers.push(("Content-Encoding".into(), "gzip".into()));
-    headers.push(("x-ss-dp".into(), "8662".into()));
-    headers.push(("lc".into(), "101".into()));
-    headers.push((
-        "x-reading-request".into(),
-        reading_request(tt::now_millis()),
-    ));
-    if !profile.ttreq.is_empty() {
-        headers.push(("Cookie".into(), profile.cookie_header()));
-    }
-    headers.push(("cache-control".into(), "no-store".into()));
-
-    let mut error = String::from("no supported system proxy route");
-    for client in api_clients(route, MAX_API_BODY) {
-        let mut request = client.request(&url, courierust::courierust_http::method::Method::POST);
-        for (name, value) in &headers {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| Failure::Other("invalid Hongguo request header".into()))?;
-            request = request.header(name, value.clone());
+) -> Result<playback::Playback, String> {
+    PLAYBACK_COOLDOWN.check(device)?;
+    let mut last = String::from("no supported system proxy route");
+    let mut all_empty = true;
+    let mut attempted = false;
+    'domains: for origin in TAB_ORIGINS {
+        let signed = sign::sign_video_tab(profile, episode_id, tt::now_millis())?;
+        let url = format!("{origin}{TAB_PATH}?{}", signed.query);
+        let mut headers = signed.headers;
+        headers.push(("User-Agent".into(), sign::VIDEO_TAB_USER_AGENT.to_owned()));
+        headers.push(("Accept".into(), "application/json; charset=utf-8".into()));
+        if !profile.ttreq.is_empty() {
+            headers.push(("Cookie".into(), profile.cookie_header()));
         }
-        match request.body(body.clone()).send() {
-            Ok(response) => {
-                let status = response.status.as_u16();
-                if matches!(status, 429 | 500..=599) {
-                    error = format!("Hongguo playback HTTP {status}");
-                    continue;
-                }
-                if !(200..300).contains(&status) {
-                    return Err(Failure::Other(format!("Hongguo playback HTTP {status}")));
-                }
-                let raw = decode(response, MAX_API_BODY).map_err(Failure::Other)?;
-                if raw.iter().all(u8::is_ascii_whitespace) {
-                    return Err(Failure::Empty);
-                }
-                if playback::device_rejected(&raw) {
-                    return Err(Failure::Rejected);
-                }
-                return Ok(Zeroizing::new(raw));
+        headers.push(("cache-control".into(), "no-store".into()));
+        for client in api_clients(route, MAX_API_BODY) {
+            PLAYBACK_COOLDOWN.check(device)?;
+            let mut request =
+                client.request(&url, courierust::courierust_http::method::Method::GET);
+            for (name, value) in &headers {
+                let name = HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "invalid Hongguo request header")?;
+                request = request.header(name, value.clone());
             }
-            Err(value) => error = format!("playback request failed ({:?})", value.kind),
+            attempted = true;
+            match request.send() {
+                Ok(response) => {
+                    PLAYBACK_COOLDOWN.check_response(device, &response)?;
+                    let status = response.status.as_u16();
+                    if !(200..300).contains(&status) {
+                        all_empty = false;
+                        last = format!("Hongguo playback HTTP {status}");
+                        continue 'domains;
+                    }
+                    let raw = match decode(response, MAX_API_BODY) {
+                        Ok(raw) => raw,
+                        Err(error) => {
+                            all_empty = false;
+                            last = error;
+                            continue 'domains;
+                        }
+                    };
+                    if raw.iter().all(u8::is_ascii_whitespace) {
+                        last = "Hongguo playback returned an empty response".into();
+                        continue 'domains;
+                    }
+                    all_empty = false;
+                    if let Some(code) = business_rejection(&raw) {
+                        PLAYBACK_COOLDOWN.open(device)?;
+                        return Err(business_error(code));
+                    }
+                    match playback::parse(&raw, episode_id) {
+                        Ok(model) => return Ok(model),
+                        Err(error) => {
+                            last = error;
+                            continue 'domains;
+                        }
+                    }
+                }
+                Err(value) => {
+                    all_empty = false;
+                    last = format!("playback request failed ({:?})", value.kind);
+                }
+            }
         }
     }
-    Err(Failure::Other(error))
-}
-
-fn playback_body(episode_id: &str) -> Result<Vec<u8>, String> {
-    let json = format!(
-        r#"{{"biz_param":{{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}},"mixed_video_id_map":{{"1004":["{episode_id}"]}},"dr_scene":"player"}}"#
-    );
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(json.as_bytes())
-        .map_err(|_| "playback body compression failed")?;
-    encoder
-        .finish()
-        .map_err(|_| "playback body compression failed".to_owned())
+    if all_empty && attempted {
+        return Err(PLAYBACK_COOLDOWN.open_error(device)?);
+    }
+    Err(last)
 }
 
 pub(super) fn decode(response: Response<Body>, limit: usize) -> Result<Vec<u8>, String> {
@@ -600,7 +649,7 @@ pub(super) fn decode(response: Response<Body>, limit: usize) -> Result<Vec<u8>, 
         .collect_limited(limit)
         .map_err(|_| "invalid or oversized service response")?
         .into_vec();
-    if !gzip {
+    if !gzip || body.is_empty() {
         return Ok(body);
     }
     let mut decoder = MultiGzDecoder::new(body.as_slice()).take(limit as u64 + 1);
@@ -632,7 +681,7 @@ fn size(url: &str, route: &str) -> io::Result<u32> {
     }
     let mut last = None;
     for client in routed_clients_with(route, 64 << 10, Duration::from_secs(10)) {
-        let response = match request_range(&client, url, "0-0", None) {
+        let response = match request_range(&client, url, "0-0", RangeRequest::Probe) {
             Ok(response) => response,
             Err(error) if can_try_mirror(&error) => {
                 last = Some(error);
@@ -780,6 +829,17 @@ pub fn discard(token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+
+    const SERIES_ID: &str = "7706110640078736408";
+    const COMPLETE_SERIES: &str = r#"{"code":0,"data":{"video_data":{
+        "series_id_str":"7706110640078736408","series_id":7706110640078736408,
+        "episode_cnt":2,"video_list":[
+          {"vid":18446744073709551617,"vid_index":"2","disable_play":true},
+          {"vid":"18446744073709551616","vid_index":1}
+        ]}}}"#;
 
     #[test]
     fn a_disconnected_origin_can_hand_off_once_without_renewing_the_session() {
@@ -832,6 +892,96 @@ mod tests {
     }
 
     #[test]
+    fn complete_series_preserves_long_ids_in_release_order() {
+        let series = parse_series(COMPLETE_SERIES.as_bytes(), SERIES_ID).unwrap();
+        assert_eq!(series.episodes[0].id, "18446744073709551616");
+        assert!(series.episodes[0].playable);
+        assert_eq!(series.episodes[1].id, "18446744073709551617");
+        assert!(!series.episodes[1].playable);
+    }
+
+    #[test]
+    fn incomplete_or_conflicting_series_is_rejected_as_a_whole() {
+        for (from, to, expected) in [
+            (
+                r#""series_id_str":"7706110640078736408","series_id":7706110640078736408,"#,
+                "",
+                "series response id does not match the request",
+            ),
+            (
+                r#""series_id":7706110640078736408"#,
+                r#""series_id":7706110640078736409"#,
+                "series response id does not match the request",
+            ),
+            (
+                r#""episode_cnt":2"#,
+                r#""episode_cnt":3"#,
+                "series episode count does not match the list",
+            ),
+            (
+                r#""episode_cnt":2"#,
+                r#""episode_cnt":2.0"#,
+                "invalid series episode count",
+            ),
+            (
+                "18446744073709551617",
+                "18446744073709551616",
+                "duplicate episode id",
+            ),
+            (
+                "18446744073709551617",
+                "1.844674407370955e19",
+                "invalid episode id",
+            ),
+            (
+                r#""vid_index":"2""#,
+                r#""vid_index":1"#,
+                "duplicate episode index",
+            ),
+            (
+                r#""vid_index":"2""#,
+                r#""vid_index":3"#,
+                "invalid episode index",
+            ),
+        ] {
+            let raw = COMPLETE_SERIES.replace(from, to);
+            assert_eq!(
+                parse_series(raw.as_bytes(), SERIES_ID).err().as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn episode_lookup_uses_the_app_only_after_the_website_misses() {
+        let public = load_series(
+            "existing",
+            SERIES_ID,
+            |_| Ok(("Public title".into(), vec!["7706112726304558105".into()])),
+            || panic!("complete public list must not access the App"),
+        )
+        .unwrap();
+        assert_eq!(public.profile_json, "existing");
+        assert_eq!(public.episode_count, 1);
+
+        let app = load_series(
+            "existing",
+            SERIES_ID,
+            |_| Err("no public list".into()),
+            || {
+                Ok((
+                    parse_series(COMPLETE_SERIES.as_bytes(), SERIES_ID)?,
+                    "registered".into(),
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(app.profile_json, "registered");
+        assert_eq!(app.id, SERIES_ID);
+        assert_eq!(app.episode_count, 2);
+    }
+
+    #[test]
     #[ignore = "live Hongguo API; requires network access"]
     fn live_series_detail_returns_episode_ids() {
         let mut profile = Profile::new().unwrap();
@@ -839,10 +989,8 @@ mod tests {
         let raw = series_request(&profile, "7706110640078736408", "DIRECT").unwrap();
         let parsed = parse_series(&raw, "7706110640078736408").unwrap();
         println!(
-            "series={} title={} count={} listed={} first={:?} first_title={:?}",
-            parsed.id,
+            "series={SERIES_ID} title={} listed={} first={:?} first_title={:?}",
             parsed.title,
-            parsed.episode_count,
             parsed.episodes.len(),
             parsed
                 .episodes
@@ -867,14 +1015,77 @@ mod tests {
     }
 
     #[test]
-    fn reset_rotates_the_installation_and_keeps_the_phone() {
-        let mut profile = Profile::new().unwrap();
-        let old_cdid = profile.cdid.clone();
-        let model = profile.device.model.clone();
-        reset(&mut profile).unwrap();
-        assert_ne!(profile.cdid, old_cdid);
-        assert_eq!(profile.device.model, model);
-        assert!(!profile.registered());
+    fn fresh_profile_rotates_the_installation_and_keeps_the_phone() {
+        let old = Profile::new().unwrap();
+        let old_json = old.to_json().unwrap();
+        let fresh = fresh_profile(&old_json).unwrap();
+        assert_ne!(fresh.cdid, old.cdid);
+        assert_ne!(fresh.openudid, old.openudid);
+        assert_ne!(fresh.clientudid, old.clientudid);
+        assert_ne!(fresh.req_id, old.req_id);
+        assert_eq!(fresh.device.model, old.device.model);
+        assert_eq!(fresh.device.build, old.device.build);
+        assert!(!fresh.registered());
+        assert_ne!(device_key(&old), device_key(&fresh));
+
+        let fallback = fresh_profile("not a profile").unwrap();
+        assert_eq!(fallback.device.model, Profile::new().unwrap().device.model);
+        assert!(!fallback.registered());
+    }
+
+    #[test]
+    #[ignore = "live Hongguo API; requires network access"]
+    fn live_rotation_registers_a_fresh_profile() {
+        let old = Profile::new().unwrap();
+        let old_json = old.to_json().unwrap();
+        let rotated = rotate(&old_json, "DIRECT").unwrap();
+        let fresh = Profile::from_json(&rotated).unwrap();
+        assert!(fresh.registered());
+        assert_ne!(fresh.cdid, old.cdid);
+        assert_eq!(fresh.device.model, old.device.model);
+    }
+
+    #[test]
+    fn empty_detail_retries_once_with_the_same_guest_and_then_opens_cooldown() {
+        let profile = Profile::new().unwrap();
+        let cooldown = Cooldown::new();
+        let mut calls = 0;
+        let result = retry_series_response(&profile, &cooldown, |attempt| {
+            assert!(std::ptr::eq(attempt, &profile));
+            calls += 1;
+            if calls == 1 {
+                Err(Failure::Empty)
+            } else {
+                Ok(COMPLETE_SERIES)
+            }
+        });
+        assert_eq!(result.unwrap(), COMPLETE_SERIES);
+        assert_eq!(calls, 2);
+
+        let result = retry_series_response::<()>(&profile, &cooldown, |_| {
+            calls += 1;
+            Err(Failure::Empty)
+        });
+        assert!(result.unwrap_err().starts_with("EMPTY_RESPONSE:"));
+        assert_eq!(calls, 4);
+        let result =
+            retry_series_response::<()>(&profile, &cooldown, |_| panic!("still cooling down"));
+        assert!(result.unwrap_err().starts_with("RATE_LIMIT_COOLDOWN:"));
+    }
+
+    #[test]
+    fn business_rejection_does_not_repeat_the_detail_request() {
+        let profile = Profile::new().unwrap();
+        let cooldown = Cooldown::new();
+        let mut calls = 0;
+        let result = retry_series_response::<()>(&profile, &cooldown, |_| {
+            calls += 1;
+            check_business_limit(br#"{"BaseResp":{"StatusCode":"110001"}}"#, &cooldown)
+                .map_err(Failure::Other)
+        });
+        assert!(result.unwrap_err().starts_with("BUSINESS_REJECTED 110001:"));
+        assert_eq!(calls, 1);
+        assert!(cooldown.check().is_err());
     }
 
     #[test]
@@ -892,6 +1103,7 @@ mod tests {
             response
         };
         assert_eq!(decode(response(&compressed), plain.len()).unwrap(), plain);
+        assert!(decode(response(&[]), plain.len()).unwrap().is_empty());
         assert!(decode(response(&compressed), plain.len() - 1).is_err());
         assert!(decode(response(&compressed.repeat(2)), plain.len()).is_err());
         assert!(decode(response(&compressed[..compressed.len() - 1]), plain.len()).is_err());

@@ -36,13 +36,13 @@ ButtonStyle glassIconStyle(
   Color? foreground,
 }) {
   final colors = Theme.of(context).colorScheme;
+  final highContrast = MediaQuery.highContrastOf(context);
   return IconButton.styleFrom(
     backgroundColor:
         background ??
-        colors.surfaceContainerHigh.withValues(
-          alpha: MediaQuery.highContrastOf(context) ? 1 : .88,
-        ),
-    foregroundColor: foreground ?? colors.onSurface,
+        (highContrast ? colors.surfaceContainerHigh : Colors.black54),
+    foregroundColor:
+        foreground ?? (highContrast ? colors.onSurface : Colors.white),
     fixedSize: const Size(48, 48),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -122,36 +122,38 @@ ThemeData theaterTheme(
       },
     ),
     filledButtonTheme: FilledButtonThemeData(
+      variant: StyleVariant.material3Expressive,
       style: FilledButton.styleFrom(
         minimumSize: const Size(64, 48),
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-        shape: rounded,
         textStyle: const TextStyle(fontWeight: FontWeight.w600),
+        animationDuration: Durations.short4,
       ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       variant: StyleVariant.material3Expressive,
       style: ElevatedButton.styleFrom(
         minimumSize: const Size(64, 48),
-        shape: rounded,
         textStyle: const TextStyle(fontWeight: FontWeight.w600),
+        animationDuration: Durations.short4,
       ),
     ),
     iconButtonTheme: const IconButtonThemeData(
       variant: StyleVariant.material3Expressive,
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
+      variant: StyleVariant.material3Expressive,
       style: OutlinedButton.styleFrom(
         foregroundColor: scheme.primary,
         side: BorderSide(color: scheme.outline),
         minimumSize: const Size(64, 48),
-        shape: rounded,
+        animationDuration: Durations.short4,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: scheme.primary,
-        shape: rounded,
+        shape: const StadiumBorder(),
+        animationDuration: Durations.short4,
       ),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(

@@ -31,8 +31,8 @@ Future<HongguoPlayback> resolveHongguoPlayback({
   preferredShortEdge: preferredShortEdge,
 );
 
-/// Fetches the complete episode list for a Hongguo series through the
-/// anonymous app API. The refreshed profile is returned for persistence.
+/// Loads a complete Hongguo episode list from the website or App detail.
+/// Returns the guest profile for persistence when App detail is used.
 Future<HongguoSeries> loadHongguoSeries({
   required String profileJson,
   required String seriesId,
@@ -40,6 +40,16 @@ Future<HongguoSeries> loadHongguoSeries({
 }) => RustLib.instance.api.crateApiHongguoLoadHongguoSeries(
   profileJson: profileJson,
   seriesId: seriesId,
+  proxyRoute: proxyRoute,
+);
+
+/// Registers a fresh anonymous installation and returns its profile JSON.
+/// The previous device model is retained when its profile can be parsed.
+Future<String> rotateHongguoProfile({
+  required String profileJson,
+  required String proxyRoute,
+}) => RustLib.instance.api.crateApiHongguoRotateHongguoProfile(
+  profileJson: profileJson,
   proxyRoute: proxyRoute,
 );
 

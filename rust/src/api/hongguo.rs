@@ -109,8 +109,8 @@ pub fn resolve_hongguo_playback(
     }
 }
 
-/// Fetches the complete episode list for a Hongguo series through the
-/// anonymous app API. The refreshed profile is returned for persistence.
+/// Loads a complete Hongguo episode list from the website or App detail.
+/// Returns the guest profile for persistence when App detail is used.
 pub fn load_hongguo_series(
     profile_json: String,
     series_id: String,
@@ -120,7 +120,7 @@ pub fn load_hongguo_series(
     {
         let series = api::series(&profile_json, &series_id, &proxy_route)?;
         Ok(HongguoSeries {
-            profile_json: series.profile.to_json()?,
+            profile_json: series.profile_json,
             id: series.id,
             title: series.title,
             episode_count: series.episode_count,
@@ -140,6 +140,20 @@ pub fn load_hongguo_series(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (profile_json, series_id, proxy_route);
+        Err("Hongguo app playback requires the native client".into())
+    }
+}
+
+/// Registers a fresh anonymous installation and returns its profile JSON.
+/// The previous device model is retained when its profile can be parsed.
+pub fn rotate_hongguo_profile(profile_json: String, proxy_route: String) -> Result<String, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::hongguo::api::rotate(&profile_json, &proxy_route)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (profile_json, proxy_route);
         Err("Hongguo app playback requires the native client".into())
     }
 }

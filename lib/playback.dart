@@ -840,9 +840,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (!current()) return;
       final http =
           source.startsWith('https://') || source.startsWith('http://');
-      // The Rust MP4 proxy relies on a single-use request to close the socket
-      // promptly if an upstream read fails after sending Content-Length.
-      final loopbackMovie =
+      final loopbackMp4 =
           !kIsWeb && cenc != null && source.startsWith('http://127.0.0.1:');
       // libmpv can go idle after an HTTP read timeout before emitting any
       // metadata. Keep the bounded startup watchdog alive in that state.
@@ -852,18 +850,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         player,
         Media(
           source,
-          httpHeaders: http
-              ? {
-                  'Cache-Control': 'no-store',
-                  if (loopbackMovie) 'Connection': 'close',
-                }
-              : null,
+          httpHeaders: http ? const {'Cache-Control': 'no-store'} : null,
           start: !deferSeek && previous > 0
               ? Duration(milliseconds: previous)
               : null,
         ),
         play: play && !background,
         active: current,
+        loopbackMp4: loopbackMp4,
       ).timeout(const Duration(seconds: 30));
       if (!current()) return;
       // A reused player retains its rate, including changes made during lookup.

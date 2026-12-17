@@ -233,7 +233,7 @@ cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 
 Live tests use temporary guest installations. `live_anonymous_playback_decodes` reports the available sizes and the selected short edge in pixels, then runs FFmpeg to decode the first three seconds of video and audio from the local proxy. It looks for `ffmpeg` on `PATH` by default. Set `SABLEEN_FFMPEG` to specify the executable path.
 
-The native player sends `Connection: close` to the Rust MP4 loopback proxy so the decoder receives EOF promptly if an upstream read fails after the response headers are sent. `live_anonymous_proxy_rewrites_the_container` checks the complete response length and MP4 structure. An offline regression test returns HTTP 302 for every attempt to read the second block and checks the retry count and premature EOF. The Flutter integration test enables persistent HTTP in the decoder, verifies that loopback requests still close the connection, and checks recovery from a silent origin and a transient lookup failure.
+Before opening a Rust MP4 loopback stream, the native player disables libavformat's `multiple_requests` through libmpv's `stream-lavf-o`. The decoder sends `Connection: close` and receives EOF promptly if an upstream read fails after the response headers are sent. `live_anonymous_proxy_rewrites_the_container` checks the complete response length and MP4 structure. An offline regression test returns HTTP 302 for every attempt to read the second block and checks the retry count and premature EOF. The Flutter integration test enables persistent HTTP before opening, verifies the header received by the server, and checks recovery from a silent origin and a transient lookup failure.
 
 ## Web deployment
 
@@ -245,7 +245,7 @@ When a prefetched MP4 starts, the player cancels outstanding prefetch requests f
 
 ### Chrome regression checks
 
-Run the Chrome checks from the project root. The script loads the release build and uses the Theater button when the startup player appears. The offline check waits for service worker activation independently of animation frames and reports registration and cache state on timeout. The Android smoke test uses system Back to leave the startup player, then checks the catalog channels. [Chrome checks](../tool/ci/web.cjs) · [Android checks](../tool/ci-rs/src/android.rs)
+Run the Chrome checks from the project root. The script loads the release build and uses the Theater button when the startup player appears. The consecutive search check waits for the editor to restore its text and verifies both queries against fixed chart and search responses. The offline check waits for service worker activation independently of animation frames and reports registration and cache state on timeout. The Android smoke test uses system Back to leave the startup player, then checks the catalog channels. [Chrome checks](../tool/ci/web.cjs) · [Android checks](../tool/ci-rs/src/android.rs)
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

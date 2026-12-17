@@ -12,6 +12,7 @@ Future<void> openPlayerMedia(
   Media media, {
   required bool play,
   required bool Function() active,
+  required bool loopbackMp4,
 }) async {
   final uri = Uri.parse(media.uri);
   if (uri.isScheme('http') || uri.isScheme('https')) {

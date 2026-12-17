@@ -233,7 +233,7 @@ cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 
 在线测试使用临时访客安装资料。`live_anonymous_playback_decodes` 输出可用档位和选中的短边像素数，并调用 FFmpeg 解码本地代理输出的前 3 秒音视频。默认从 `PATH` 查找 `ffmpeg`，也可用 `SABLEEN_FFMPEG` 指定可执行文件路径。
 
-原生播放器向 Rust MP4 回环代理发送 `Connection: close`。已发送响应头后，若上游读取失败，解码器能及时收到连接结束。`live_anonymous_proxy_rewrites_the_container` 检查完整响应长度和 MP4 结构。离线回归让第二个媒体块持续返回 HTTP 302，核对重试次数和提前结束的响应。Flutter 集成测试启用解码器的 HTTP 持久连接选项，核对实际请求仍会关闭连接，并验证静默片源和临时取址失败后的播放恢复。
+原生播放器在打开 Rust MP4 回环片源前，通过 libmpv 的 `stream-lavf-o` 关闭 libavformat 的 `multiple_requests`，让实际请求发送 `Connection: close`。已发送响应头后，若上游读取失败，解码器能及时收到连接结束。`live_anonymous_proxy_rewrites_the_container` 检查完整响应长度和 MP4 结构。离线回归让第二个媒体块持续返回 HTTP 302，核对重试次数和提前结束的响应。Flutter 集成测试预先启用持久连接，再核对服务器收到的请求头，并验证静默片源和临时取址失败后的播放恢复。
 
 ## Web 部署
 
@@ -245,7 +245,7 @@ Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`�
 
 ### Chrome 回归
 
-在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。离线检查独立于浏览器的动画帧等待 Service Worker 激活，超时时输出注册和缓存状态。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
+在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。连续搜索检查等待编辑器恢复文本，并用固定的榜单和搜索响应验证两次查询。离线检查独立于浏览器的动画帧等待 Service Worker 激活，超时时输出注册和缓存状态。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

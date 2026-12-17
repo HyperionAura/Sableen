@@ -10,6 +10,7 @@ Future<void> openPlayerMedia(
   Media media, {
   required bool play,
   required bool Function() active,
+  required bool loopbackMp4,
 }) async {
   final native = player.platform as NativePlayer;
   final uri = Uri.parse(media.uri);
@@ -40,6 +41,14 @@ Future<void> openPlayerMedia(
       'http-proxy',
       route.startsWith('PROXY ') ? 'http://${route.substring(6)}' : '',
     );
+    // The Rust proxy must be able to close a partial MP4 response on a read
+    // error. Configure the HTTP protocol before libmpv opens the stream.
+    await native.command([
+      'change-list',
+      'stream-lavf-o',
+      loopbackMp4 ? 'add' : 'remove',
+      loopbackMp4 ? 'multiple_requests=0' : 'multiple_requests',
+    ]);
     // stop clears the libmpv playlist but retains media_kit’s Dart queue.
     if (!active()) return;
     native.current = [];

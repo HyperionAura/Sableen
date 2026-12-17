@@ -1392,9 +1392,11 @@ void main() {
         addTearDown(() => server.close(force: true));
         var requests = 0;
         var keptAlive = false;
+        final connectionHeaders = <List<String>?>[];
         server.listen((request) {
           requests++;
           keptAlive |= request.persistentConnection;
+          connectionHeaders.add(request.headers[HttpHeaders.connectionHeader]);
         });
         final silent = 'http://127.0.0.1:${server.port}/silent.mp4';
         final fixture = await _materializeFixture(cencFixture);
@@ -1475,8 +1477,9 @@ void main() {
         expect(
           keptAlive,
           isFalse,
-          reason: 'Loopback MP4 must request a single-use connection',
+          reason: 'Loopback MP4 sent Connection headers $connectionHeaders',
         );
+        expect(connectionHeaders, everyElement(['close']));
         expect(opens, 3);
         expect(player.state.rate, 1.25);
         await tester.pumpWidget(const SizedBox.shrink());

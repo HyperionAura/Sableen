@@ -106,10 +106,15 @@ async function openCatalog(page) {
   await input.waitFor();
 }
 
-async function searchTitles(page, title) {
+async function searchTitles(page, title, previous) {
   const input = page.getByRole('searchbox');
   await input.click();
-  const editor = page.locator('input:focus');
+  // Flutter focuses the accessibility field before attaching its text editor.
+  const editor = page.locator('input:focus[placeholder]');
+  if (previous !== undefined) {
+    await page.waitForFunction(value => document.activeElement?.value === value,
+      previous, { polling: 100 });
+  }
   await editor.fill(title);
   await editor.press('Enter');
 }
@@ -178,6 +183,7 @@ async function checkPreviews(page, charts) {
 
 async function checkOnlineDiscovery(browser, url) {
   const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await context.newPage();
   try {
     const title = "实时榜单分集验证";
     const id = "7810000000000000000";
@@ -187,32 +193,28 @@ async function checkOnlineDiscovery(browser, url) {
         "utf8",
       ),
     ).dramas[0];
-    await context.route(new URL("api/discovery", url).href, (route) =>
-      route.fulfill({
-        json: {
-          updated: Math.floor(Date.now() / 1000),
-          titles: [
-            {
-              id,
-              title,
-              tags: ["家庭"],
-              episode_count: 80,
-              cover: null,
-              guest_keys: ["v1_firstkey", "v1_secondkey"],
-              comic: false,
-            },
-            {
-              id: bundled.id,
-              title: bundled.title,
-              tags: [],
-              episode_count: bundled.published_ids.length,
-              guest_keys: ["first", "v1_guesttest4"],
-              comic: false,
-            },
-          ],
-        },
-      }),
-    );
+    const titles = [
+      {
+        id, title, tags: ['家庭'], episode_count: 80, cover: null,
+        guest_keys: ['v1_firstkey', 'v1_secondkey'], comic: false,
+      },
+      {
+        id: bundled.id, title: bundled.title, tags: [],
+        episode_count: bundled.published_ids.length,
+        guest_keys: ['first', 'v1_guesttest4'], comic: false,
+      },
+    ];
+    await context.route(new URL('api/discovery', url).href, route =>
+      route.fulfill({ json: { updated: Math.floor(Date.now() / 1000), titles } }));
+    const endpoint = new URL('api/search', url);
+    const isSearch = target => target.origin === endpoint.origin && target.pathname === endpoint.pathname;
+    await context.route(isSearch, route => {
+      const query = new URL(route.request().url()).searchParams.get('query');
+      const matches = titles.filter(entry => entry.title === query);
+      return route.fulfill({
+        json: { query, page: 1, total: matches.length, pages: 1, has_more: false, titles: matches },
+      });
+    });
     await context.route(new URL(`api/series/${id}/cast`, url).href, (route) =>
       route.fulfill({
         json: [
@@ -220,10 +222,18 @@ async function checkOnlineDiscovery(browser, url) {
         ],
       }),
     );
-    const page = await context.newPage();
+    async function search(query, previous) {
+      await Promise.all([
+        page.waitForResponse(response => {
+          const target = new URL(response.url());
+          return isSearch(target) && target.searchParams.get('query') === query && response.ok();
+        }),
+        searchTitles(page, query, previous),
+      ]);
+    }
     await page.goto(url);
     await openCatalog(page);
-    await searchTitles(page, title);
+    await search(title, '');
     const card = page.getByRole("button", { name: new RegExp(title) });
     await card.press("Enter");
     await page.getByText("暂无片源", { exact: true }).waitFor();
@@ -237,9 +247,9 @@ async function checkOnlineDiscovery(browser, url) {
     assert.equal(context.pages().length, 1);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
-    await searchTitles(page, bundled.title);
+    await search(bundled.title, title);
     await page
-      .getByRole("button", { name: new RegExp(bundled.title) })
+      .getByRole("button", { name: bundled.title })
       .first()
       .press("Enter");
     assert.equal(await page.getByRole("button", { name: /官网观看/ }).count(), 0);
@@ -255,6 +265,10 @@ async function checkOnlineDiscovery(browser, url) {
       assert.deepEqual(requests, []);
       assert.deepEqual(await page.locator('video').evaluateAll(videos => videos.map(v => v.currentSrc).filter(Boolean)), []);
     }
+  } catch (error) {
+    const visible = await page.locator('body').ariaSnapshot({ timeout: 2000 }).catch(() => null);
+    if (visible) console.error('Online catalog state:\n' + visible.slice(0, 6000));
+    throw error;
   } finally {
     await context.close();
   }

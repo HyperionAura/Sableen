@@ -12,6 +12,10 @@ import 'web_video_stub.dart'
     if (dart.library.js_interop) 'web_video.dart'
     as browser;
 
+export 'web_video_stub.dart'
+    if (dart.library.js_interop) 'web_video.dart'
+    show BrowserVideo;
+
 const displayChannel = OptionalMethodChannel('sableen/display');
 const _androidVideoChannel = OptionalMethodChannel(
   'com.alexmercerind/media_kit_video',

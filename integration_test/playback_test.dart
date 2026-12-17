@@ -1430,12 +1430,13 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
   }
-  testWidgets('Swiping during a retry abandons a stalled resume', (
-    tester,
-  ) async {
+  Future<void> swipeDuringResume(
+    WidgetTester tester, {
+    required bool retry,
+  }) async {
     final opens = <String>[];
     final release = Completer<void>();
-    PlaybackRequest? retry;
+    PlaybackRequest? pending;
     final library = Library(_TestPreferences());
     addTearDown(library.dispose);
     await tester.pumpWidget(
@@ -1455,9 +1456,11 @@ void main() {
           initialPositionMs: 27000,
           openCenc: (episode, _, request) async {
             opens.add(episode.id);
-            if (opens.length == 1) throw const SocketException('Interrupted');
+            if (retry && opens.length == 1) {
+              throw const SocketException('Interrupted');
+            }
             if (episode.id == '11111') {
-              retry = request;
+              pending = request;
               await release.future;
             }
             throw UnsupportedError('No media');
@@ -1469,14 +1472,14 @@ void main() {
     Future<void> waitUntil(bool Function() ready) async {
       while (!ready()) {
         if (clock.elapsed > const Duration(seconds: 8)) {
-          fail('Retry navigation timed out after $opens');
+          fail('Resume navigation timed out after $opens');
         }
         await tester.pump(const Duration(milliseconds: 40));
       }
     }
 
     try {
-      await waitUntil(() => retry != null);
+      await waitUntil(() => pending != null);
       await tester.pump();
       expect(find.text('0:27 / --:--'), findsOneWidget);
       final slider = tester.widget<Slider>(find.byType(Slider));
@@ -1487,16 +1490,25 @@ void main() {
         const Offset(0, -180),
       );
       await waitUntil(() => opens.last == '22222');
-      expect(retry!.active(), isFalse);
+      expect(pending!.active(), isFalse);
     } finally {
       release.complete();
     }
     await tester.pump(const Duration(milliseconds: 300));
-    expect(opens, ['11111', '11111', '22222']);
+    expect(opens, ['11111', if (retry) '11111', '22222']);
     expect(library.history, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
-  });
+  }
+
+  testWidgets(
+    'Native theater accepts a swipe while the initial resume is loading',
+    (tester) => swipeDuringResume(tester, retry: false),
+  );
+  testWidgets(
+    'Swiping during a retry abandons a stalled resume',
+    (tester) => swipeDuringResume(tester, retry: true),
+  );
   testWidgets(
     'Native theater cancels pending retries on pause, episode change and exit',
     (tester) async {

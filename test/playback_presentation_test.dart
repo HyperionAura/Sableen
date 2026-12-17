@@ -275,6 +275,55 @@ void main() {
     expect(tester.getCenter(picture), start);
   });
 
+  testWidgets(
+    'A mouse swipe can reverse an episode change during spring back',
+    (tester) async {
+      var episode = 2;
+      final steps = <int>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EpisodeSwipe(
+            enabled: true,
+            picture: const ColoredBox(color: Colors.black),
+            overlay: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => fail('The swipe toggled playback'),
+              onDoubleTap: () => fail('The swipe toggled fullscreen'),
+            ),
+            preview: (step) => (
+              series: 'a',
+              episode: '${episode + step}',
+              label: '第${episode + step}集',
+            ),
+            onStep: (step) {
+              episode += step;
+              steps.add(episode);
+              return true;
+            },
+          ),
+        ),
+      );
+      final center = tester.getCenter(find.byType(EpisodeSwipe));
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer(location: center);
+      for (final delta in [27.0, -27.0]) {
+        await mouse.down(center - Offset(0, delta * 4));
+        for (var i = 0; i < 8; i++) {
+          await mouse.moveBy(Offset(0, delta));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await mouse.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 65));
+      }
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+      expect(steps, [1, 2]);
+    },
+  );
+
   testWidgets('Reduced motion keeps the picture stationary during a swipe', (
     tester,
   ) async {

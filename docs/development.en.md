@@ -121,7 +121,7 @@ The [prefetch queue](../lib/playback_prefetch.dart) follows autoplay across epis
 
 Before those stages, native clients can prepare one upward swipe target. The next recommended premiere becomes eligible after 800 ms of the intro, and the next episode in the same season after three seconds of regular playback. In addition to source lookup and indexing, warmup attempts a single 256 KiB MP4 block or one HLS segment up to 4 MiB. Warmup cannot rotate a guest device. Matching sessions transfer to the autoplay queue. A suggested premiere never changes autoplay order.
 
-Swipes preview the destination and check the series and episode IDs on release in case the recommendation window ended during the gesture. A swipe during an episode change or automatic retry stops waiting for the previous lookup. After a finale, viewers can swipe to another episode as soon as the player selects the next title, even while its premiere is loading. The player releases late sessions and skips history entries for episodes that never played. Episode changes display the available poster immediately. The loading indicator appears after 200 ms. When resuming, the player shows the saved position first. Once the duration is known, the timeline enables seeking and shows the buffered range. [Playback feedback](../lib/playback_feedback.dart)
+Swipes preview the destination and check the series and episode IDs on release in case the recommendation window ended during the gesture. A swipe during initial loading, an episode change or an automatic retry stops waiting for the previous lookup. After a finale, viewers can swipe to another episode as soon as the player selects the next title, even while its premiere is loading. The player releases late sessions and skips history entries for episodes that never played. Episode changes display the available poster immediately. The loading indicator appears after 200 ms. When resuming, the player shows the saved position first. Once the duration is known, the timeline enables seeking and shows the buffered range. [Playback feedback](../lib/playback_feedback.dart)
 
 Prefetching uses no additional decoders. When the player reports a buffered range, the queue reserves about two seconds of playback at the current speed unless the rest of the episode is already buffered. Pausing, seeking and buffering suspend new block requests. Pending entries expire after five minutes. Backgrounding, switching source quality and exit release pending media. System memory pressure releases pending sessions and suspends prefetch until the episode changes. Playback from Downloads and standalone previews skip prefetching.
 
@@ -131,7 +131,7 @@ Rust writes shared response bytes directly to temporary storage and releases the
 
 With `SABLEEN_VERIFY_PREFETCH` enabled, the `Hongguo reuses` integration test checks warmup, autoplay, manual swiping and session cleanup under memory pressure. Timing starts at the previous episode’s completion event or gesture release. It ends when the target session has a positive video width and playhead position and has finished buffering. The test samples every 80 ms, so results include sampling delay.
 
-In one Windows x64 debug run of *搭讪之王*, autoplay to episode 2 took 324 ms and a swipe to episode 3 took 398 ms. Both transitions reused prefetched sessions with `d3d11va-copy` decoding. These timings apply only to this desktop run.
+In two Windows x64 debug runs of *搭讪之王*, autoplay to episode 2 took 324 ms and 524 ms. Swiping to episode 3 took 398 ms and 494 ms, respectively. Both transitions reused prefetched sessions with `d3d11va-copy` decoding. These timings apply only to these two desktop runs.
 
 ### Android prefetch measurements
 
@@ -158,7 +158,13 @@ On the same emulator configuration, the 1.0.4 x86_64 release build (4011, SHA-25
 | Episode 5 at 0:03, paused | 187300 | 1 |
 | 7 seconds after leaving the player | 183714 | 0 |
 
-On the same emulator, build 4011 with swipe support during retries (SHA-256 prefix `892afdc91da633c8`) resumed episode 1 at 0:27 from a handoff link. The timeline showed `0:27 / --:--` during loading. After two swipes, the process reported 184485 KiB PSS and one active decoder at 0:04 in episode 3. Seven seconds after leaving the player, the same process reported 182508 KiB PSS and no active decoders. History showed episode 3 at 0:51.
+On the same emulator, a handoff link cold-started build 4011 (SHA-256 prefix `86c617f3ec65783a`) on episode 1 of *搭讪之王*. Two consecutive swipes while the timeline showed `0:27 / --:--` started episode 3 from the beginning. A seek to 1:46 / 1:57 led to automatic playback of episode 4. After leaving the player, history showed episode 4 at 0:44. All samples below came from the same process.
+
+| Sample | PSS (KiB) | Decoders |
+| --- | ---: | ---: |
+| Episode 3 at 0:14, playing | 180497 | 1 |
+| Episode 4 at 0:33, playing | 188566 | 1 |
+| 7 seconds after leaving the player | 182840 | 0 |
 
 ### Android handset measurements
 
@@ -233,17 +239,35 @@ The Web distribution contains the Flutter frontend, Rust Wasm and an offline app
 
 The service worker uses `credentials: omit` and `cache: no-store` for playback. Cross-origin full episodes and HLS segments require anonymous CORS. Cross-origin downloads also require exposure of the `Content-Range` response header. Public Hongguo 360P previews support direct embedding in a video element. The browser restricts script access to the response and may fetch the entire clip at once. [Media request policy](../web/sableen-stream.js)
 
-Run `npm ci` in `tool/ci` to install the Chrome test dependencies. From the project root, run the following command to check public preview decoding in both channels, single-resolution labels, playback speed across titles and picture-in-picture when supported.
+When a prefetched MP4 starts, the player cancels outstanding prefetch requests for that file, passes complete blocks to the service worker and enables anonymous CORS on the video element. The browser can then request network ranges from the end of the prefix. Switching to a regular source clears the attribute, preserving direct embedding of public previews. If a media error arrives before the first position update, the player checks the current element and retries up to twice. A final position event after the error cannot cancel the retry. [Browser video element](../lib/web_video.dart)
+
+### Chrome regression checks
+
+Put `sableen-ci` on `PATH` and prepare a temporary copy of the distribution from the project root. The browser checks start in the catalog. The [Dart test entry point](../tool/ci/web_catalog.dart) activates the startup player’s Theater button on each page load. Only the temporary copy includes this code and the corresponding offline asset digests.
 
 ```sh
-SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs build/web
+npm ci --prefix tool/ci --ignore-scripts
+work=$(mktemp -d)
+cp -R build/web "$work/web"
+dart compile js -O2 --no-source-maps tool/ci/web_catalog.dart -o "$work/web_catalog.js"
+cat "$work/web_catalog.js" >> "$work/web/flutter_bootstrap.js"
+sableen-ci stage-web "$work/web"
+SABLEEN_VERIFY_PLAYBACK=false node tool/ci/web.cjs "$work/web"
+```
+
+In the same shell, check public preview decoding in both channels, single-resolution labels, playback speed across titles and picture-in-picture when supported.
+
+```sh
+SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs "$work/web"
 ```
 
 When the publisher audit is disabled, the Web workflow generates portrait and landscape clips in a temporary copy of the unpacked release and recomputes the offline asset digests. At 51% and 81% of episode 1, Chrome checks that the byte ranges for the next three episodes grow without gaps or overlaps. On autoplay it checks that the next request for episode 2 starts at the end of the cached prefix. The test also covers swiping in both directions, episode selection, quality changes while paused, resume, download SHA-256 and decoded dimensions after reopening offline. The test removes the temporary copy on exit. To run it locally, put `sableen-ci` and FFmpeg with `libx264` and AAC support on `PATH`. Full-episode verification still requires a verified publisher feed. [Test media](../tool/ci/web-playback.cjs) · [Chrome checks](../tool/ci/web.cjs)
 
 ```sh
-node tool/ci/web-playback.cjs build/web
+node tool/ci/web-playback.cjs "$work/web"
 ```
+
+### Local Web server
 
 The local service below provides static assets, live charts, search and cast credits. It listens on `127.0.0.1:8080` by default, with an override through `SABLEEN_LISTEN`. In production, forward `/api/discovery`, `/api/search` and `/api/series/{id}/cast` under the app’s HTTPS origin. Web search uses the public website index and retains local matches when the index is unavailable. The optional `SABLEEN_MEDIA_DIR` points to media cleared for distribution, which the server exposes as read-only MP4 resources with Range support under `/authorized-media/`. [Web server](../rust/src/bin/web.rs)
 

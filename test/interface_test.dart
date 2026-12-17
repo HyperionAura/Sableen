@@ -363,19 +363,32 @@ void main() {
 
     LinearProgressIndicator progress() =>
         tester.widget(find.byType(LinearProgressIndicator));
+    final card = find.byKey(const ValueKey('watch'));
+    void expectPlaybackButton(String episode, String detail) {
+      final node = tester.semantics.find(card);
+      expect(node, isSemantics(isButton: true, hasTapAction: true));
+      expect(node.role, isNot(ui.SemanticsRole.progressBar));
+      expect(node.label, contains(drama.title));
+      expect(episode.allMatches(node.label), hasLength(1));
+      expect(node.label, contains(detail));
+      expect(node.label, isNot(contains('收藏剧目')));
+    }
+
     await show(history: true, columns: 2);
     expect(find.text('第2集 · 1:05'), findsOneWidget);
     expect(progress().value, .5);
-    expect(progress().semanticsValue, '50%');
-    await tester.tap(find.byKey(const ValueKey('watch')));
+    expectPlaybackButton('第2集', '1:05');
+    await tester.tap(card);
     await show(history: false, columns: 1);
     expect(progress().value, .5);
+    expectPlaybackButton('第2集', '已观看 50%');
     expect(find.text('第2集 · 1:05'), findsNothing);
     library.history = const [finished];
     await show(history: true, columns: 1);
     expect(find.text('第1集 · 已看完'), findsOneWidget);
     expect(progress().value, 1);
-    await tester.tap(find.byKey(const ValueKey('watch')));
+    expectPlaybackButton('第1集', '已看完');
+    await tester.tap(card);
     expect(selections, [drama.episodes.last, null]);
     await show(history: false, columns: 2);
     expect(find.byType(LinearProgressIndicator), findsNothing);

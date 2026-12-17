@@ -1,3 +1,9 @@
+class BrowserVideo {
+  void attach(int viewId) {}
+  bool get hasError => false;
+  void prepare({required bool prefetched}) {}
+}
+
 bool get inPictureInPicture => false;
 bool? get inFullscreen => null;
 void Function() onFullscreenChange(void Function() update) => () {};

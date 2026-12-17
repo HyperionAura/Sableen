@@ -248,17 +248,22 @@ class DramaShelf extends StatelessWidget {
                     start: 0,
                     end: 0,
                     bottom: 0,
-                    child: LinearProgressIndicator(
-                      value: fraction,
-                      minHeight: 3,
-                      stopIndicatorRadius: 0,
-                      color: theme.brightness == Brightness.dark
-                          ? colors.primary
-                          : colors.primaryContainer,
-                      backgroundColor: Colors.black54,
-                      semanticsLabel:
-                          '${ep!.title} · ${context.zh('已观看', '已觀看')}',
-                      semanticsValue: '${(fraction * 100).floor()}%',
+                    // Keep the card's button role. History already announces
+                    // the episode and time through the visible resume label.
+                    child: Semantics(
+                      excludeSemantics: true,
+                      label: history
+                          ? null
+                          : '${ep!.title} · ${context.zh('已观看', '已觀看')} ${(fraction * 100).floor()}%',
+                      child: LinearProgressIndicator(
+                        value: fraction,
+                        minHeight: 3,
+                        stopIndicatorRadius: 0,
+                        color: theme.brightness == Brightness.dark
+                            ? colors.primary
+                            : colors.primaryContainer,
+                        backgroundColor: Colors.black54,
+                      ),
                     ),
                   ),
               ],

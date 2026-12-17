@@ -377,6 +377,10 @@ jobs:
           mkdir dist
           (cd build/web && zip -qr ../../dist/Sableen-web.zip .)
           unzip -q dist/Sableen-web.zip -d "$RUNNER_TEMP/web-under-test"
+          # Enter the catalog through the startup player's accessibility button.
+          dart compile js -O2 --no-source-maps tool/ci/web_catalog.dart -o "$RUNNER_TEMP/web_catalog.js"
+          cat "$RUNNER_TEMP/web_catalog.js" >> "$RUNNER_TEMP/web-under-test/flutter_bootstrap.js"
+          sableen-ci stage-web "$RUNNER_TEMP/web-under-test"
           npm ci --prefix tool/ci --ignore-scripts
           node tool/ci/web.cjs "$RUNNER_TEMP/web-under-test"
       - name: Check Web playback and offline downloads with local media

@@ -1,4 +1,30 @@
 import 'dart:js_interop';
+import 'dart:ui_web' as ui_web;
+
+import 'package:web/web.dart' as web;
+
+/// Tracks the element owned by this player, including during route transitions.
+class BrowserVideo {
+  web.HTMLVideoElement? _element;
+
+  void attach(int viewId) {
+    _element =
+        ui_web.platformViewRegistry.getViewById(viewId) as web.HTMLVideoElement;
+  }
+
+  bool get hasError => _element?.error != null;
+
+  void prepare({required bool prefetched}) {
+    // Only prefetched media has already passed a CORS range request. In
+    // no-cors mode Chromium can't combine a synthetic service worker prefix
+    // with a later network range. Public previews still require no-cors.
+    if (prefetched) {
+      _element?.crossOrigin = 'anonymous';
+    } else {
+      _element?.removeAttribute('crossorigin');
+    }
+  }
+}
 
 @JS('document.pictureInPictureElement')
 external JSObject? get _pictureInPictureElement;

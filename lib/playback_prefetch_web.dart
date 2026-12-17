@@ -85,6 +85,7 @@ class _WebMovie implements BufferedMedia {
 
   Future<void> _append() async {
     final part = await _range(_length, min(_length + _block, _size));
+    if (_used) return;
     _parts.add(part);
     _length += part.size;
   }
@@ -143,6 +144,9 @@ class _WebMovie implements BufferedMedia {
   String get url {
     if (!_used) {
       _used = true;
+      // The worker starts its tail at the last complete block. Cancel a
+      // speculative read of that same range and discard any late result.
+      _controller.abort();
       web.window.navigator.serviceWorker.controller?.postMessage(
         {
           'type': 'sableen-prefix',

@@ -88,6 +88,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   late Widget videoSurface;
   late bool directOutput;
   final subscriptions = <StreamSubscription<dynamic>>[];
+  late final _browserVideo = BrowserVideo();
   final elapsed = Stopwatch();
   final timeline = ValueNotifier(0);
   final playedInSession = <String>{};
@@ -228,6 +229,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                   ? const SizedBox.shrink()
                   : HtmlElementView(
                       viewType: 'com.alexmercerind.media_kit_video.$id',
+                      onPlatformViewCreated: _browserVideo.attach,
                     ),
             )
           : Video(
@@ -302,15 +304,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _update();
       }),
       player.stream.error.listen((error) {
-        // stop/loadfile can deliver the previous track's error while the new
-        // one is opening. Network startup failures belong to the watchdog
-        // until the current playhead actually advances.
-        if (error.isNotEmpty &&
-            !closed &&
+        // A stopped track can report a late error. Loading a new resource
+        // clears HTMLMediaElement.error, so a current browser failure is
+        // actionable even before the first position update.
+        if (!closed &&
             !opening &&
             mediaOpened &&
-            !awaitingNetworkStart &&
-            !completed) {
+            !completed &&
+            ((!awaitingNetworkStart && error.isNotEmpty) ||
+                (kIsWeb && _browserVideo.hasError))) {
           _recover();
         }
       }),
@@ -701,7 +703,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     index = next;
     episode = file ?? drama.episodes[index];
     final changedEpisode = existing != (drama.id, episode.id);
-    _canSkipOpening = changedEpisode || recovering || failed;
+    _canSkipOpening = revision == 1 || changedEpisode || recovering || failed;
     failed = false;
     // MediaCodec may clear the surface as soon as the old track stops.
     // Reuse the cover during a switch, keeping the delay for the spinner.
@@ -841,6 +843,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       // libmpv can go idle after an HTTP read timeout before emitting any
       // metadata. Keep the bounded startup watchdog alive in that state.
       awaitingNetworkStart = http && play && !background;
+      if (kIsWeb) _browserVideo.prepare(prefetched: buffered != null);
       await openPlayerMedia(
         player,
         Media(
@@ -934,7 +937,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
 
   bool get _canChangeEpisode => !opening && _canNavigate;
 
-  // A slow retry or advance must not trap the viewer in an episode. Picker
+  // Swipes can supersede the initial lookup, navigation or a retry. Picker
   // and quality changes still require the selected file to finish opening.
   bool get _canStepEpisode => (!opening || _canSkipOpening) && _canNavigate;
 
@@ -1157,7 +1160,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       return;
     }
     if (failed) {
+      // A final timeupdate can precede the pause event after a read error.
       if (!retryPending ||
+          kIsWeb && _browserVideo.hasError ||
           directOutput && (player.state.width ?? 0) <= 0 ||
           !player.state.playing ||
           player.state.buffering ||

@@ -35,11 +35,34 @@ const SERIES_PATH: &str = "/novel/player/video_detail/v1/";
 const REGISTER_PATH: &str = "/service/2/device_register/";
 const MAX_API_BODY: usize = 8 << 20;
 const MAX_EPISODES: u32 = 2000;
+const PLAYBACK_CACHE_TTL: Duration = Duration::from_secs(180);
+const MAX_PLAYBACK_CACHE: usize = 64;
+const PREFERRED_TAB_TTL: Duration = Duration::from_secs(600);
+const MAX_PREFERRED_TABS: usize = 32;
+const FRESH_DEVICE_WINDOW: Duration = Duration::from_secs(15);
+const FRESH_DEVICE_RETRY_DELAY: Duration = Duration::from_millis(1500);
 static PLAYBACK_COOLDOWN: DeviceCooldown = DeviceCooldown::new();
 static SERIES_COOLDOWN: Cooldown = Cooldown::new();
 static REGISTRATION_COOLDOWN: Cooldown = Cooldown::new();
 
+struct CachedPlayback {
+    raw: Zeroizing<Vec<u8>>,
+    expires: Instant,
+}
+
+static PLAYBACK_CACHE: LazyLock<Mutex<HashMap<String, CachedPlayback>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct PreferredTab {
+    origin: usize,
+    expires: Instant,
+}
+
+static PREFERRED_TABS: LazyLock<Mutex<HashMap<String, PreferredTab>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 struct Pending {
+    episode_id: String,
     url: String,
     backup_url: Option<String>,
     size: u32,
@@ -49,6 +72,130 @@ struct Pending {
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_playback_at(episode_id: &str, now: Instant) -> Option<Zeroizing<Vec<u8>>> {
+    let mut cache = PLAYBACK_CACHE.lock().ok()?;
+    let Some(cached) = cache.get(episode_id) else {
+        return None;
+    };
+    if cached.expires <= now {
+        cache.remove(episode_id);
+        return None;
+    }
+    Some(Zeroizing::new(cached.raw.to_vec()))
+}
+
+fn cache_playback_at(episode_id: &str, raw: &[u8], now: Instant) {
+    let Ok(mut cache) = PLAYBACK_CACHE.lock() else {
+        return;
+    };
+    cache.retain(|_, cached| cached.expires > now);
+    cache.remove(episode_id);
+    while cache.len() >= MAX_PLAYBACK_CACHE {
+        let Some(evict) = cache
+            .iter()
+            .min_by_key(|(_, cached)| cached.expires)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        cache.remove(&evict);
+    }
+    cache.insert(
+        episode_id.to_owned(),
+        CachedPlayback {
+            raw: Zeroizing::new(raw.to_vec()),
+            expires: now + PLAYBACK_CACHE_TTL,
+        },
+    );
+}
+
+fn forget_playback(episode_id: &str) {
+    if let Ok(mut cache) = PLAYBACK_CACHE.lock() {
+        cache.remove(episode_id);
+    }
+}
+
+fn lookup_cached_playback(episode_id: &str) -> Option<(u32, Vec<playback::Stream>)> {
+    let raw = cached_playback_at(episode_id, Instant::now())?;
+    match playback::parse(&raw, episode_id) {
+        Ok(model) => {
+            let duration_ms = model.duration_ms;
+            let streams = model.playable();
+            if !streams.is_empty() {
+                return Some((duration_ms, streams));
+            }
+        }
+        Err(_) => {}
+    }
+    forget_playback(episode_id);
+    None
+}
+
+fn ordered_tab_origins_at(device: &str, now: Instant) -> [&'static str; 3] {
+    let mut order = TAB_ORIGINS;
+    let Ok(mut preferred) = PREFERRED_TABS.lock() else {
+        return order;
+    };
+    preferred.retain(|_, tab| tab.expires > now);
+    if let Some(tab) = preferred.get(device)
+        && let Some(origin) = TAB_ORIGINS.get(tab.origin)
+        && let Some(position) = order.iter().position(|candidate| candidate == origin)
+    {
+        order.swap(0, position);
+    }
+    order
+}
+
+fn ordered_tab_origins(device: &str) -> [&'static str; 3] {
+    ordered_tab_origins_at(device, Instant::now())
+}
+
+fn remember_tab_origin_at(device: &str, origin: &str, now: Instant) {
+    let Some(index) = TAB_ORIGINS
+        .iter()
+        .position(|candidate| *candidate == origin)
+    else {
+        return;
+    };
+    let Ok(mut preferred) = PREFERRED_TABS.lock() else {
+        return;
+    };
+    preferred.retain(|_, tab| tab.expires > now);
+    preferred.remove(device);
+    while preferred.len() >= MAX_PREFERRED_TABS {
+        let Some(evict) = preferred
+            .iter()
+            .min_by_key(|(_, tab)| tab.expires)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        preferred.remove(&evict);
+    }
+    preferred.insert(
+        device.to_owned(),
+        PreferredTab {
+            origin: index,
+            expires: now + PREFERRED_TAB_TTL,
+        },
+    );
+}
+
+fn remember_tab_origin(device: &str, origin: &str) {
+    remember_tab_origin_at(device, origin, Instant::now());
+}
+
+fn is_fresh_device(created_at: u64, now_secs: u64) -> bool {
+    now_secs.saturating_sub(created_at) < FRESH_DEVICE_WINDOW.as_secs()
+}
+
+fn current_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Debug)]
 pub struct SeriesEpisode {
@@ -546,82 +693,157 @@ enum Failure {
     Other(String),
 }
 
+fn safe_api_redirect(base: &str, location: &str) -> Option<String> {
+    let base = url::Url::parse(base).ok()?;
+    let target = base.join(location).ok()?;
+    if target.scheme() != "https"
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || !matches!(target.port(), None | Some(443))
+    {
+        return None;
+    }
+    let host = target.host_str()?.to_ascii_lowercase();
+    let allowed = host == "fqnovel.com"
+        || host.ends_with(".fqnovel.com")
+        || host == "snssdk.com"
+        || host.ends_with(".snssdk.com");
+    allowed.then(|| target.to_string())
+}
+
+fn playback_request(
+    profile: &Profile,
+    episode_id: &str,
+    origin: &str,
+    now_millis: i64,
+) -> Result<(String, Vec<(String, String)>), String> {
+    let signed = sign::sign_video_tab(profile, episode_id, now_millis)?;
+    let url = format!("{origin}{TAB_PATH}?{}", signed.query);
+    let mut headers = signed.headers;
+    headers.push(("User-Agent".into(), sign::VIDEO_TAB_USER_AGENT.to_owned()));
+    headers.push((
+        "Accept".into(),
+        "application/json; charset=utf-8,application/x-protobuf".into(),
+    ));
+    headers.push((
+        "Content-Type".into(),
+        "application/json; charset=UTF-8".into(),
+    ));
+    headers.push(("sdk-version".into(), "2".into()));
+    headers.push(("x-xs-from-web".into(), "0".into()));
+    headers.push(("passport-sdk-version".into(), "5051452".into()));
+    headers.push(("x-ss-dp".into(), "8662".into()));
+    if !profile.ttreq.is_empty() {
+        headers.push(("Cookie".into(), profile.cookie_header()));
+    }
+    headers.push(("cache-control".into(), "no-store".into()));
+    Ok((url, headers))
+}
+
 fn playback(
     profile: &Profile,
     device: &str,
     episode_id: &str,
     route: &str,
 ) -> Result<(u32, Vec<playback::Stream>), String> {
+    if let Some(cached) = lookup_cached_playback(episode_id) {
+        return Ok(cached);
+    }
     PLAYBACK_COOLDOWN.check(device)?;
     let mut last = String::from("no supported system proxy route");
     let mut all_empty = true;
     let mut attempted = false;
     let mut incompatible = false;
-    'domains: for origin in TAB_ORIGINS {
-        let signed = sign::sign_video_tab(profile, episode_id, tt::now_millis())?;
-        let url = format!("{origin}{TAB_PATH}?{}", signed.query);
-        let mut headers = signed.headers;
-        headers.push(("User-Agent".into(), sign::VIDEO_TAB_USER_AGENT.to_owned()));
-        headers.push(("Accept".into(), "application/json; charset=utf-8".into()));
-        if !profile.ttreq.is_empty() {
-            headers.push(("Cookie".into(), profile.cookie_header()));
-        }
-        headers.push(("cache-control".into(), "no-store".into()));
-        for client in api_clients(route, MAX_API_BODY) {
-            PLAYBACK_COOLDOWN.check(device)?;
-            let mut request =
-                client.request(&url, courierust::courierust_http::method::Method::GET);
-            for (name, value) in &headers {
-                let name = HeaderName::from_bytes(name.as_bytes())
-                    .map_err(|_| "invalid Hongguo request header")?;
-                request = request.header(name, value.clone());
-            }
-            attempted = true;
-            match request.send() {
-                Ok(response) => {
-                    PLAYBACK_COOLDOWN.check_response(device, &response)?;
-                    let status = response.status.as_u16();
-                    if !(200..300).contains(&status) {
-                        all_empty = false;
-                        last = format!("Hongguo playback HTTP {status}");
-                        continue 'domains;
+    let fresh_device = is_fresh_device(profile.created_at, current_secs());
+    let mut retried_fresh = false;
+    loop {
+        'domains: for origin in ordered_tab_origins(device) {
+            let (url, headers) = playback_request(profile, episode_id, origin, tt::now_millis())?;
+            for client in api_clients(route, MAX_API_BODY) {
+                PLAYBACK_COOLDOWN.check(device)?;
+                let mut current = url.clone();
+                let mut redirects = 0;
+                loop {
+                    let mut request =
+                        client.request(&current, courierust::courierust_http::method::Method::GET);
+                    for (name, value) in &headers {
+                        let name = HeaderName::from_bytes(name.as_bytes())
+                            .map_err(|_| "invalid Hongguo request header")?;
+                        request = request.header(name, value.clone());
                     }
-                    let raw = match decode(response, MAX_API_BODY) {
-                        Ok(raw) => raw,
-                        Err(error) => {
+                    attempted = true;
+                    match request.send() {
+                        Ok(response) => {
+                            PLAYBACK_COOLDOWN.check_response(device, &response)?;
+                            let status = response.status.as_u16();
+                            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                                if redirects < 4
+                                    && let Some(next) = response
+                                        .headers
+                                        .get("location")
+                                        .and_then(|value| value.to_str().ok())
+                                        .and_then(|location| safe_api_redirect(&current, location))
+                                {
+                                    redirects += 1;
+                                    current = next;
+                                    continue;
+                                }
+                                all_empty = false;
+                                last = format!("Hongguo playback HTTP {status}");
+                                continue 'domains;
+                            }
+                            if !(200..300).contains(&status) {
+                                all_empty = false;
+                                last = format!("Hongguo playback HTTP {status}");
+                                continue 'domains;
+                            }
+                            let raw = match decode(response, MAX_API_BODY) {
+                                Ok(raw) => raw,
+                                Err(error) => {
+                                    all_empty = false;
+                                    last = error;
+                                    continue 'domains;
+                                }
+                            };
+                            if raw.iter().all(u8::is_ascii_whitespace) {
+                                last = "Hongguo playback returned an empty response".into();
+                                continue 'domains;
+                            }
                             all_empty = false;
-                            last = error;
+                            if let Some(code) = business_rejection(&raw) {
+                                PLAYBACK_COOLDOWN.open(device)?;
+                                return Err(business_error(code));
+                            }
+                            match playback::parse(&raw, episode_id) {
+                                Ok(model) => {
+                                    let duration_ms = model.duration_ms;
+                                    let streams = model.playable();
+                                    if !streams.is_empty() {
+                                        cache_playback_at(episode_id, &raw, Instant::now());
+                                        remember_tab_origin(device, origin);
+                                        return Ok((duration_ms, streams));
+                                    }
+                                    incompatible = true;
+                                }
+                                Err(error) => last = error,
+                            }
                             continue 'domains;
                         }
-                    };
-                    if raw.iter().all(u8::is_ascii_whitespace) {
-                        last = "Hongguo playback returned an empty response".into();
-                        continue 'domains;
-                    }
-                    all_empty = false;
-                    if let Some(code) = business_rejection(&raw) {
-                        PLAYBACK_COOLDOWN.open(device)?;
-                        return Err(business_error(code));
-                    }
-                    match playback::parse(&raw, episode_id) {
-                        Ok(model) => {
-                            let duration_ms = model.duration_ms;
-                            let streams = model.playable();
-                            if !streams.is_empty() {
-                                return Ok((duration_ms, streams));
-                            }
-                            incompatible = true;
+                        Err(value) => {
+                            all_empty = false;
+                            last = format!("playback request failed ({:?})", value.kind);
+                            break;
                         }
-                        Err(error) => last = error,
                     }
-                    continue 'domains;
-                }
-                Err(value) => {
-                    all_empty = false;
-                    last = format!("playback request failed ({:?})", value.kind);
                 }
             }
         }
+        if all_empty && attempted && fresh_device && !retried_fresh {
+            retried_fresh = true;
+            std::thread::sleep(FRESH_DEVICE_RETRY_DELAY);
+            continue;
+        }
+        break;
     }
     if all_empty && attempted {
         return Err(PLAYBACK_COOLDOWN.open_error(device)?);
@@ -746,6 +968,7 @@ pub fn prepare(
     let size = stream.size;
     let encrypted = stream.encrypted;
     let token = store_pending(Pending {
+        episode_id: episode_id.to_owned(),
         url: stream_url.clone(),
         backup_url: stream.backup_url,
         size,
@@ -789,21 +1012,32 @@ pub fn start(token: &str, route: &str) -> Result<HongguoMedia, String> {
     let bytes = match pending.size {
         0 => size(&pending.url, route),
         1..=MAX_MEDIA => Ok(pending.size),
-        _ => return Err("media size is outside the supported range".into()),
+        _ => {
+            forget_playback(&pending.episode_id);
+            return Err("media size is outside the supported range".into());
+        }
     };
-    match bytes.and_then(|size| crate::cenc::open_with_key(pending.url, size, key, route)) {
+    let pending_url = pending.url.clone();
+    match bytes.and_then(|size| crate::cenc::open_with_key(pending_url, size, key, route)) {
         Ok(url) => Ok(HongguoMedia {
             url,
             retry_token: None,
         }),
         Err(error) => {
             let (url, backup_url) = if can_try_mirror(&error) {
-                (pending.backup_url.ok_or_else(|| error.to_string())?, None)
+                let Some(backup_url) = pending.backup_url.clone() else {
+                    forget_playback(&pending.episode_id);
+                    return Err(error.to_string());
+                };
+                (backup_url, None)
             } else {
-                let RangeRedirect(url) = error
-                    .downcast::<RangeRedirect>()
-                    .map_err(|e| e.to_string())?;
-                (url, pending.backup_url)
+                match error.downcast::<RangeRedirect>() {
+                    Ok(RangeRedirect(url)) => (url, pending.backup_url.clone()),
+                    Err(error) => {
+                        forget_playback(&pending.episode_id);
+                        return Err(error.to_string());
+                    }
+                }
             };
             let retry_token = store_pending(Pending {
                 url: url.clone(),
@@ -840,6 +1074,138 @@ mod tests {
         ]}}}"#;
 
     #[test]
+    fn playback_request_uses_the_player_query_and_signing_headers() {
+        let mut profile = Profile::new().unwrap();
+        profile.device_id = "9007199254740993".into();
+        profile.install_id = "9007199254740995".into();
+        profile.ttreq = "guest-ticket".into();
+        let origin = "https://api5-normal-sinfonlineb.fqnovel.com";
+        let (url, headers) =
+            playback_request(&profile, "7706112726304558105", origin, 1_763_460_000_123).unwrap();
+        assert!(url.starts_with(&format!(
+            "{origin}{TAB_PATH}?aid=8662&app_name=novelread&version_code=74332&version_name=7.4.3.32"
+        )));
+        assert!(url.contains("&iid=9007199254740995&cdid="));
+        assert!(url.contains("&device_id=9007199254740993&video_id=7706112726304558105"));
+        assert!(url.contains("&from_video_id=&ts=1763460000&_rticket=1763460000123"));
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find_map(|(key, value)| (key == name).then_some(value.as_str()))
+        };
+        assert_eq!(header("x-khronos"), Some("1763460000"));
+        assert_eq!(header("x-ss-req-ticket"), Some("1763460000000"));
+        assert!(!header("x-argus").unwrap_or_default().is_empty());
+        assert!(!header("x-ladon").unwrap_or_default().is_empty());
+        assert!(
+            header("User-Agent")
+                .unwrap()
+                .starts_with("com.phoenix.read/71332 ")
+        );
+        assert_eq!(
+            header("Accept"),
+            Some("application/json; charset=utf-8,application/x-protobuf")
+        );
+        assert_eq!(
+            header("Content-Type"),
+            Some("application/json; charset=UTF-8")
+        );
+        assert_eq!(header("sdk-version"), Some("2"));
+        assert_eq!(header("x-xs-from-web"), Some("0"));
+        assert_eq!(header("passport-sdk-version"), Some("5051452"));
+        assert_eq!(header("x-ss-dp"), Some("8662"));
+        assert_eq!(header("Cookie"), Some(profile.cookie_header().as_str()));
+        assert_eq!(header("cache-control"), Some("no-store"));
+        for obsolete in ["x-medusa", "x-helios", "x-ss-stub"] {
+            assert_eq!(header(obsolete), None);
+        }
+        let (_, next) =
+            playback_request(&profile, "7706112726304558105", origin, 1_763_460_000_123).unwrap();
+        let value = |headers: &[(String, String)], name: &str| {
+            headers
+                .iter()
+                .find_map(|(key, value)| (key == name).then_some(value.clone()))
+                .unwrap()
+        };
+        assert_ne!(value(&headers, "x-argus"), value(&next, "x-argus"));
+        assert_ne!(value(&headers, "x-ladon"), value(&next, "x-ladon"));
+    }
+
+    #[test]
+    fn playback_cache_and_preferred_routes_are_bounded_and_expire() {
+        let id = "12345";
+        let now = Instant::now();
+        let raw = br#"{"code":"0","data":{"video_model_data":{"12345":{"video_model":{"video_duration":12,"video_list":[{"main_url":"https://cdn.example/cached.mp4","vwidth":720,"vheight":1280,"size":100,"codec_type":"h264"}]}}}}}"#;
+        cache_playback_at(id, raw, now);
+        let (duration, streams) = lookup_cached_playback(id).unwrap();
+        assert_eq!(duration, 12_000);
+        assert_eq!(streams[0].url, "https://cdn.example/cached.mp4");
+        assert!(cached_playback_at(id, now + PLAYBACK_CACHE_TTL).is_none());
+        forget_playback(id);
+
+        for index in 0..(MAX_PLAYBACK_CACHE + 2) {
+            cache_playback_at(
+                &format!("cache-test-{index}"),
+                raw,
+                now + Duration::from_secs(index as u64),
+            );
+        }
+        assert!(cached_playback_at("cache-test-0", now + Duration::from_secs(1)).is_none());
+        let newest = format!("cache-test-{}", MAX_PLAYBACK_CACHE + 1);
+        assert!(cached_playback_at(&newest, now + Duration::from_secs(1)).is_some());
+        for index in 0..(MAX_PLAYBACK_CACHE + 2) {
+            forget_playback(&format!("cache-test-{index}"));
+        }
+        forget_playback(&newest);
+
+        let device = "preferred-test-device";
+        remember_tab_origin_at(device, TAB_ORIGINS[2], now);
+        assert_eq!(
+            ordered_tab_origins_at(device, now + Duration::from_secs(1))[0],
+            TAB_ORIGINS[2]
+        );
+        assert_eq!(
+            ordered_tab_origins_at(device, now + PREFERRED_TAB_TTL)[0],
+            TAB_ORIGINS[0]
+        );
+        if let Ok(mut preferred) = PREFERRED_TABS.lock() {
+            preferred.remove(device);
+        }
+        assert!(is_fresh_device(100, 110));
+        assert!(!is_fresh_device(100, 115));
+        assert!(is_fresh_device(100, 99));
+    }
+
+    #[test]
+    fn api_redirects_stay_on_trusted_https_hosts() {
+        let base = "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/?a=1";
+        assert_eq!(
+            safe_api_redirect(base, "/next?q=2").as_deref(),
+            Some("https://api5-normal-sinfonlineb.fqnovel.com/next?q=2")
+        );
+        assert_eq!(
+            safe_api_redirect(base, "https://redirect.snssdk.com/path?q=1").as_deref(),
+            Some("https://redirect.snssdk.com/path?q=1")
+        );
+        for invalid in [
+            "http://api5-normal-sinfonlineb.fqnovel.com/next",
+            "https://evil.example/next",
+            "https://api5-normal-sinfonlineb.fqnovel.com.evil.example/next",
+            "https://api5-normal-sinfonlineb.fqnovel.com:8443/next",
+            "https://user@api5-normal-sinfonlineb.fqnovel.com/next",
+        ] {
+            assert_eq!(safe_api_redirect(base, invalid), None, "{invalid}");
+        }
+        assert_eq!(
+            safe_api_redirect(
+                base,
+                "https://api5-normal-sinfonlineb.fqnovel.com.evil.example/https://api5-normal-sinfonlineb.fqnovel.com/next"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn a_disconnected_origin_can_hand_off_once_without_renewing_the_session() {
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let route = format!("PROXY {}", proxy.local_addr().unwrap());
@@ -847,6 +1213,7 @@ mod tests {
         let created = Instant::now();
         let mirror = "https://mirror.example/episode";
         let token = store_pending(Pending {
+            episode_id: "episode-test".into(),
             url: "https://origin.example/episode".into(),
             backup_url: Some(mirror.into()),
             size: 4096,

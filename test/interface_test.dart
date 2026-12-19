@@ -297,6 +297,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(api.rankings.length, rankings);
       expect(catalogPosition().pixels, 0);
+
+      final channel = find.widgetWithText(ChoiceChip, '红果短剧');
+      await tester.ensureVisible(channel);
+      await tester.tap(channel);
+      await tester.pumpAndSettle();
+      final search = find.byType(SearchBar).hitTestable();
+      expect(search, findsNothing);
+      final catalog = find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('剧场'),
+      );
+      await tester.tap(catalog);
+      await tester.pumpAndSettle();
+      expect(search, findsOneWidget);
+      expect(tester.widget<ChoiceChip>(channel).selected, isTrue);
+      await tester.enterText(search, '剧目 17');
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(DramaShelf),
+          matching: find.text('剧目 17'),
+        ),
+        findsOneWidget,
+      );
     },
   );
 

@@ -2039,6 +2039,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final catalog = find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('剧场'),
+      );
+      await tester.tap(catalog);
+      await tester.pumpAndSettle();
       final filter = find.widgetWithText(
         ChoiceChip,
         source.publishers[id] == Publisher.comic ? '红果漫剧' : '红果短剧',
@@ -2046,8 +2052,13 @@ void main() {
       await tester.ensureVisible(filter);
       await tester.tap(filter);
       await tester.pumpAndSettle();
+      // Revealing the chip can scroll the desktop search bar above the viewport.
+      await tester.tap(catalog);
+      await tester.pumpAndSettle();
+      final search = find.byType(SearchBar).hitTestable();
+      expect(search, findsOneWidget);
       final name = source.byId[id]!.title;
-      await tester.enterText(find.byType(EditableText).first, name);
+      await tester.enterText(search, name);
       await tester.pumpAndSettle();
       await _tapDramaCard(tester, id);
       final deadline = Stopwatch()..start();

@@ -1,10 +1,11 @@
-//! Playback request signing (multi_video_model V5).
+//! App request signing. Playback `video_tab` uses the player-only Argus/Ladon
+//! signer; guest registration, details and search keep their captured layouts.
 
 use super::hash;
 use super::helios;
 use super::medusa;
+use super::player_sign;
 use super::tt;
-use super::v5;
 use crate::hongguo::profile::Profile;
 
 /// Ordered query for the non-playback player APIs, matching the reference
@@ -96,16 +97,22 @@ pub fn sign_standard(
     Err("standard request signing branch unavailable".into())
 }
 
-const TAB_VERSION_CODE: &str = "73932";
-const TAB_VERSION_NAME: &str = "7.3.9.32";
+const TAB_VERSION_CODE: &str = "74332";
+const TAB_VERSION_NAME: &str = "7.4.3.32";
 const TAB_CHANNEL: &str = "vivo_8662_64";
 const TAB_DEVICE_TYPE: &str = "PGT-AN10";
 const TAB_OS_VERSION: &str = "12";
 
-/// The GET playback carrier identifies as the 7.3.9.32 phone profile.
-pub const VIDEO_TAB_USER_AGENT: &str = "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)";
+/// The player request identifies as the 7.1.3.32 playback client, matching
+/// hongguo-open-player PR #143 while the query carries the 7.4.3.32 layout.
+pub const VIDEO_TAB_USER_AGENT: &str = "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
 
-fn video_tab_query(profile: &Profile, episode_id: &str) -> Vec<(String, String)> {
+fn video_tab_query(
+    profile: &Profile,
+    episode_id: &str,
+    timestamp: u64,
+    ticket: i64,
+) -> Vec<(String, String)> {
     vec![
         ("aid".into(), "8662".into()),
         ("app_name".into(), "novelread".into()),
@@ -116,8 +123,6 @@ fn video_tab_query(profile: &Profile, episode_id: &str) -> Vec<(String, String)>
         ("device_type".into(), TAB_DEVICE_TYPE.into()),
         ("os_version".into(), TAB_OS_VERSION.into()),
         ("update_version_code".into(), TAB_VERSION_CODE.into()),
-        ("manifest_version_code".into(), TAB_VERSION_CODE.into()),
-        ("pv_player".into(), TAB_VERSION_CODE.into()),
         ("iid".into(), profile.install_id.clone()),
         ("cdid".into(), profile.cdid.clone()),
         ("device_id".into(), profile.device_id.clone()),
@@ -130,67 +135,47 @@ fn video_tab_query(profile: &Profile, episode_id: &str) -> Vec<(String, String)>
         ("video_platform".into(), "1024".into()),
         ("source".into(), "0".into()),
         ("from_video_id".into(), String::new()),
-        ("_rticket".into(), String::new()),
+        ("ts".into(), timestamp.to_string()),
+        ("_rticket".into(), ticket.to_string()),
     ]
 }
 
-/// Signs a GET `video_tab` playback request. The query keeps the playback
-/// client's field order and advances `_rticket` until branch 0 is selected.
+/// Signs a GET `video_tab` playback request with the player's Argus/Ladon
+/// headers. The query order and percent-encoding are part of the signature.
 pub fn sign_video_tab(
     profile: &Profile,
     episode_id: &str,
     now_millis: i64,
 ) -> Result<Signed, String> {
-    let ts = u32::try_from(now_millis / 1000).map_err(|_| "system clock is out of range")?;
-    let mut values = video_tab_query(profile, episode_id);
-    let slot = values.len() - 1;
-    for offset in 0..1024i64 {
-        let ticket = now_millis + offset;
-        values[slot].1 = ticket.to_string();
-        let query = encode_v5_query(&values);
-        let Some(input) = v5::Input::new(&query, ts) else {
-            continue;
-        };
-        let random = entropy()?;
-        let headers = vec![
-            ("x-khronos".into(), ts.to_string()),
-            ("x-helios".into(), helios::helios(ts, random.helios)),
-            (
-                "x-medusa".into(),
-                v5::medusa(
-                    &input,
-                    &profile.device_id,
-                    TAB_VERSION_NAME,
-                    TAB_OS_VERSION,
-                    TAB_DEVICE_TYPE,
-                    TAB_CHANNEL,
-                    random.medusa,
-                )?,
-            ),
-        ];
-        return Ok(Signed {
-            query,
-            headers,
-            ticket: ticket.to_string(),
-        });
-    }
-    Err("video tab signing branch unavailable".into())
+    let ticket = u64::try_from(now_millis).map_err(|_| "system clock is out of range")?;
+    let timestamp = ticket / 1000;
+    let values = video_tab_query(profile, episode_id, timestamp, now_millis);
+    let query = encode_player_query(&values);
+    let headers = player_sign::sign_player(&query, timestamp)?;
+    Ok(Signed {
+        query,
+        headers,
+        ticket: timestamp
+            .checked_mul(1000)
+            .ok_or("system clock is out of range")?
+            .to_string(),
+    })
 }
 
-fn encode_v5_query(values: &[(String, String)]) -> String {
+fn encode_player_query(values: &[(String, String)]) -> String {
     let mut out = String::new();
     for (i, (key, value)) in values.iter().enumerate() {
         if i > 0 {
             out.push('&');
         }
-        encode_v5_component(key, &mut out);
+        encode_player_component(key, &mut out);
         out.push('=');
-        encode_v5_component(value, &mut out);
+        encode_player_component(value, &mut out);
     }
     out
 }
 
-fn encode_v5_component(value: &str, out: &mut String) {
+fn encode_player_component(value: &str, out: &mut String) {
     const UNRESERVED: &[u8] = b"-_.~*";
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || UNRESERVED.contains(&byte) {
@@ -356,9 +341,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn video_tab_query_matches_the_playback_carrier_order() {
+    fn video_tab_query_matches_the_player_request_order() {
         let profile = Profile::new().unwrap();
-        let signed = sign_video_tab(&profile, "7706112726304558105", 1_763_460_000_000).unwrap();
+        let signed = sign_video_tab(&profile, "7706112726304558105", 1_763_460_000_123).unwrap();
         let keys = signed
             .query
             .split('&')
@@ -376,8 +361,6 @@ mod tests {
                 "device_type",
                 "os_version",
                 "update_version_code",
-                "manifest_version_code",
-                "pv_player",
                 "iid",
                 "cdid",
                 "device_id",
@@ -390,13 +373,28 @@ mod tests {
                 "video_platform",
                 "source",
                 "from_video_id",
+                "ts",
                 "_rticket",
             ]
         );
-        assert!(signed.query.contains("version_name=7.3.9.32"));
+        assert!(signed.query.contains("version_name=7.4.3.32"));
+        assert!(signed.query.contains("version_code=74332"));
+        assert!(signed.query.contains("ts=1763460000"));
+        assert!(signed.query.contains("_rticket=1763460000123"));
         assert!(signed.query.contains("video_id=7706112726304558105"));
-        assert!(signed.headers.iter().any(|(name, _)| name == "x-medusa"));
+        assert!(signed.headers.iter().any(|(name, _)| name == "x-argus"));
+        assert!(signed.headers.iter().any(|(name, _)| name == "x-ladon"));
+        assert!(signed.headers.iter().any(|(name, _)| name == "x-khronos"));
+        assert!(
+            signed
+                .headers
+                .iter()
+                .any(|(name, _)| name == "x-ss-req-ticket")
+        );
+        assert!(!signed.headers.iter().any(|(name, _)| name == "x-medusa"));
+        assert!(!signed.headers.iter().any(|(name, _)| name == "x-helios"));
         assert!(!signed.headers.iter().any(|(name, _)| name == "x-ss-stub"));
+        assert_eq!(signed.ticket, "1763460000000");
     }
 
     #[test]

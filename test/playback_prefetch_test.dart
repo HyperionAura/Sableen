@@ -517,6 +517,38 @@ void main() {
     },
   );
 
+  test('a lookup that fails while paused waits for the next stage', () async {
+    final lookup = Completer<BufferedMedia?>();
+    final attempts = <String>[];
+    queue = PlaybackPrefetch(
+      resolve: library.followingEpisode,
+      prepare: (episode, _) async {
+        attempts.add(episode.id);
+        if (attempts.length == 1) return lookup.future;
+        return media[episode.id] = _Media(episode.id);
+      },
+      canRun: () => available,
+    );
+    await select(series, 0);
+    queue.update(50, 100);
+    await drain();
+    expect(attempts, ['a2']);
+
+    available = false;
+    lookup.completeError(const HttpException('unavailable'));
+    await drain();
+    available = true;
+    queue.update(60, 100);
+    await drain();
+    expect(attempts, ['a2', 'a3', 'a4']);
+    expect(media['a2'], isNull);
+
+    queue.update(80, 100);
+    await drain();
+    expect(attempts, ['a2', 'a3', 'a4', 'a2']);
+    expect(media['a2']!.targets, [50]);
+  });
+
   test('a stalled lookup cannot block or unlock a replacement queue', () async {
     final stale = Completer<BufferedMedia?>();
     final step = Completer<bool>();

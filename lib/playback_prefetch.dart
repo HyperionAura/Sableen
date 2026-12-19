@@ -306,8 +306,8 @@ class PlaybackPrefetch {
         slot.pending = _prepare(slot);
         await slot.pending;
         slot.pending = null;
-        if (!active()) return;
         if (slot.media == null) slot.failedAt = target;
+        if (!active()) return;
         _fillReady();
       }
       if (active() && _stage == stage) {

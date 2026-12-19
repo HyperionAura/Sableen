@@ -12,13 +12,13 @@ mod hash;
 mod helios;
 mod medusa;
 mod playback;
+mod player_sign;
 mod profile;
 mod proto;
 pub(crate) mod search;
 mod sign;
 mod spade;
 mod tt;
-mod v5;
 
 #[cfg(test)]
 mod tests {

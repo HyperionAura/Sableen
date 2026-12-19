@@ -1,4 +1,4 @@
-//! Parsing of the V5 `multi_video_model` response.
+//! Parsing of the player-signed `multi_video_model` response.
 //!
 //! The service returns one model per representation. Only the fields needed to
 //! hand a playable, decryptable stream to the local proxy are retained; key
@@ -253,8 +253,13 @@ impl Playback {
                 && !codec.contains("bvc2")
                 && (!stream.encrypted || !stream.key_material.is_empty())
         });
-        self.streams
-            .sort_by_key(|s| std::cmp::Reverse((s.short_edge(), s.size)));
+        self.streams.sort_by(|left, right| {
+            right
+                .short_edge()
+                .cmp(&left.short_edge())
+                .then_with(|| codec_rank(&left.codec).cmp(&codec_rank(&right.codec)))
+                .then_with(|| right.size.cmp(&left.size))
+        });
         self.streams.dedup_by_key(|s| s.short_edge());
         self.streams
     }
@@ -336,8 +341,27 @@ fn nonempty_json(value: &Value) -> bool {
     }
 }
 
+fn codec_rank(codec: &str) -> u8 {
+    let codec = codec.to_ascii_lowercase();
+    if matches!(codec.as_str(), "h264" | "avc" | "avc1") {
+        0
+    } else if matches!(
+        codec.as_str(),
+        "hevc" | "h265" | "hvc1" | "hev1" | "bytevc1"
+    ) {
+        1
+    } else {
+        2
+    }
+}
+
 fn playback_url(value: String, seed: &str) -> Result<String, String> {
-    let value = value.trim();
+    let cleaned = value
+        .trim()
+        .replace("\\/", "/")
+        .replace("\\u0026", "&")
+        .replace("&amp;", "&");
+    let value = cleaned.trim();
     if value.starts_with("https://") || value.starts_with("http://") {
         return Ok(value.to_owned());
     }
@@ -346,8 +370,12 @@ fn playback_url(value: String, seed: &str) -> Result<String, String> {
         return Err("empty playback URL".into());
     }
     if raw[0] == 0xa8 {
-        if raw.len() < 20 || raw[2] != 1 || raw[3] != 0 || !(raw.len() - 4).is_multiple_of(16) {
+        if raw.len() < 5 || raw[2] != 1 || raw[3] != 0 {
             return Err("invalid playback URL envelope".into());
+        }
+        let cipher_len = (raw.len() - 4) / 16 * 16;
+        if cipher_len == 0 {
+            return Err("playback URL ciphertext is truncated".into());
         }
         let seed = decode_base64(seed)?;
         if seed.is_empty() {
@@ -358,10 +386,10 @@ fn playback_url(value: String, seed: &str) -> Result<String, String> {
         material.extend_from_slice(&first);
         material.extend_from_slice(&hex::decode(URL_CONSTANT).expect("URL constant"));
         let key = sha512(&material);
-        let mut plain = cbc_decrypt(&key[..16], &key[16..32], &raw[4..]);
+        let mut plain = cbc_decrypt(&key[..16], &key[16..32], &raw[4..4 + cipher_len]);
         let padding = plain.last().copied().unwrap_or(0) as usize;
-        if (1..=16).contains(&padding) {
-            plain.truncate(plain.len().saturating_sub(padding));
+        if (1..=16).contains(&padding) && padding <= plain.len() {
+            plain.truncate(plain.len() - padding);
         }
         raw = plain;
     }
@@ -398,6 +426,29 @@ mod tests {
     fn accepts_standard_base64_in_playback_urls() {
         assert_eq!(decode_base64("a/j/").unwrap(), [0x6b, 0xf8, 0xff]);
         assert_eq!(decode_base64("a_j_").unwrap(), [0x6b, 0xf8, 0xff]);
+    }
+
+    #[test]
+    fn prefers_h264_at_the_same_quality_and_cleans_json_escaped_urls() {
+        let raw = model(
+            r#"[
+              {"main_url":"https:\\/\\/cdn.example\\/hevc.mp4?\\u0026a=1&amp;b=2","vwidth":1280,"vheight":720,"size":900,"codec_type":"bytevc1"},
+              {"main_url":"https://cdn.example/h264.mp4","vwidth":1280,"vheight":720,"size":500,"codec_type":"h264"},
+              {"main_url":"https://cdn.example/bytevc2.mp4","vwidth":1280,"vheight":720,"size":2000,"codec_type":"bytevc2"}
+            ]"#,
+        );
+        let streams = parse(&raw, "12345").unwrap().playable();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].url, "https://cdn.example/h264.mp4");
+        assert_eq!(streams[0].codec, "h264");
+        assert_eq!(
+            playback_url(
+                r"https:\/\/cdn.example\/v.mp4?a=1\u0026b=2&amp;c=3".into(),
+                ""
+            )
+            .unwrap(),
+            "https://cdn.example/v.mp4?a=1&b=2&c=3"
+        );
     }
 
     #[test]

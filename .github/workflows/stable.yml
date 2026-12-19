@@ -376,6 +376,29 @@ jobs:
           script: |
             printf 'smoke_started=true\n' >> "$GITHUB_OUTPUT"
             bash tool/ci/android-smoke.sh
+      - name: Record emulator host diagnostics
+        if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' }}
+        continue-on-error: true
+        run: &record_android_host |
+          {
+            free -m
+            df -h "$HOME" "$ANDROID_HOME"
+            sudo dmesg --color=never | grep -Ei 'oom-kill|out of memory|killed process|segfault|invalid opcode|qemu-system|kvm:' | tail -n 80 || true
+          } > "$RUNNER_TEMP/android-emulator-host.log"
+      - name: Upload primary Android emulator diagnostics
+        if: ${{ !cancelled() && (steps.android_display.outcome == 'failure' || steps.android_smoke.outcome == 'failure') }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-playback-diagnostic
+          path: |
+            ${{ runner.temp }}/android-playback-5554.png
+            ${{ runner.temp }}/android-playback-5554.log
+            ${{ runner.temp }}/android-emulator-5554.log
+            ${{ runner.temp }}/android-emulator-host.log
+            ${{ runner.temp }}/android-xvfb.log
+          if-no-files-found: ignore
+          retention-days: 2
       - name: Retry Android tests on a fresh emulator
         id: android_retry
         if: >-
@@ -397,23 +420,20 @@ jobs:
       - name: Require a successful Android smoke test
         if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' && steps.android_retry.outcome == 'skipped' }}
         run: exit 1
-      - name: Record emulator host diagnostics
-        if: ${{ !cancelled() && steps.android_smoke.outcome == 'failure' }}
-        run: |
-          {
-            free -m
-            df -h "$HOME" "$ANDROID_HOME"
-            sudo dmesg --color=never | grep -Ei 'oom-kill|out of memory|killed process|segfault|invalid opcode|qemu-system|kvm:' | tail -n 80 || true
-          } > "$RUNNER_TEMP/android-emulator-host.log"
-      - name: Upload Android emulator diagnostics
-        if: ${{ !cancelled() && (steps.android_display.outcome == 'failure' || steps.android_smoke.outcome == 'failure') }}
+      - name: Record fallback emulator host diagnostics
+        if: ${{ !cancelled() && steps.android_retry.outcome == 'failure' }}
+        continue-on-error: true
+        run: *record_android_host
+      - name: Upload fallback Android emulator diagnostics
+        if: ${{ !cancelled() && steps.android_retry.outcome == 'failure' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: android-playback-diagnostic
+          name: android-playback-retry-diagnostic
           path: |
-            ${{ runner.temp }}/android-playback*.png
-            ${{ runner.temp }}/android-playback-*.log
-            ${{ runner.temp }}/android-emulator-*.log
+            ${{ runner.temp }}/android-playback-5556.png
+            ${{ runner.temp }}/android-playback-5556.log
+            ${{ runner.temp }}/android-emulator-5556.log
+            ${{ runner.temp }}/android-emulator-host.log
             ${{ runner.temp }}/android-xvfb.log
           if-no-files-found: ignore
           retention-days: 2

@@ -312,16 +312,19 @@ void _registerPlaybackChecks() {
         series.isEmpty ? 1000 : 2000,
       );
       await _enterMobileTheater();
-      await run.start();
+      await run.start(observeSeries: true);
       final player = run.player;
-      final native = player.platform as NativePlayer;
       final decoders = <String, int>{};
       for (var i = 1; i <= count; i++) {
-        await run.decoded('$i');
-        await _waitForVideoOutput(tester, native);
-        expect(run.sessions[run.url], '$i');
-        if (series.isNotEmpty) expect(player.state.height, 1280);
-        final decoder = await native.getProperty('hwdec-current');
+        final id = '$i';
+        await run.waitFor(
+          'decoded episode $id',
+          () => run.observations.containsKey(id),
+        );
+        final observation = run.observations[id]!;
+        expect(run.sessions[observation.uri], id);
+        if (series.isNotEmpty) expect(observation.height, 1280);
+        final decoder = observation.decoder;
         decoders.update(decoder, (n) => n + 1, ifAbsent: () => 1);
         if (i == 1 || i % 20 == 0 || i == count) {
           await run.sample('episode-$i');
@@ -333,6 +336,10 @@ void _registerPlaybackChecks() {
         if (i == count ~/ 2) tester.binding.handleMemoryPressure();
       }
       await run.waitFor('last completion', () => player.state.completed);
+      expect(
+        run.observations.keys,
+        orderedEquals(run.drama.episodes.map((episode) => episode.id)),
+      );
       await run.exit();
       expect(run.library.writeFailed, isFalse);
       final completed = run.library.history.where((entry) => entry.completed);
@@ -546,15 +553,18 @@ class _FixtureRun {
   final Map<int, List<String>> files;
   final disk = _TestPreferences();
   final sessions = <Uri, String>{};
+  final observations = <String, ({Uri uri, int? height, String decoder})>{};
+  StreamSubscription<Duration>? _positionEvents;
   late final library = Library(disk);
   late final Drama drama;
   late Player player;
   Uri get url => Uri.parse(player.state.playlist.medias.single.uri);
 
-  Future<void> start() async {
+  Future<void> start({bool observeSeries = false}) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await sample('before');
     final watch = Stopwatch()..start();
+    final observerReady = observeSeries ? Completer<void>() : null;
     await tester.pumpWidget(
       MaterialApp(
         theme: theaterTheme(Brightness.dark, null, Palette.monet),
@@ -563,6 +573,7 @@ class _FixtureRun {
           drama: drama,
           initial: 0,
           openCenc: (episode, _, request) async {
+            await observerReady?.future;
             final edge = request.shortEdge == 0
                 ? files.keys.first
                 : request.shortEdge;
@@ -591,13 +602,57 @@ class _FixtureRun {
       ),
     );
     player = tester.widget<Video>(find.byType(Video)).controller.player;
-    await decoded('1');
     final native = player.platform as NativePlayer;
-    await _waitForVideoOutput(tester, native);
+    if (observeSeries) {
+      // A one-second clip can advance between two frames pumped by the test.
+      final events = player.stream.position.listen(_observeEpisode);
+      _positionEvents = events;
+      addTearDown(events.cancel);
+      observerReady!.complete();
+      await waitFor(
+        'first decoded episode',
+        () => observations.containsKey('1'),
+      );
+    } else {
+      await decoded('1');
+      await _waitForVideoOutput(tester, native);
+    }
     final elapsed = watch.elapsedMilliseconds;
+    final first = observations['1'];
+    final height = first?.height ?? player.state.height;
+    final decoder = first?.decoder ?? await native.getProperty('hwdec-current');
     debugPrint(
-      'CENC ${player.state.width}x${player.state.height} advancing at ${elapsed}ms, hwdec=${await native.getProperty('hwdec-current')}',
+      'CENC ${files.keys.first}x$height advancing at ${elapsed}ms, hwdec=$decoder',
     );
+  }
+
+  Future<void> _observeEpisode(Duration position) async {
+    final state = player.state;
+    final address = state.playlist.medias.singleOrNull?.uri;
+    if (address == null ||
+        position <= Duration.zero ||
+        state.width != files.keys.first ||
+        !state.playing ||
+        state.buffering) {
+      return;
+    }
+    final uri = Uri.parse(address);
+    final id = sessions[uri];
+    if (id == null || observations.containsKey(id)) return;
+
+    final native = player.platform as NativePlayer;
+    // The advancing clock implies initialization. Read the native properties
+    // before yielding so they describe the media that emitted this position.
+    final [path, output, decoder] = await Future.wait([
+      for (final property in ['path', 'vo-configured', 'hwdec-current'])
+        native.getProperty(property, waitForInitialization: false),
+    ]);
+    if (path == address && output == 'yes') {
+      observations.putIfAbsent(
+        id,
+        () => (uri: uri, height: state.height, decoder: decoder),
+      );
+    }
   }
 
   Future<void> key(LogicalKeyboardKey key) async {
@@ -634,6 +689,7 @@ class _FixtureRun {
   }
 
   Future<void> exit() async {
+    await _positionEvents?.cancel();
     await _unmountPlayer(tester, player);
     await tester.pump(const Duration(seconds: 1));
     await library.pendingWrites;

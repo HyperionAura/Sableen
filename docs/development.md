@@ -143,7 +143,7 @@ Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显
 flutter drive --profile --driver=test_driver/playback.dart --target=integration_test/playback_test.dart -d DEVICE --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_VERIFY_PUBLISHER_AUTOPLAY=true
 ```
 
-正式长剧验收同时设置 `SABLEEN_PUBLISHER_EDITION` 和 `SABLEEN_PUBLISHER_FULL_RUN=true`。所选版本须从第一集起连续收录至少 80 集，且与发行总集数相符。测试播放到每集自然结束，检查同一播放器接播、完成记录和端口关闭。将运行驱动的环境变量 `SABLEEN_PLAYBACK_TIMEOUT_MINUTES` 设为高于作品总时长的值。Android CI 的 101 集 CENC 样片回归使用本地测试片，验证顺序和资源回收。
+正式长剧验收同时设置 `SABLEEN_PUBLISHER_EDITION` 和 `SABLEEN_PUBLISHER_FULL_RUN=true`。所选版本须从第一集起连续收录至少 80 集，且与发行总集数相符。测试播放到每集自然结束，检查同一播放器接播、完成记录、至少 90% 的观看时长和端口关闭。将运行驱动的环境变量 `SABLEEN_PLAYBACK_TIMEOUT_MINUTES` 设为高于作品总时长的值。Android CI 使用本地 CENC 样片验证 101 集接播，通过播放器事件逐集记录播放进度和视频输出，并检查顺序、完成记录和资源回收。
 
 `SABLEEN_CENC_EPISODES=101` 配合 `SABLEEN_CENC_TEST_FILE` 将仓库的一秒样片作为 101 个独立分集连续播放。若提供 `SABLEEN_CENC_SERIES`，连播测试改用该目录中的 `1.mp4` 至 `101.mp4`，每段 2 秒、720×1280。`SABLEEN_PORTRAIT_720` 和 `SABLEEN_PORTRAIT_360` 分别指向 25 秒的 720×1280 和 360×640 测试片。上述 CENC 样片使用仓库样片的测试 KID 和密钥。测试记录播放进度和视频输出均就绪时的耗时、解码器和进程 RSS，并检查快捷键、清晰度切换、续播和会话释放。样片可传设备文件路径或通过 ADB 反向转发的回环 HTTP 地址，计时前先保存至设备临时目录。样片连播只验证播放器行为，线上可播集数取决于片方提供的内容。
 

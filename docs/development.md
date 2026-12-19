@@ -46,7 +46,7 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 
 `sableen-ci android-catalog` 在应用冷启动后核对「猜你喜欢」及两个红果频道的选中状态和可见剧目。通过片方正片审计后，CI 在独立模拟器上运行 `android-offline`，按剧名定位作品并下载指定分集。模拟器断网后，测试冷启动应用，从「下载」页打开同一集，在回放前后确认系统均无默认网络。
 
-Android CI 在 Xvfb 上运行 API 35 模拟器，使用 Mesa llvmpipe 软件 OpenGL 渲染，并关闭模拟器的 Vulkan 功能。主测试固定使用模拟器 37.3.10。脚本在播放集成测试前等待 ADB 和包管理器就绪。若模拟器启动失败、测试启动时出现已知的 Dart VM 或 DDS 连接错误，或用例因 ADB 断开而未完成，CI 会在不同端口用模拟器 36.6.11 和全新 AVD 重跑一次完整的播放集成和发行包验收。测试断言失败会直接使作业失败。主模拟器失败后，CI 在启动备用模拟器之前上传可用的测试输出、截图、模拟器日志和宿主机诊断。备用模拟器失败时，CI 上传该次尝试的诊断制品。本机可通过 `SABLEEN_CENC_TEST_FILE` 指定模拟器可访问的样片地址。[Android 验收流程](../tool/ci/android-smoke.sh)
+Android CI 先编译测试 APK 和通用发行 APK，再启动模拟器。Ubuntu 显式安装 `libpulse0`，并在启动前用 `ldd` 检查 QEMU。第 61 次运行的两份启动日志均记录了缺少 `libpulse.so.0`，进程在系统开机前退出。首选 API 35 Google APIs、KVM 和 Xvfb/Mesa，备用使用新建的 API 34 AOSP 虚拟设备、独立 ADB 端口及无窗口 SwiftShader。备用只处理显示初始化、开机和已识别的测试连接故障。测试断言失败会直接使作业失败。两次尝试分别上传模拟器日志和可用的测试诊断。[工作流](../.github/workflows/stable.yml) · [验收脚本](../tool/ci/android-smoke.sh)
 
 Android 在后台校验 FlickReels 下载文件的 SHA-256 时，同步记录 MPEG-TS 的视频随机访问点和时间戳。打开已校验的分集时，应用生成仅引用同目录 `.ts` 文件的本地 HLS 字节范围清单。续播或拖动时间轴时，解码器可从目标位置之前的关键帧开始读取。原文件无需转码或复制，删除下载时一并清理清单。[下载队列](../lib/download_queue.dart) · [本地 HLS 索引](../lib/offline_hls.dart)
 
@@ -60,7 +60,7 @@ Android 17 x86-64 模拟器上的通用 APK（SHA-256 前 16 位 `6f591c6ca2cbbc
 
 ## 首页推荐
 
-「猜你喜欢」和两个红果频道共用本机最近 512 条分集记录。分类只限制候选作品，跨频道的观看记录仍计入兴趣。排序使用实际观看时长，以 21 天为半衰期，匹配题材及与已看作品共有的连续双字。缺少观看记录时按热榜位置加权抽样。手动刷新会重排当前频道，榜单网络请求失败时仍可用缓存换片。[推荐输入](../lib/library.dart) · [兴趣权重](../rust/src/api/library.rs)
+「猜你喜欢」、两个红果频道和启动推荐共用本机收藏与最近 512 条分集记录。分类只限制候选作品，跨频道的观看记录仍计入兴趣。观看信号按实际观看时长、完成比例和 21 天半衰期加权。短暂划过只降低近期重复曝光，收藏和达到观看阈值的记录才参与题材和标题匹配。同一系列的观看贡献按对数累积，避免长剧因为集数多而占满推荐。热榜为同等匹配度提供排序，手动刷新更新这部分顺序。返回剧场保留当前榜单和滚动位置。首页可从「继续观看」打开上一集的有效进度。[推荐输入](../lib/library.dart) · [兴趣权重](../lib/viewing_interests.dart)
 
 正片结束后先查同季下一集，季末再查下一季的首集。内置目录提供系列编号，在线条目使用规范化后的完整剧名和季序匹配。原生端可在季末按完整剧名补查和加载分集。重开已看完的季末记录也会检查下一季。系列结束后按题材和剧名相似度在靠前候选中抽取，相关作品都看过后从较早看过的作品继续。同一系列内有缺集时保留选集入口。[季度匹配](../lib/season_identity.dart) · [相关作品选择](../lib/related_titles.dart)
 
@@ -142,6 +142,8 @@ Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显
 ```sh
 flutter drive --profile --driver=test_driver/playback.dart --target=integration_test/playback_test.dart -d DEVICE --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_VERIFY_PUBLISHER_AUTOPLAY=true
 ```
+
+正式长剧验收同时设置 `SABLEEN_PUBLISHER_EDITION` 和 `SABLEEN_PUBLISHER_FULL_RUN=true`。所选版本须从第一集起连续收录至少 80 集，且与发行总集数相符。测试播放到每集自然结束，检查同一播放器接播、完成记录和端口关闭。将运行驱动的环境变量 `SABLEEN_PLAYBACK_TIMEOUT_MINUTES` 设为高于作品总时长的值。Android CI 的 101 集 CENC 样片回归使用本地测试片，验证顺序和资源回收。
 
 `SABLEEN_CENC_EPISODES=101` 配合 `SABLEEN_CENC_TEST_FILE` 将仓库的一秒样片作为 101 个独立分集连续播放。若提供 `SABLEEN_CENC_SERIES`，连播测试改用该目录中的 `1.mp4` 至 `101.mp4`，每段 2 秒、720×1280。`SABLEEN_PORTRAIT_720` 和 `SABLEEN_PORTRAIT_360` 分别指向 25 秒的 720×1280 和 360×640 测试片。上述 CENC 样片使用仓库样片的测试 KID 和密钥。测试记录播放进度和视频输出均就绪时的耗时、解码器和进程 RSS，并检查快捷键、清晰度切换、续播和会话释放。样片可传设备文件路径或通过 ADB 反向转发的回环 HTTP 地址，计时前先保存至设备临时目录。样片连播只验证播放器行为，线上可播集数取决于片方提供的内容。
 

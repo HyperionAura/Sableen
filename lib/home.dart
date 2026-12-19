@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'catalog_resume.dart';
 import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
@@ -284,11 +285,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => tab = index);
-    if (index == 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && tab == 0) _scrollCatalogToTop();
-      });
-    }
   }
 
   @override
@@ -776,12 +772,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     if (!history &&
                         screenWidth >= (onlyFavorites ? 420 : 360) &&
                         MediaQuery.textScalerOf(context).scale(28) <= 34) ...[
-                      Image.asset(
-                        'assets/brand/sableen.png',
-                        width: 34,
-                        height: 34,
-                        cacheWidth: 96,
-                        excludeFromSemantics: true,
+                      DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: colors.primaryContainer,
+                          shape: MaterialShapeBorder(
+                            shape: MaterialShapes.cookie9Sided,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.movie_filter_rounded,
+                            size: 24,
+                            color: colors.onPrimaryContainer,
+                          ),
+                        ),
                       ),
                       const SizedBox(width: 12),
                     ],
@@ -792,7 +797,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             : onlyFavorites
                             ? context.zh('我的收藏', '我的收藏')
                             : context.zh('剧场', '劇場'),
-                        style: theme.textTheme.headlineMedium?.copyWith(
+                        style: theme.textTheme.headlineLarge?.copyWith(
                           fontWeight: FontWeight.w800,
                           letterSpacing: -.6,
                         ),
@@ -1007,6 +1012,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
           ),
+        if (!history &&
+            query.isEmpty &&
+            !onlyFavorites &&
+            filter == _Filter.recommended)
+          SliverToBoxAdapter(
+            child: CatalogResume(
+              library: library,
+              insets: EdgeInsets.fromLTRB(insets, 4, insets, 16),
+              onOpen: (drama, episode) =>
+                  unawaited(_watch(drama, null, episode)),
+            ),
+          ),
         SliverPadding(
           padding: EdgeInsets.fromLTRB(
             insets,
@@ -1099,34 +1116,50 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 bottomInset: TheaterNavigation.contentInset(context),
               ),
             };
+            final colors = Theme.of(context).colorScheme;
             return Scaffold(
-              body: SafeArea(
-                child: Stack(
-                  children: [
-                    Align(
-                      alignment: Alignment.topCenter,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1060),
-                        child: MotionIn(
-                          key: ValueKey(tab),
-                          from: const Offset(0, 16),
-                          child: page,
-                        ),
-                      ),
-                    ),
-                    if (!searchKeyboardOpen)
+              body: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      widget.preferences.palette == Palette.amoled
+                          ? colors.surface
+                          : colors.surfaceContainerHigh,
+                      colors.surface,
+                    ],
+                    stops: const [0, .65],
+                  ),
+                ),
+                child: SafeArea(
+                  child: Stack(
+                    children: [
                       Align(
-                        alignment: Alignment.bottomCenter,
-                        child: MotionIn(
-                          from: const Offset(0, 12),
-                          child: TheaterNavigation(
-                            mode: widget.preferences.glass,
-                            index: tab,
-                            select: _selectTab,
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1060),
+                          child: MotionIn(
+                            key: ValueKey(tab),
+                            from: const Offset(0, 16),
+                            child: page,
                           ),
                         ),
                       ),
-                  ],
+                      if (!searchKeyboardOpen)
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: MotionIn(
+                            from: const Offset(0, 12),
+                            child: TheaterNavigation(
+                              mode: widget.preferences.glass,
+                              index: tab,
+                              select: _selectTab,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             );

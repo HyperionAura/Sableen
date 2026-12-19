@@ -20,6 +20,7 @@ import 'search.dart';
 import 'season_identity.dart';
 import 'series_cache.dart';
 import 'startup_recommendations.dart';
+import 'viewing_interests.dart';
 
 enum Publisher { hongguo, comic }
 
@@ -48,6 +49,7 @@ class Library extends ChangeNotifier {
   Future<void> _favoriteWrites = Future.value();
   bool _favoritesUnreadable = false;
   final _random = Random();
+  late int _discoverySeed = _random.nextInt(0x7fffffff);
   static const _discoveryKey = 'discovery.public.v1';
   final _online = <String, PublicTitle>{};
   Map<String, String> _descriptions = const {};
@@ -861,73 +863,63 @@ class Library extends ChangeNotifier {
     Publisher? publisher,
     bool refresh = false,
   }) async {
+    if (refresh) _discoverySeed = _random.nextInt(0x7fffffff);
     final candidates = catalog
         .where((d) => publisher == null || publishers[d.id] == publisher)
         .toList();
-    final ordered = await _rank(candidates);
-    // Rotate the lead within the strongest three results on an explicit refresh.
-    if (refresh &&
-        ordered.length > 1 &&
-        ordered.first.id == _featured[publisher]) {
-      final next = 1 + _random.nextInt(min(2, ordered.length - 1));
-      ordered.insert(0, ordered.removeAt(next));
-    }
+    final ordered = await _rank(
+      candidates,
+      previousLead: refresh ? _featured[publisher] : null,
+    );
     if (ordered.isNotEmpty) _featured[publisher] = ordered.first.id;
     return ordered;
   }
 
-  Future<List<Drama>> _rank(List<Drama> candidates) async {
-    final visible = {for (final d in candidates) d.id};
-    // A watched title can leave the public chart while its cached metadata
-    // still contributes to genre affinity. Keep those inputs out of the feed.
-    final watchedIds = {
-      for (final p in history)
-        if (p.watchedMs > 0) catalogId(p.drama),
-    };
-    final words = {
-      for (final id in watchedIds)
-        if (byId[id] case final title?)
-          ...titleBigrams(title.seasonIdentity.key),
-    };
-    Candidate candidate(Drama d) => Candidate(
-      id: d.id,
-      tags: [
-        ...d.tags,
-        if (words.isNotEmpty)
-          for (final word in titleBigrams(d.seasonIdentity.key))
-            if (words.contains(word)) '#$word',
-      ],
+  Future<List<Drama>> _rank(
+    List<Drama> candidates, {
+    String? previousLead,
+  }) async {
+    if (candidates.length < 2) return candidates;
+    final interests = ViewingInterests(
+      candidates: candidates,
+      titleById: (id) => byId[catalogId(id)],
+      history: history,
+      favorites: favorites.value,
+      now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
     final ids = await discoverTitles(
       candidates: [
-        for (final d in candidates) candidate(d),
-        for (final id in watchedIds.difference(visible))
-          if (byId[id] case final drama?) candidate(drama),
+        for (final drama in candidates) Candidate(id: drama.id, tags: const []),
       ],
       popular: _popular,
-      seed: _random.nextInt(0x7fffffff),
-      entries: [
-        for (final p in history)
-          if (_catalogIds[p.drama] case final id?)
-            Progress(
-              drama: id,
-              episode: p.episode,
-              positionMs: p.positionMs,
-              durationMs: p.durationMs,
-              watchedMs: p.watchedMs,
-              updated: p.updated,
-              completed: p.completed,
-            )
-          else
-            p,
-      ],
-      now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      seed: _discoverySeed,
+      entries: const [],
+      now: 0,
     );
-    final ordered = [
-      for (final id in ids)
-        if (visible.contains(id)) ?byId[id],
-    ];
-    return ordered.isEmpty ? [...candidates] : ordered;
+    final fallback = {for (final (index, id) in ids.indexed) id: index};
+    final ordered =
+        [
+          for (final (index, title) in candidates.indexed)
+            (
+              title: title,
+              affinity: interests.affinity(title),
+              seen: interests.recentlySeen(title) ? 1 : 0,
+              order: fallback[title.id] ?? ids.length + index,
+            ),
+        ]..sort((a, b) {
+          final seen = a.seen.compareTo(b.seen);
+          if (seen != 0) return seen;
+          final affinity = b.affinity.compareTo(a.affinity);
+          return affinity != 0 ? affinity : a.order.compareTo(b.order);
+        });
+    final lead = ordered.first;
+    if (lead.title.id == previousLead &&
+        ordered[1].seen == lead.seen &&
+        ordered[1].affinity == lead.affinity) {
+      ordered[0] = ordered[1];
+      ordered[1] = lead;
+    }
+    return [for (final item in ordered) item.title];
   }
 
   Future<Drama?> nextDrama(

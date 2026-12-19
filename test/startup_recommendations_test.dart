@@ -126,6 +126,20 @@ void main() {
     expect(recommendations.first?.season, mystery);
   });
 
+  test('A preferred genre outranks the default comic preference', () {
+    final favorite = _title('收藏推理', '推理');
+    final live = _title('暗巷来信', '推理');
+    final comic = _title('飞升之路', '修仙');
+    final recommendations = _rank(
+      [comic, live],
+      live: {live.id},
+      historyTitles: [favorite],
+      favorites: {favorite.id},
+      popular: [comic.id],
+    );
+    expect(recommendations.first?.season, live);
+  });
+
   test('Verified editions are selected and successive swipes never loop', () {
     final first = _title('系列', '古装', episode: _preview);
     final sequel = _title('系列 第二季', '古装');

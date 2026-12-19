@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sableen/catalog_resume.dart';
 import 'package:sableen/danmaku.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/drama_shelf.dart';
@@ -236,6 +237,67 @@ void main() {
 
   final api = _DiscoveryApi();
   setUpAll(() => RustLib.initMock(api: api));
+
+  testWidgets('Continue Watching opens the exact unfinished episode', (
+    tester,
+  ) async {
+    const episode = Episode(
+      id: 'second',
+      title: '第2集',
+      url: 'https://example.org/second.mp4',
+      durationMs: 60000,
+      listedMs: 60000,
+    );
+    const title = Drama(
+      id: 'series',
+      title: '天台来信',
+      tags: [],
+      episodes: [episode],
+    );
+    final library = Library(_Disk())
+      ..byId = {title.id: title}
+      ..history = [
+        const Progress(
+          drama: 'missing',
+          episode: 'removed',
+          positionMs: 9000,
+          durationMs: 60000,
+          watchedMs: 9000,
+          updated: 12,
+          completed: false,
+        ),
+        const Progress(
+          drama: 'series',
+          episode: 'second',
+          positionMs: 30000,
+          durationMs: 60000,
+          watchedMs: 30000,
+          updated: 10,
+          completed: false,
+        ),
+      ];
+    addTearDown(library.dispose);
+    (Drama, Episode)? opened;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CatalogResume(
+            library: library,
+            insets: EdgeInsets.zero,
+            onOpen: (title, episode) => opened = (title, episode),
+          ),
+        ),
+      ),
+    );
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      .5,
+    );
+    await tester.tap(find.text('继续观看'));
+    expect(opened, (title, episode));
+  });
 
   testWidgets(
     'Returning to the theater keeps its ranking and reselecting scrolls to top',
@@ -1125,11 +1187,8 @@ void main() {
         ),
       ];
       expect(await library.resumeSeason(season), sequel);
-      await library.ranked();
-      expect(
-        api.rankings.last.firstWhere((d) => d.id == related.id).tags,
-        contains('#世子'),
-      );
+      final ranked = await library.ranked();
+      expect(ranked.indexOf(related), lessThan(ranked.indexOf(other)));
     },
   );
 

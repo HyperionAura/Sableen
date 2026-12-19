@@ -43,13 +43,18 @@ void _registerPlaybackChecks() {
     testWidgets('Autoplay follows each public publisher run in order', (
       tester,
     ) async {
+      const editionId = String.fromEnvironment('SABLEEN_PUBLISHER_EDITION');
+      const fullRun = bool.fromEnvironment('SABLEEN_PUBLISHER_FULL_RUN');
       final disk = _TestPreferences();
       addTearDown(() => disk.clear(allowList: disk.keys));
       final library = Library(disk);
       await library.restore();
       await _enterMobileTheater();
-      final sources = await PublisherSource.sources;
+      final sources = (await PublisherSource.sources)
+          .where((source) => editionId.isEmpty || source.editionId == editionId)
+          .toList();
       expect(sources, isNotEmpty);
+      final catalog = <Drama>[];
       for (final source in sources) {
         final edition = library.byId[source.editionId]!;
         // Stop at the end of the verified, contiguous public run. Keep the
@@ -66,14 +71,26 @@ void _registerPlaybackChecks() {
           clips.map((clip) => clip.id),
           edition.publishedIds!.take(clips.length),
         );
-        final drama = Drama(
-          id: edition.id,
-          title: edition.title,
-          tags: edition.tags,
-          publishedIds: edition.publishedIds,
-          episodes: clips,
+        if (fullRun) {
+          expect(clips.length, greaterThanOrEqualTo(80));
+          expect(
+            clips.length,
+            edition.episodeCount ?? edition.publishedIds!.length,
+            reason: '${edition.id} is missing verified full-length episodes',
+          );
+        }
+        catalog.add(
+          Drama(
+            id: edition.id,
+            title: edition.title,
+            tags: edition.tags,
+            publishedIds: edition.publishedIds,
+            episodes: clips,
+          ),
         );
-        await _checkAutoplay(tester, library, drama);
+      }
+      for (final drama in catalog) {
+        await _checkAutoplay(tester, library, drama, playToEnd: fullRun);
       }
     }, timeout: Timeout.none);
   }
@@ -326,13 +343,13 @@ void _registerPlaybackChecks() {
   }
 }
 
-// Play both ends of each episode. Only the production completion handler may
-// advance the playlist. The clock starts at EOF, after the seek has finished.
+// Only the production completion handler may advance the playlist.
 Future<void> _checkAutoplay(
   WidgetTester tester,
   Library library,
-  Drama drama,
-) async {
+  Drama drama, {
+  required bool playToEnd,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Theater(library: library, drama: drama, initial: 0),
@@ -353,11 +370,15 @@ Future<void> _checkAutoplay(
     for (final (index, episode) in drama.episodes.indexed) {
       final timer = Stopwatch()..start();
       final label = '${drama.id} episode ${index + 1}';
+      final priorDuration = playToEnd && index > 0
+          ? drama.episodes[index - 1].durationMs!
+          : 0;
+      final deadline = Duration(milliseconds: priorDuration + 60000);
       int? delay;
       while (true) {
         await tester.pump(const Duration(milliseconds: 80));
         final state = player.state;
-        if (timer.elapsed > const Duration(seconds: 60)) {
+        if (timer.elapsed > deadline) {
           fail('$label stalled at ${state.position} of ${state.duration}');
         }
         final address = state.playlist.medias.singleOrNull?.uri;
@@ -399,16 +420,22 @@ Future<void> _checkAutoplay(
           'hwdec=${await native.getProperty('hwdec-current')} '
           'manifest=${uri.pathSegments.last} advanceMs=$delay',
         );
-        await player.seek(state.duration - const Duration(seconds: 4));
+        if (!playToEnd) {
+          await player.seek(state.duration - const Duration(seconds: 4));
+        }
         break;
       }
     }
     final finish = Stopwatch()..start();
-    while (!player.state.completed &&
-        finish.elapsed < const Duration(seconds: 45)) {
+    bool finished() =>
+        library.latest(drama.id, drama.episodes.last.id)?.completed == true;
+    final end = Duration(
+      milliseconds: (playToEnd ? drama.episodes.last.durationMs! : 0) + 45000,
+    );
+    while (!finished() && finish.elapsed < end) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(player.state.completed, isTrue);
+    expect(finished(), isTrue);
   } finally {
     await events.cancel();
     await _unmountPlayer(tester, player);
@@ -416,7 +443,15 @@ Future<void> _checkAutoplay(
   await library.pendingWrites;
   expect(library.writeFailed, isFalse);
   for (final episode in drama.episodes) {
-    expect(library.latest(drama.id, episode.id)?.completed, isTrue);
+    final progress = library.latest(drama.id, episode.id);
+    expect(progress?.completed, isTrue, reason: episode.id);
+    if (playToEnd) {
+      expect(
+        progress!.watchedMs,
+        greaterThanOrEqualTo(episode.durationMs! * .9),
+        reason: 'Incomplete viewing time for ${episode.id}',
+      );
+    }
   }
   for (final uri in manifests) {
     await expectLater(

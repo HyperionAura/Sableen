@@ -46,6 +46,12 @@ wait_for_android() {
 }
 
 flutter_playback() {
+    if [[ -n "${SABLEEN_ANDROID_TEST_APK:-}" ]]; then
+        flutter drive --debug --no-pub --driver=test_driver/playback.dart \
+            --target=integration_test/playback_test.dart \
+            "--use-application-binary=$SABLEEN_ANDROID_TEST_APK" -d "$ANDROID_SERIAL" 2>&1 | tee "$playback_log"
+        return
+    fi
     flutter test --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" \
         "--dart-define=SABLEEN_VERIFY_PLAYBACK=$verify_playback" \
         integration_test/playback_test.dart -d "$ANDROID_SERIAL" 2>&1 | tee "$playback_log"
@@ -59,7 +65,7 @@ playback_transport_failed() {
     if grep -E '\[E\][[:space:]]*$' "$playback_log" | grep -Ev "$loading|$incomplete" > /dev/null; then
         return 1
     fi
-    if grep -Eq "Failed to load .+: .*($vm_startup)" "$playback_log"; then
+    if grep -Eq "Failed to load .+: .*($vm_startup)|^($vm_startup)" "$playback_log"; then
         return 0
     fi
     grep -Eq "$incomplete|Failed to load .+: .*Unable to start the app on the device\." "$playback_log" &&

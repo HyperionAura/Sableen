@@ -11,7 +11,7 @@ LOADING = '00:00 +0 -1: loading /checkout/integration_test/playback_test.dart [E
 
 
 class AndroidSmokeTest(unittest.TestCase):
-    def run_smoke(self, log, *, connected, status=79):
+    def run_smoke(self, log, *, connected, status=79, prebuilt=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_dir = root / 'bin'
@@ -29,6 +29,9 @@ case "$*" in
 esac
 ''',
                 'flutter': '''
+if [[ -n "$SABLEEN_ANDROID_TEST_APK" ]]; then
+    [[ "$1" == drive && " $* " == *" --use-application-binary=$SABLEEN_ANDROID_TEST_APK "* ]] || exit 90
+fi
 printf '%s\\n' "$MOCK_LOG"
 printf '%s\\n' "$MOCK_AFTER_TEST" > "$MOCK_STATE"
 exit "$MOCK_STATUS"
@@ -57,6 +60,7 @@ exit "$MOCK_STATUS"
                     'ANDROID_SERIAL': 'emulator-5554',
                     'SABLEEN_CENC_TEST_FILE': 'base64:AA==',
                     'SABLEEN_VERIFY_PLAYBACK': 'false',
+                    'SABLEEN_ANDROID_TEST_APK': 'prebuilt.apk' if prebuilt else '',
                     'MOCK_LOG': log,
                     'MOCK_STATE': state.as_posix(),
                     'MOCK_AFTER_TEST': 'device' if connected else 'offline',
@@ -98,4 +102,8 @@ exit "$MOCK_STATUS"
         self.assertEqual(self.run_smoke(log, connected=False, status=1), '')
 
     def test_successful_playback_continues_with_the_distribution_apk(self):
-        self.assertEqual(self.run_smoke('All tests passed!', connected=True, status=0), '')
+        self.assertEqual(self.run_smoke('All tests passed!', connected=True, status=0, prebuilt=True), '')
+
+    def test_drive_vm_connection_timeout_requests_another_emulator(self):
+        log = 'Connecting to the VM Service timed out.'
+        self.assertEqual(self.run_smoke(log, connected=True, prebuilt=True), 'retry_emulator=true\n')

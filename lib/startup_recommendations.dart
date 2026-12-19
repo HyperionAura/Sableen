@@ -1,9 +1,7 @@
-import 'dart:math' as math;
-
 import 'episode_media.dart';
-import 'search.dart';
 import 'season_identity.dart';
 import 'src/rust/api/library.dart';
+import 'viewing_interests.dart';
 
 class StartupRecommendations {
   StartupRecommendations._(this._choices);
@@ -19,97 +17,33 @@ class StartupRecommendations {
     required int now,
   }) {
     final popularRank = {for (final (rank, id) in popular.indexed) id: rank};
-    final candidates =
-        <({Drama title, EpisodeChoice choice, int order, Set<String> tags})>[];
-    final tagFrequency = <String, int>{};
+    final candidates = <({Drama title, EpisodeChoice choice, int order})>[];
     for (final (order, title) in catalog.indexed) {
       final choice = _preferredPremiere(editions(title));
       if (choice == null) continue;
-      final tags = _tags(title);
-      candidates.add((title: title, choice: choice, order: order, tags: tags));
-      for (final tag in tags) {
-        tagFrequency.update(tag, (count) => count + 1, ifAbsent: () => 1);
-      }
+      candidates.add((title: title, choice: choice, order: order));
     }
-
-    final recentlySeen = <String>{};
-    final engagement = <String, ({Drama title, double weight})>{};
-    for (final entry in history) {
-      if (entry.watchedMs <= 0 || entry.durationMs <= 0) continue;
-      final title = titleById(entry.drama);
-      if (title == null) continue;
-      final series = _seriesKey(title);
-      final age = math.max(0, now - entry.updated);
-      if (age < _recency.inSeconds) recentlySeen.add(series);
-      final watched = math.min(entry.watchedMs, entry.durationMs);
-      // A short exposure should lower repeat priority without teaching the
-      // profile to favor that genre. A completed short preview can contribute.
-      if (watched <
-          math.min(introLimit.inMilliseconds, entry.durationMs * .6)) {
-        continue;
-      }
-      final fraction = watched / entry.durationMs;
-      final weight =
-          (watched / (entry.durationMs + 15000)) *
-          (1 + fraction) *
-          math.pow(.5, age / _recency.inSeconds);
-      engagement[series] = (
-        title: title,
-        weight: (engagement[series]?.weight ?? 0) + weight,
-      );
-    }
-
-    final tagWeights = <String, double>{};
-    void addInterest(Drama title, double weight) {
-      final tags = _tags(title);
-      for (final tag in tags) {
-        tagWeights.update(
-          tag,
-          (value) => value + weight / tags.length,
-          ifAbsent: () => weight / tags.length,
-        );
-      }
-    }
-
-    for (final sample in engagement.values) {
-      addInterest(sample.title, math.log(1 + sample.weight));
-    }
-    final favoriteSeries = <String>{};
-    for (final id in favorites) {
-      if (titleById(id) case final title?
-          when favoriteSeries.add(_seriesKey(title))) {
-        addInterest(title, 1);
-      }
-    }
+    final interests = ViewingInterests(
+      candidates: candidates.map((item) => item.title),
+      titleById: titleById,
+      history: history,
+      favorites: favorites,
+      now: now,
+    );
 
     final scored =
         candidates.map((candidate) {
           final title = candidate.title;
           final choice = candidate.choice;
-          final series = _seriesKey(title);
-          final tags = candidate.tags;
           final source = _sourcePriority(choice);
-          final affinity =
-              tags.fold(0.0, (weight, tag) {
-                final specificity =
-                    1 +
-                    math.log(
-                      (candidates.length + 1) / (tagFrequency[tag]! + 1),
-                    );
-                return weight + (tagWeights[tag] ?? 0) * specificity;
-              }) /
-              math.sqrt(math.max(1, tags.length));
           return (
-            series: series,
+            series: ViewingInterests.seriesKey(title),
             choice: choice,
-            // Full episodes rank ahead of previews. Within each group, show new
-            // series before repeats and give comics priority.
             priority:
-                (source > 0 ? 4 : 0) +
-                (recentlySeen.contains(series) ? 0 : 2) +
-                (isComic(title) ? 1 : 0),
-            favorite: favoriteSeries.contains(series) ? 1 : 0,
-            affinity: affinity,
+                (source > 0 ? 2 : 0) + (interests.recentlySeen(title) ? 0 : 1),
+            favorite: interests.favorited(title) ? 1 : 0,
+            affinity: interests.affinity(title),
+            comic: isComic(title) ? 1 : 0,
             source: source,
             popularity: popularRank[title.id] ?? popularRank.length,
             order: candidate.order,
@@ -119,6 +53,7 @@ class StartupRecommendations {
             b.priority.compareTo(a.priority),
             b.favorite.compareTo(a.favorite),
             b.affinity.compareTo(a.affinity),
+            b.comic.compareTo(a.comic),
             b.source.compareTo(a.source),
             a.popularity.compareTo(b.popularity),
           ]) {
@@ -134,7 +69,6 @@ class StartupRecommendations {
   }
 
   static const introLimit = Duration(seconds: 10);
-  static const _recency = Duration(days: 14);
   final List<EpisodeChoice> _choices;
 
   EpisodeChoice? get first => _choices.firstOrNull;
@@ -145,15 +79,6 @@ class StartupRecommendations {
     );
     return _choices.skip(index + 1).firstOrNull;
   }
-
-  static String _seriesKey(Drama title) =>
-      title.seriesGroup ??
-      (title.seasonIdentity.key.isEmpty ? title.id : title.seasonIdentity.key);
-
-  static Set<String> _tags(Drama title) => {
-    for (final tag in title.tags)
-      if (normalizeSearchText(tag) case final key when key.isNotEmpty) key,
-  };
 
   static int _sourcePriority(EpisodeChoice choice) {
     final episode = choice.season.episodes[choice.index];

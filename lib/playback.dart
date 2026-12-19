@@ -824,6 +824,18 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }
       cencSource = cenc;
       if (cenc?.preview == true) restorePosition(preview: true);
+      if (!kIsWeb &&
+          !recovering &&
+          cenc == null &&
+          local == null &&
+          buffered == null) {
+        final stream = await openPublisherStream(episode, current);
+        if (!current()) {
+          await stream?.close();
+          return;
+        }
+        buffered = stream;
+      }
       final surfaceReady =
           directOutput &&
           await prepareAndroidSurface(player, cenc, local, current);
@@ -1397,6 +1409,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
+    final colors = Theme.of(context).colorScheme;
     final pane = smallWindow
         ? Offset.zero & mediaQuery.size
         : playbackPane(mediaQuery);
@@ -1446,8 +1459,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                   secondaryTrackValue: bufferedMs > value && duration > 0
                       ? math.min(bufferedMs, duration).toDouble()
                       : null,
-                  secondaryActiveColor: Theme.of(context).colorScheme.primary
-                      .withValues(alpha: .48),
+                  secondaryActiveColor: colors.primary.withValues(alpha: .48),
                   semanticFormatterCallback: (v) => playbackClock(v.round()),
                   onChangeStart: (v) {
                     dragging = v;
@@ -1472,7 +1484,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     : '${playbackClock(position)} / --:--',
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   color: portrait && !MediaQuery.highContrastOf(context)
-                      ? Colors.white
+                      ? colors.onMedia
                       : null,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -1553,7 +1565,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       pane: pane,
       rotated: rotate,
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: colors.scrim,
         resizeToAvoidBottomInset: false,
         body: MouseRegion(
           onHover: (event) {
@@ -1671,7 +1683,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                 '線上播放需要瀏覽器啟用 Service Worker',
                               ),
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: Colors.white),
+                              style: TextStyle(color: colors.onMedia),
                             ),
                           FilledButton.tonalIcon(
                             onPressed: opening
@@ -1704,9 +1716,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                             key: const ValueKey('playback-quality'),
                             style: TextButton.styleFrom(
                               minimumSize: const Size(48, 48),
-                              foregroundColor: Colors.white,
-                              backgroundColor: Colors.black54,
-                              disabledForegroundColor: Colors.white70,
+                              foregroundColor: colors.onMedia,
+                              backgroundColor: mediaQuery.highContrast
+                                  ? colors.scrim
+                                  : colors.mediaControl,
+                              disabledForegroundColor: colors.onMedia
+                                  .withValues(alpha: .7),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                               ),
@@ -1947,7 +1962,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       onFullscreen: _toggleFullscreen,
       onControls: _toggleControls,
       onPicker: () => _selectEpisode(rotate),
-      child: ColoredBox(color: Colors.black, child: theater),
+      child: ColoredBox(color: colors.scrim, child: theater),
     );
   }
 

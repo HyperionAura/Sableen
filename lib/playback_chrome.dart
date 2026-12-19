@@ -191,9 +191,9 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           style: TextButton.styleFrom(
             minimumSize: const Size(48, 48),
             padding: const EdgeInsets.symmetric(horizontal: 12),
-            foregroundColor: onPicture ? Colors.white : colors.onSurface,
+            foregroundColor: onPicture ? colors.onMedia : colors.onSurface,
             backgroundColor: onPicture
-                ? Colors.black54
+                ? colors.mediaControl
                 : colors.surfaceContainer,
           ),
           icon: Icon(icon, size: 18),
@@ -229,7 +229,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                       ?.copyWith(
                         fontWeight: FontWeight.w700,
                         height: 1.2,
-                        color: onPicture ? Colors.white : colors.onSurface,
+                        color: onPicture ? colors.onMedia : colors.onSurface,
                       ),
             ),
           ),
@@ -241,7 +241,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall?.copyWith(
             color: onPicture
-                ? Colors.white.withValues(alpha: .9)
+                ? colors.onMedia.withValues(alpha: .9)
                 : colors.onSurfaceVariant,
           ),
         ),
@@ -256,10 +256,10 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           minimumSize: const Size(0, 48),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           backgroundColor: onPicture
-              ? Colors.black54
+              ? colors.mediaControl
               : colors.secondaryContainer,
           foregroundColor: onPicture
-              ? Colors.white
+              ? colors.onMedia
               : colors.onSecondaryContainer,
         ),
         onPressed: widget.onPickEpisode,
@@ -329,7 +329,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
         color: colors.surfaceContainer.withValues(
           alpha: highContrast ? 1 : .94,
         ),
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: TheaterCorners.panel,
         clipBehavior: Clip.antiAlias,
         child: footer,
       );
@@ -349,7 +349,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           child: ExcludeSemantics(
             excluding: !widget.visible,
             child: CustomPaint(
-              painter: _PlaybackScrim(_progress),
+              painter: _PlaybackScrim(_progress, colors.scrim),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final aspect = widget.videoAspectRatio;
@@ -631,9 +631,10 @@ class _PlaybackLayout extends MultiChildLayoutDelegate {
 }
 
 class _PlaybackScrim extends CustomPainter {
-  _PlaybackScrim(this.progress) : super(repaint: progress);
+  _PlaybackScrim(this.progress, this.color) : super(repaint: progress);
 
   final Animation<double> progress;
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -647,10 +648,10 @@ class _PlaybackScrim extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Colors.black.withValues(alpha: opacity * .55),
-            Colors.transparent,
-            Colors.transparent,
-            Colors.black.withValues(alpha: opacity * .94),
+            color.withValues(alpha: opacity * .55),
+            color.withValues(alpha: 0),
+            color.withValues(alpha: 0),
+            color.withValues(alpha: opacity * .94),
           ],
           stops: const [0, .26, .58, 1],
         ).createShader(rect),
@@ -662,5 +663,5 @@ class _PlaybackScrim extends CustomPainter {
 
   @override
   bool shouldRepaint(_PlaybackScrim oldDelegate) =>
-      oldDelegate.progress != progress;
+      oldDelegate.progress != progress || oldDelegate.color != color;
 }

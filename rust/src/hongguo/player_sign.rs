@@ -208,7 +208,7 @@ fn argus_sign(
         *word = le64(&sign_key[index * 8..]);
     }
     let mut framed = MAGIC.to_vec();
-    for block in protobuf.chunks_exact(16) {
+    for block in protobuf.as_chunks::<16>().0 {
         let (left, right) = simon_encrypt(le64(&block[..8]), le64(&block[8..]), key);
         framed.extend_from_slice(&left.to_le_bytes());
         framed.extend_from_slice(&right.to_le_bytes());
@@ -256,7 +256,7 @@ fn ladon_encrypt(timestamp: u64, license_id: i64, aid: i64, random: [u8; 4]) -> 
     let input = pad16(input_text.into_bytes());
     let mut out = Vec::with_capacity(4 + input.len());
     out.extend_from_slice(&random);
-    for block in input.chunks_exact(16) {
+    for block in input.as_chunks::<16>().0 {
         let mut a = le64(&block[..8]);
         let mut b = le64(&block[8..]);
         for word in table.iter().take(34) {

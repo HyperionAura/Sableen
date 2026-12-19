@@ -11,7 +11,7 @@ typedef ResolveNext = Future<EpisodeChoice?> Function(
 );
 
 /// A single session is transferred to the player on a hit. Each step reads
-/// one bounded range or a complete HLS segment, never another decoder.
+/// one bounded batch of ranges or a complete HLS segment.
 abstract interface class BufferedMedia {
   PlaybackSource? get source;
   String get url;
@@ -317,7 +317,7 @@ class PlaybackPrefetch {
     }
   }
 
-  // Only one media block is in flight. Recheck priority after each block so
+  // Only one batch is in flight. Recheck priority after each batch so
   // seeking, pausing and sliding the queue take effect at the next boundary.
   void _fillReady() {
     if (_writing != null || _stage == 0 || !canRun()) return;

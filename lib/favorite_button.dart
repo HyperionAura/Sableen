@@ -56,10 +56,10 @@ class FavoriteButton extends StatelessWidget {
           minimumSize: const Size.square(36),
           fixedSize: const Size.square(36),
           tapTargetSize: MaterialTapTargetSize.padded,
-          foregroundColor: saved ? colors.onPrimaryContainer : Colors.white,
+          foregroundColor: saved ? colors.onPrimaryContainer : colors.onMedia,
           backgroundColor: saved
               ? colors.primaryContainer
-              : (opaque ? Colors.black : Colors.black54),
+              : (opaque ? colors.scrim : colors.mediaControl),
           animationDuration: TheaterMotion.duration(context, Durations.short3),
         ),
         icon: const Icon(Icons.bookmark_border_rounded),

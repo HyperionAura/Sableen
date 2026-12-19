@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, PhysicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,12 +28,15 @@ import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_open.dart';
 import 'package:sableen/preferences.dart';
 import 'package:sableen/publisher_sources.dart';
+import 'package:sableen/src/rust/api/hongguo.dart' show HongguoQuality;
 import 'package:sableen/src/rust/api/library.dart'
     show Drama, Episode, Progress;
 import 'package:sableen/src/rust/frb_generated.dart';
 import 'package:sableen/src/rust/api/media.dart';
 import 'package:sableen/video_quality.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+part 'playback_checks.dart';
 
 class _TestPreferences extends SharedPreferencesAsync {
   final keys = <String>{};
@@ -90,9 +94,28 @@ Finder _dramaCard(String id) => find.descendant(
   matching: find.byKey(ValueKey(id)),
 );
 
+Future<void> _searchCatalog(WidgetTester tester, String title) async {
+  final search = find.byType(SearchBar).hitTestable();
+  expect(search, findsOneWidget);
+  // In profile mode the engine rejects editing events without a client ID.
+  // Register before focusing so enterText targets the active connection.
+  final input = tester.testTextInput;
+  input.register();
+  try {
+    await tester.enterText(search, title);
+    await tester.pump();
+    expect(tester.widget<SearchBar>(search).controller!.text, title);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+  } finally {
+    input.unregister();
+  }
+}
+
 Future<void> _tapDramaCard(WidgetTester tester, String id) async {
   // Editions can share a title. The card's touch target overlays its text.
   final card = _dramaCard(id);
+  expect(card, findsOneWidget, reason: 'Missing catalog card for $id');
   await Scrollable.ensureVisible(tester.element(card), alignment: .35);
   await tester.pumpAndSettle();
   await tester.tap(card.hitTestable());
@@ -142,6 +165,7 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  _registerPlaybackChecks();
 
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
     testWidgets('A playback handoff opens the shared episode and playhead', (
@@ -662,7 +686,7 @@ void main() {
       Future<void> choose(int height) async {
         final button = find.byKey(const ValueKey('playback-quality'));
         if (button.hitTestable().evaluate().isEmpty) {
-          await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+          await tester.sendPlaybackKey(LogicalKeyboardKey.keyC);
           await tester.pump(const Duration(milliseconds: 500));
         }
         await tester.tap(button);
@@ -695,7 +719,7 @@ void main() {
       }
 
       await decoded(1080);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.keyK);
       await until(() => !player.state.playing, 'pause');
       // A delayed pause can leave a pre-seek position beyond the target.
       // Wait for the decoder to report the actual paused frame in either direction.
@@ -724,7 +748,7 @@ void main() {
           lessThan(1000),
         );
       }
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.keyK);
       await until(
         () => player.state.playing && player.state.position > paused,
         'resume',
@@ -756,7 +780,7 @@ void main() {
       expect(player.state.playing, isTrue);
       expect(player.state.position, greaterThanOrEqualTo(paused));
       final beforeStep = currentMedia();
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.arrowDown);
       await until(
         () =>
             tester
@@ -940,13 +964,17 @@ void main() {
       addTearDown(() => disk.clear(allowList: disk.keys));
       final library = Library(disk);
       await library.restore();
+      await _enterMobileTheater();
       final failures = <String>[];
       var checked = 0;
+      debugPrint('SABLEEN_SAMPLE catalog-before rss=${ProcessInfo.currentRss}');
+      await tester.pump(const Duration(milliseconds: 300));
       for (final title in library.dramas) {
         for (final edition in library.editionsFor(title)) {
           for (final record in edition.fullEpisodes) {
             final number = edition.publishedIds!.indexOf(record.id) + 1;
             final label = '${edition.id} episode $number (${record.id})';
+            final elapsed = Stopwatch()..start();
             await tester.pumpWidget(
               MaterialApp(
                 locale: hans,
@@ -964,35 +992,55 @@ void main() {
                 .controller
                 .player;
             final minimumMs = (record.durationMs! * 3 ~/ 4).clamp(1, 12000);
-            final elapsed = Stopwatch()..start();
+            final native = player.platform as NativePlayer;
+            int? startedMs;
             var passed = false;
             while (elapsed.elapsed < const Duration(seconds: 75)) {
               await tester.pump(const Duration(milliseconds: 250));
               if (find.textContaining('播放失败').evaluate().isNotEmpty) break;
-              if (player.state.position.inMilliseconds >= minimumMs &&
-                  (player.state.duration.inMilliseconds - record.durationMs!)
-                          .abs() <=
-                      1000 &&
-                  (player.state.width ?? 0) > 0 &&
-                  await (player.platform as NativePlayer).getProperty(
-                        'vo-configured',
-                      ) ==
-                      'yes') {
+              final state = player.state;
+              if (state.position <= Duration.zero ||
+                  state.buffering ||
+                  (state.width ?? 0) <= 0 ||
+                  (state.duration.inMilliseconds - record.durationMs!).abs() >
+                      1000) {
+                continue;
+              }
+              final reached = state.position.inMilliseconds >= minimumMs;
+              if (startedMs != null && !reached) continue;
+              if (await native.getProperty('vo-configured') != 'yes') continue;
+              startedMs ??= elapsed.elapsedMilliseconds;
+              if (reached) {
                 passed = true;
                 break;
               }
             }
+            final source = player.state.playlist.medias.singleOrNull?.uri;
+            final uri = source == null ? null : Uri.tryParse(source);
+            final manifest =
+                uri?.host == '127.0.0.1' && uri!.path.endsWith('.m3u8');
             final result =
-                '$label at ${player.state.position} of ${player.state.duration}';
+                '$label at ${player.state.position} of ${player.state.duration}, '
+                '${player.state.width}x${player.state.height}, startupMs=$startedMs, '
+                'hwdec=${await native.getProperty('hwdec-current')}, localManifest=$manifest';
             if (!passed) failures.add(result);
             debugPrint('${passed ? 'PASS' : 'FAIL'} $result');
             checked++;
-            await tester.pumpWidget(const SizedBox.shrink());
-            await tester.pump();
+            await _unmountPlayer(tester, player);
+            if (manifest) {
+              await expectLater(
+                Socket.connect(uri.host, uri.port),
+                throwsA(isA<SocketException>()),
+              );
+            }
             await library.pendingWrites;
           }
         }
       }
+      // media_kit defers native mpv destruction for five seconds.
+      await tester.pump(const Duration(seconds: 6));
+      debugPrint('SABLEEN_SAMPLE catalog-exit rss=${ProcessInfo.currentRss}');
+      await tester.pump(const Duration(milliseconds: 300));
       expect(checked, greaterThan(0));
       expect(failures, isEmpty, reason: failures.join('\n'));
     }, timeout: Timeout.none);
@@ -1339,14 +1387,14 @@ void main() {
       );
       expect(await _loopbackStatus(sessions.first), 404);
       expect(await _loopbackStatus(uri), 200);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.keyK);
       await tester.pumpAndSettle();
       expect(player.state.playing, isFalse);
       expect(timeline.hitTestable(), findsOneWidget);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.keyC);
       await tester.pumpAndSettle();
       expect(timeline, findsNothing);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.keyC);
       await tester.pumpAndSettle();
       expect(timeline.hitTestable(), findsOneWidget);
       await tester.tap(find.byTooltip('选集'));
@@ -1603,7 +1651,7 @@ void main() {
       expect(opens, ['11111']);
       await tester.tap(find.text('播放失败，重试'));
       await waitForRetry();
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendPlaybackKey(LogicalKeyboardKey.arrowDown);
       final clock = Stopwatch()..start();
       while (opens.last != '22222') {
         if (clock.elapsed > const Duration(seconds: 5)) {
@@ -1643,11 +1691,7 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await tester.enterText(
-            find.byType(EditableText).first,
-            original.title,
-          );
-          await tester.pumpAndSettle();
+          await _searchCatalog(tester, original.title);
           if (drama.id != original.id) {
             expect(drama.episodeCount, 103);
             expect(original.episodeCount, 102);
@@ -1685,6 +1729,11 @@ void main() {
                         'vo-configured',
                       ) ==
                       'yes') {
+                debugPrint(
+                  'FlickReels ${drama.id} episode $episode at ${player.state.position} '
+                  'of ${player.state.duration}, ${player.state.width}x${player.state.height}, '
+                  'hwdec=${await (player.platform as NativePlayer).getProperty('hwdec-current')}',
+                );
                 return;
               }
               await tester.pump(const Duration(milliseconds: 400));
@@ -1699,6 +1748,13 @@ void main() {
             );
           }
 
+          await verifyPlayback(1, 1);
+          final first = Uri.parse(player.state.playlist.medias.single.uri);
+          debugPrint(
+            'FlickReels ${drama.id} startupMs=${opening.elapsedMilliseconds}',
+          );
+          expect(first.host, '127.0.0.1');
+          expect(first.pathSegments.last, 'stream.m3u8');
           await verifyPlayback(1, 12000);
           const staged = bool.fromEnvironment('SABLEEN_VERIFY_PREFETCH');
           if (staged) {
@@ -1715,8 +1771,7 @@ void main() {
             expect(playing.host, '127.0.0.1');
             expect(playing.pathSegments.last, 'index.m3u8');
           }
-          await tester.pumpWidget(const SizedBox.shrink());
-          await tester.pump();
+          await _unmountPlayer(tester, player);
           await library.pendingWrites;
           expect(
             library.latest(drama.id, drama.publishedIds![1])?.durationMs,
@@ -1764,6 +1819,10 @@ void main() {
             expect(segments, everyElement('${second.sha256}.ts'));
             expect(lines.last, '#EXT-X-ENDLIST');
           }
+          await _playRestoredFile(tester, paths.first!, second.durationMs!);
+          debugPrint(
+            'FlickReels ${drama.id} verified ${job.received} bytes offline',
+          );
           await restored.remove(restored.jobs[second.sha256]!);
           expect(await File(path).exists(), isFalse);
           expect(await manifest.exists(), isFalse);
@@ -1854,7 +1913,7 @@ void main() {
         );
         expect(player.state.playlist.medias.single.uri, Media(record.url).uri);
         await verifyOutput();
-        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendPlaybackKey(LogicalKeyboardKey.space);
         await until(
           'Seek control visible',
           () =>
@@ -1958,11 +2017,7 @@ void main() {
         markTestSkipped('Every bundled title has a native playback entry');
         return;
       }
-      await tester.enterText(
-        find.byType(EditableText).first,
-        unavailable.title,
-      );
-      await tester.pumpAndSettle();
+      await _searchCatalog(tester, unavailable.title);
       await _tapDramaCard(tester, unavailable.id);
       await tester.pumpAndSettle();
       expect(find.text('全 ${unavailable.episodeCount} 集'), findsOneWidget);
@@ -2055,11 +2110,7 @@ void main() {
       // Revealing the chip can scroll the desktop search bar above the viewport.
       await tester.tap(catalog);
       await tester.pumpAndSettle();
-      final search = find.byType(SearchBar).hitTestable();
-      expect(search, findsOneWidget);
-      final name = source.byId[id]!.title;
-      await tester.enterText(search, name);
-      await tester.pumpAndSettle();
+      await _searchCatalog(tester, source.byId[id]!.title);
       await _tapDramaCard(tester, id);
       final deadline = Stopwatch()..start();
       while (find.byType(Video).evaluate().isEmpty &&

@@ -11,6 +11,11 @@ import 'playback_source.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
 
+Future<BufferedMedia?> openPublisherStream(
+  Episode episode,
+  bool Function() active,
+) async => null;
+
 Future<BufferedMedia?> prepareAhead(
   Episode episode,
   PlaybackRequest request,

@@ -14,6 +14,18 @@ import 'publisher_stream.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
 
+// The native player would otherwise download the same remote manifest that
+// was just parsed and validated. Serve its segments on demand without a cache.
+Future<BufferedMedia?> openPublisherStream(
+  Episode episode,
+  bool Function() active,
+) async {
+  if (!isPublisherEpisode(episode)) return null;
+  final playlist = await resolvePlaylist(episode);
+  if (!active()) return null;
+  return BufferedPlaylist.stream(playlist);
+}
+
 Future<BufferedMedia?> prepareAhead(
   Episode episode,
   PlaybackRequest request,
@@ -76,6 +88,11 @@ class BufferedPlaylist implements BufferedMedia {
     _server.listen(_serve);
   }
 
+  static Future<BufferedPlaylist> stream(PublisherPlaylist playlist) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    return BufferedPlaylist._(playlist, null, server, 0);
+  }
+
   static Future<BufferedPlaylist> open(
     PublisherPlaylist playlist,
     Directory directory,
@@ -92,7 +109,7 @@ class BufferedPlaylist implements BufferedMedia {
   }
 
   final PublisherPlaylist playlist;
-  final Directory _root;
+  final Directory? _root;
   final HttpServer _server;
   final int _limit;
   static const _timeout = Duration(seconds: 12);
@@ -115,8 +132,9 @@ class BufferedPlaylist implements BufferedMedia {
 
   @override
   PlaybackSource? get source => null;
+  String get _manifestName => _root == null ? 'stream.m3u8' : 'index.m3u8';
   @override
-  String get url => 'http://127.0.0.1:${_server.port}${_path}index.m3u8';
+  String get url => 'http://127.0.0.1:${_server.port}$_path$_manifestName';
 
   Future<HttpClientResponse> _fetch(int index) async {
     final request = await _client
@@ -141,7 +159,13 @@ class BufferedPlaylist implements BufferedMedia {
 
   Future<bool> _fill(int percent, bool warmup) async {
     final target = _total * percent / 100;
-    if (_closed || _full || _seconds >= target || _bytes >= _limit) return true;
+    if (_root == null ||
+        _closed ||
+        _full ||
+        _seconds >= target ||
+        _bytes >= _limit) {
+      return true;
+    }
     final index = _files.length;
     final remaining = warmup ? min(_limit - _bytes, 4 << 20) : _limit - _bytes;
     final file = File('${_root.path}/$index.ts');
@@ -214,7 +238,7 @@ class BufferedPlaylist implements BufferedMedia {
         return;
       }
       final name = path.substring(_path.length);
-      if (name == 'index.m3u8') {
+      if (name == _manifestName) {
         response.headers.contentType = ContentType(
           'application',
           'vnd.apple.mpegurl',
@@ -280,7 +304,7 @@ class BufferedPlaylist implements BufferedMedia {
       /* A cancelled segment is discarded. */
     }
     try {
-      await _root.delete(recursive: true);
+      await _root?.delete(recursive: true);
     } on FileSystemException {
       // The OS can reclaim temporary storage during playback. A cleanup
       // failure must not abort the next episode.

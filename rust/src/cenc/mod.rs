@@ -21,18 +21,14 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+// Downstream loopback connections. Upstream Range concurrency is independent.
 const WORKERS: usize = 3;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 static PROXY: Mutex<Option<Proxy>> = Mutex::new(None);
 
-struct Session {
-    movie: Movie,
-    closed: AtomicBool,
-}
-
 struct Proxy {
     origin: String,
-    sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<Movie>>>>,
 }
 
 impl Proxy {
@@ -154,13 +150,7 @@ fn register(movie: Movie) -> io::Result<String> {
         .sessions
         .lock()
         .map_err(|_| io::Error::other("session lock"))?
-        .insert(
-            path,
-            Arc::new(Session {
-                movie,
-                closed: AtomicBool::new(false),
-            }),
-        );
+        .insert(path, Arc::new(movie));
     Ok(url)
 }
 
@@ -176,7 +166,7 @@ pub(crate) fn prefetch(url: &str, directory: &str, percent: u32) -> io::Result<b
             proxy.sessions.lock().ok()?.get(path).cloned()
         })
         .ok_or_else(|| io::Error::other("closed media session"))?;
-    session.movie.prefetch(directory, percent)
+    session.prefetch(directory, percent)
 }
 
 pub(crate) fn close(url: &str) {
@@ -296,29 +286,28 @@ fn reply(
 
 fn serve_connection(
     mut stream: TcpStream,
-    sessions: &Mutex<HashMap<String, Arc<Session>>>,
+    sessions: &Mutex<HashMap<String, Arc<Movie>>>,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let (request, request_headers) = match read_request(&stream) {
         Ok(request) => request,
         Err(_) => return reply(&mut stream, 400, HeaderMap::new(), 0),
     };
-    let session = sessions
+    let movie = sessions
         .lock()
         .ok()
         .and_then(|s| s.get(request.target.as_str()).cloned());
-    let Some(session) = session else {
+    let Some(movie) = movie else {
         return reply(&mut stream, 404, HeaderMap::new(), 0);
     };
     let mut headers = HeaderMap::new();
-    if session.closed.load(Ordering::Acquire) {
+    if movie.closed.load(Ordering::Acquire) {
         return reply(&mut stream, 410, headers, 0);
     }
     if !matches!(request.method, Method::GET | Method::HEAD) {
         headers.insert("allow".into(), "GET, HEAD".into());
         return reply(&mut stream, 405, headers, 0);
     }
-    let movie = &session.movie;
     let size = movie.size;
     let range = request_headers
         .get("range")
@@ -351,12 +340,12 @@ fn serve_connection(
         data: BufReader::with_capacity(
             BLOCK.min(end - start),
             MovieRange {
-                movie,
+                movie: &movie,
                 pos: start,
                 end,
             },
         ),
-        closed: &session.closed,
+        closed: &movie.closed,
     };
     // A connection belongs to this response. Dropping it also terminates a
     // partially written body if an upstream read fails.

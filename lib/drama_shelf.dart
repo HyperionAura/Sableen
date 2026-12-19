@@ -43,13 +43,14 @@ class DramaShelf extends StatelessWidget {
               DecoratedBox(
                 decoration: ShapeDecoration(
                   color: theme.colorScheme.secondaryContainer,
-                  shape: const StadiumBorder(),
+                  shape: MaterialShapeBorder(
+                    shape: history
+                        ? MaterialShapes.cookie6Sided
+                        : MaterialShapes.sunny,
+                  ),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 14,
-                    horizontal: 24,
-                  ),
+                  padding: const EdgeInsets.all(18),
                   child: Icon(
                     history
                         ? Icons.history_rounded
@@ -221,11 +222,14 @@ class DramaShelf extends StatelessWidget {
                     end: 0,
                     bottom: 0,
                     child: DecoratedBox(
-                      decoration: const BoxDecoration(
+                      decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: [Colors.transparent, Colors.black87],
+                          colors: [
+                            colors.scrim.withValues(alpha: 0),
+                            colors.scrim.withValues(alpha: .87),
+                          ],
                         ),
                       ),
                       child: Padding(
@@ -235,7 +239,7 @@ class DramaShelf extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium?.copyWith(
-                            color: Colors.white,
+                            color: colors.onMedia,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -262,7 +266,7 @@ class DramaShelf extends StatelessWidget {
                         color: theme.brightness == Brightness.dark
                             ? colors.primary
                             : colors.primaryContainer,
-                        backgroundColor: Colors.black54,
+                        backgroundColor: colors.mediaControl,
                       ),
                     ),
                   ),
@@ -339,9 +343,6 @@ class DramaShelf extends StatelessWidget {
               key: ValueKey(listed.id),
               margin: EdgeInsets.zero,
               color: colors.surfaceContainerLow,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(22),
-              ),
               clipBehavior: Clip.antiAlias,
               child: Stack(
                 fit: StackFit.expand,

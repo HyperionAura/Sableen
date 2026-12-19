@@ -26,36 +26,51 @@ class PlaybackStartup extends StatelessWidget {
   const PlaybackStartup({super.key});
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.black,
-    body: Center(
-      child: Semantics(
-        label: context.zh('正在准备播放', '正在準備播放'),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Image.asset(
-              'assets/brand/sableen.png',
-              width: 72,
-              height: 72,
-              excludeFromSemantics: true,
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: 60,
-              height: 3,
-              child: TheaterMotion.reduced(context)
-                  ? null
-                  : const LinearProgressIndicator(
-                      color: Colors.white70,
-                      backgroundColor: Colors.white12,
-                    ),
-            ),
-          ],
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: colors.surface,
+      body: Center(
+        child: Semantics(
+          label: context.zh('正在准备播放', '正在準備播放'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: colors.primaryContainer,
+                  shape: MaterialShapeBorder(
+                    shape: MaterialShapes.cookie12Sided,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Image.asset(
+                    'assets/brand/sableen.png',
+                    width: 72,
+                    height: 72,
+                    excludeFromSemantics: true,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: 96,
+                height: 4,
+                child: TheaterMotion.reduced(context)
+                    ? null
+                    : LinearProgressIndicator(
+                        color: colors.primary,
+                        backgroundColor: colors.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 enum _Filter {

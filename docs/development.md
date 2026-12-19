@@ -111,15 +111,17 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 Android 真机播放红果按需视频时，优先使用 `mediacodec` 硬解和 `mediacodec_embed` 直接输出。切换清晰度时，播放器在打开新片源前按所选档位调整视频表面尺寸，再从原进度开始解码，避免首帧触发表面重建并重置进度。若起播后只有声音、无法取得画面尺寸，恢复流程可在原有重试额度内切换到通用 GPU 输出。[视频表面](../lib/playback_window.dart) · [片源切换](../lib/playback.dart)
 
+`media_kit_video` 2.0.1 在 Android 调整视频尺寸时会替换 `Surface` 的 JNI 全局引用，清理时又按数值去重。Android 可重新分配已释放的引用编号。[Gradle 构建](../android/build.gradle.kts)仅对这个版本生成一份 `VideoOutput` 编译副本。替换时按插件的 5 秒延迟释放旧引用，分配时移除复用编号的旧记录，清理时将当前编号清零。升级插件后应复测暂停切档、反复进入和退出播放器，核对 `newGlobalRef` 和 `deleteGlobalObjectRef` 日志及 `dumpsys media.resource_manager`。构建不修改共享的 Pub 缓存。
+
 Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显示模式，候选刷新率至少为 60 Hz。暂停或离开前台时撤销请求。最终模式由 Android 决定。[Android 显示模式](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
 
 紧凑竖屏把剧名、选集和时间轴放在底部安全区。右侧操作的触控区域为 48 dp，间距 12 dp，可用高度不足时并入底栏。横屏入口跟随画面下缘。主动切换横屏时优先等待系统窗口旋转，系统锁定方向时在播放器内旋转。横向可用宽度至少 840 dp 且高度至少 480 dp 时，选集使用侧面板。系统报告铰链或半开折痕时，视频和面板落在同一块连续显示区域。[视口](../lib/playback_window.dart) · [面板](../lib/player_sheet.dart)
 
 手机端设置的「权限与功能」可打开系统应用权限页。支持画中画的 Android 设备还可单独控制播放器是否显示小窗入口，并在同一页查看和管理系统授权。系统授权状态在返回应用后刷新。[权限设置](../lib/device_access_settings.dart)
 
-常规切集与切档复用播放器和视频组件。libmpv 关闭磁盘缓存，移动端前向与回看缓存分别为 8 MiB 和 1 MiB，桌面端为 16 MiB 和 4 MiB。移动端 Flutter 图片缓存上限为 32 项和 12 MiB，桌面端为 64 项和 24 MiB，海报按显示宽度和最高 2.5 倍像素密度估算解码尺寸。系统报告内存压力时清空图片缓存以及演职员、搜索和分季列表等可重建缓存，保留剧目目录、收藏、观看历史和已加载分集。解码帧、纹理和平台资源另计。弹幕最多复用 64 份文字排版，在有弹幕显示或即将出现时按屏幕刷新节奏插值。插值窗口最长 400 ms，暂停、缓冲和减少动态效果模式下停止滚动。[播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
+常规切集与切档复用播放器和视频组件。libmpv 关闭磁盘缓存，移动端前向与回看缓存分别为 8 MiB 和 1 MiB，桌面端为 16 MiB 和 4 MiB。移动端 Flutter 图片缓存上限为 32 项和 12 MiB，桌面端为 64 项和 24 MiB，海报按显示宽度和最高 2.5 倍像素密度估算解码尺寸。系统报告内存压力时，Flutter 回收闲置图片并保留仍在显示的图片索引。应用清理演职员、搜索和分季列表等可重建缓存，保留剧目目录、收藏、观看历史和已加载分集。解码帧、纹理和平台资源另计。弹幕最多复用 64 份文字排版，在有弹幕显示或即将出现时按屏幕刷新节奏插值。插值窗口最长 400 ms，暂停、缓冲和减少动态效果模式下停止滚动。[播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
 
-在线正片的[预缓冲队列](../lib/playback_prefetch.dart)按实际接播顺序保留至多三集，依次考虑同季、下一季和相关作品。当前进度达到 50% 时，三集的片头目标分别为各自时长的 30%、20%、10%，达到 80% 时增至 50%、40%、30%。队列可在读取媒体块的同时解析下一片源，两类任务各限一个。每块完成后重新检查进度，优先补齐最近一集缺少的部分。切集时播放器接管已准备的会话，后续条目按新顺序复用。若片源仍在解析，最多等待 2 秒再按常规流程打开。
+在线正片的[预缓冲队列](../lib/playback_prefetch.dart)按实际接播顺序保留至多三集，依次考虑同季、下一季和相关作品。当前进度达到 50% 时，三集的片头目标分别为各自时长的 30%、20%、10%，达到 80% 时增至 50%、40%、30%。队列可在读取一批媒体数据时解析下一片源。每批完成后重新检查进度，优先补齐最近一集缺少的部分。切集时播放器接管已准备的会话，后续条目按新顺序复用。若片源仍在解析，最多等待 2 秒再按常规流程打开。
 
 在上述阶段开始前，原生端最多预热一个上滑目标。推荐开场满 800 ms 后可准备下一部首集，常规播放满 3 秒后可准备同季下一集。预热仅尝试一个 256 KiB 的 MP4 块或一个不超过 4 MiB 的 HLS 分段，片源解析和索引另计。预热不会触发访客设备轮换。目标与接播顺序一致时复用原会话，换剧候选不参与自动接播。
 
@@ -129,13 +131,65 @@ Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显
 
 [MP4 时间索引](../rust/src/mp4.rs)根据音视频采样时间和文件偏移计算所需范围。原生端按 256 KiB 块写入匿名临时文件，加密内容保持密文。片方 HLS 按 `EXTINF` 累加至完整分段，播放时从本机读取已缓存分段，其余按需请求。原生端每集临时数据上限为 64 MiB。Web 对允许跨域读取 Range 的 MP4 使用每集最多 32 MiB 的 Blob，交由当前页面的 Service Worker 接续读取。未命中或准备失败时走常规播放流程。[原生实现](../lib/playback_prefetch_native.dart) · [Web 实现](../lib/playback_prefetch_web.dart)
 
-Rust 将共享响应数据直接写入临时文件，写入完成后释放对应的内存缓存。读取媒体块时若收到未指定 `Retry-After` 的 HTTP 302，可分别等待 150 ms 和 450 ms 后重试，最多两次。重试保留原地址、字节范围和已有的 `If-Match` 条件。首次探测不执行这组重试。HLS 本机服务校验回环主机、端口和随机会话路径，拒绝附加查询参数的请求。
+原生 MP4 分阶段预取每批并发请求至多 8 个互不重叠的 Range，媒体数据合计至多 2 MiB。Rust 按文件顺序写入临时文件，每块写完即可读取并释放对应的内存缓存。常规按需读取以及预取结束后，每个远程会话最多保留 4 个媒体块（1 MiB）。关闭会话时停止提交新块，已经发出的同步网络请求会在返回或超时后回收。读取媒体块时若收到未指定 `Retry-After` 的 HTTP 302，可分别等待 150 ms 和 450 ms 后重试，最多两次。重试保留原地址、字节范围和已有的 `If-Match` 条件。首次探测不执行这组重试。HLS 本机服务校验回环主机、端口和随机会话路径，拒绝附加查询参数的请求。
+
+原生端首次打开 FlickReels 正片时，播放器通过本机 `stream.m3u8` 复用已经校验的清单，按需转发分段，无需重复下载远端清单或创建临时目录。接管预取会话时使用 `index.m3u8`，可读取已保存的分段。切集或退出会关闭对应的回环端口和上游连接。自动重试时可重新解析并直接打开片方清单。
+
+原生集成测试支持以下可选参数。`SABLEEN_VERIFY_PUBLIC_RANGES=true` 从短剧和漫剧目录各取一段公开预览，验证解码、暂停、拖动、播完、下载和本地回放。`SABLEEN_VERIFY_PUBLISHER_STREAM=true` 另测 FlickReels 公开正片、自动接播、接力和推荐。回放测试只允许解码器读取本地文件。
+
+`SABLEEN_VERIFY_PUBLISHER_AUTOPLAY=true` 按每部作品的发行顺序验证从首集起连续收录的公开正片。每集播放至少 3.2 秒后跳至片尾前 4 秒，由播放器自动接播。测试从上一集完成事件开始，每 80 ms 检查一次下一集的播放进度、时长、缓冲状态和视频输出，记录首次满足条件时的 `advanceMs`。每部作品复用同一个 `Player`，退出后核对每集的完成记录和清单端口。该测试会跳过剧集中段。
+
+```sh
+flutter drive --profile --driver=test_driver/playback.dart --target=integration_test/playback_test.dart -d DEVICE --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_VERIFY_PUBLISHER_AUTOPLAY=true
+```
+
+`SABLEEN_CENC_EPISODES=101` 配合 `SABLEEN_CENC_TEST_FILE` 将仓库的一秒样片作为 101 个独立分集连续播放。若提供 `SABLEEN_CENC_SERIES`，连播测试改用该目录中的 `1.mp4` 至 `101.mp4`，每段 2 秒、720×1280。`SABLEEN_PORTRAIT_720` 和 `SABLEEN_PORTRAIT_360` 分别指向 25 秒的 720×1280 和 360×640 测试片。上述 CENC 样片使用仓库样片的测试 KID 和密钥。测试记录播放进度和视频输出均就绪时的耗时、解码器和进程 RSS，并检查快捷键、清晰度切换、续播和会话释放。样片可传设备文件路径或通过 ADB 反向转发的回环 HTTP 地址，计时前先保存至设备临时目录。样片连播只验证播放器行为，线上可播集数取决于片方提供的内容。
+
+在项目根目录执行 `dart tool/ci/portrait_fixtures.dart`。该工具仅在开发机上用支持 libx264 和 AAC 的 FFmpeg 生成测试图案和音轨，每集使用不同色相和音调。可用 `SABLEEN_FFMPEG` 指定程序路径。在另一个终端中将 `DEVICE` 换成 `adb devices` 列出的真机序列号。测试结束后移除转发，并用 Ctrl+C 关闭样片服务。
+
+```sh
+adb -s DEVICE reverse tcp:37846 tcp:37846
+flutter drive --profile --driver=test_driver/playback.dart --target=integration_test/playback_test.dart -d DEVICE --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_PORTRAIT_720=http://127.0.0.1:37846/portrait.mp4 --dart-define=SABLEEN_PORTRAIT_360=http://127.0.0.1:37846/portrait-low.mp4 --dart-define=SABLEEN_CENC_EPISODES=101 --dart-define=SABLEEN_CENC_SERIES=http://127.0.0.1:37846/series
+adb -s DEVICE reverse --remove tcp:37846
+```
 
 启用 `SABLEEN_VERIFY_PREFETCH` 后，`Hongguo reuses` 集成测试检查片头预取、自动接播、手动上滑和内存压力下的会话回收。计时从上一集结束事件或手势松开开始，至目标会话有视频宽度、播放位置大于零且缓冲结束。测试每 80 ms 采样一次，结果包含采样延迟。
 
 Windows x64 Debug 模式下播放《搭讪之王》时，两轮测试中复用预缓冲会话自动接播第 2 集分别用时 324 ms 和 524 ms，上滑到第 3 集分别用时 398 ms 和 494 ms，解码方式为 `d3d11va-copy`。上述数据仅适用于这两轮桌面端测试。
 
 ### Android 预缓冲测量
+
+本轮核对 `assets/catalogs` 中的 20 个红果短剧文件和 19 个漫剧文件，均为 10 秒公开预览。PLK110 的一次 Profile 联测从两个目录各取一个样本，短剧（360×640）和漫剧（640×360）分别在 1,543 ms 和 1,476 ms 起播。两个样本均使用 `mediacodec`，验证了暂停、拖动、播放至结束、下载校验和离线解码。在线完整剧集的可用性需要另行核实。该机还通过了 11 项 ARM64 Rust 原生测试，其中并发测试要求 8 个不同的 Range 同时到达本机测试服务。
+
+在 PLK110 真机（Android 17、ARM64）上，1.0.5+1 Profile 构建按顺序播完了 101 个各自编码的 2 秒竖屏 CENC 样片（720×1280）。样片在计时前已传到手机。播放器复用同一个 `Player`，每集均报告 `mediacodec-copy`。第 50 集触发一次 Flutter 模拟内存压力。第 100、101 集采样时，`dumpsys media.resource_manager` 各显示一个 `c2.qti.avc.decoder`，退出播放器后为零。101 集均有完成记录，退出后 104 个播放和预取地址逐一返回 HTTP 404。
+
+| 采样点 | 播放前 | 第 1 集 | 第 20 集 | 第 40 集 | 第 60 集 | 第 80 集 | 第 100 集 | 第 101 集 | 退出后 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 进程 PSS（MiB） | 324.0 | 358.1 | 361.6 | 363.1 | 362.7 | 368.5 | 369.9 | 369.5 | 323.8 |
+
+以上为单次 `dumpsys meminfo` 采样，包含测试框架和图形资源。线上剧集可用性与长期内存趋势需要单独验证。
+
+同一台 PLK110 的 Profile 构建另测了两部 FlickReels 作品中已收录的 12 和 19 集正片。每集单独打开并播放到 12 秒。复用清单时，31 集均为 1080×1920、`mediacodec-copy`，每次卸载都收到了释放回调，本机清单端口均已关闭。最后一次卸载 6 秒后，进程 PSS 为 335.9 MiB，活动视频解码器为零。联合测试期间 Android 仍报告了 4 条未调用 `release` 的资源警告，尚未确认来源。
+
+| 起播测量 | 集数 | 中位数 | P95（最近秩） |
+| --- | ---: | ---: | ---: |
+| 直接打开远端清单 | 25 | 11,963 ms | 19,924 ms |
+| 复用清单，同一批分集 | 25 | 6,204 ms | 9,570 ms |
+| 复用清单，全部收录正片 | 31 | 5,928 ms | 9,570 ms |
+
+远端清单基线在第 25 集样本后中断。系统日志显示测试 Activity 退出并在同一进程内重新启动，随后 `libmpv` 线程收到 `SIGSEGV`。两轮分时进行，网络和服务端响应时间可能不同。此处仅统计逐集起播，未测量完整剧集的全程观看时间。
+
+同机另跑 `SABLEEN_VERIFY_PUBLISHER_AUTOPLAY=true`，两部正片分别完成 11 和 18 次自动接播，29 次均接管 `index.m3u8`。从上一集完成事件到下一集视频输出就绪且进度开始推进，中位数为 228 ms，P95 为 2,000 ms，最大值为 2,797 ms。31 集都写入完成记录，退出后 31 个清单端口均已关闭。播放期间逐集采样到一个 `c2.qti.avc.decoder`，进程 PSS 为 342.9–382.1 MiB。两部作品退出后的解码器数量均为零，PSS 分别为 313.4 和 313.8 MiB。
+
+上述 Profile 数据采集于 Android 视频引用修复前。另在 Windows x64 上用应用解析的本机 HLS 清单依序读取 358 个分段，交给 FFmpeg 解码音视频至片尾。首轮遇到网络中断和测试超时，保留通过的 12 集并补测余下 19 集。合计 31 集、862,172,136 字节，逐集字节数和 SHA-256 与片库一致，单集解码时长与片库时长的最大差值为 61 ms。
+
+修复后在 PLK110 上用 Profile 包复测暂停切换 720P → 360P → 720P、退出重进及 4 集 CENC 连播。记录到 5 次 `newGlobalRef` 和 5 次 `deleteGlobalObjectRef`。这轮日志也出现了 Android 限流丢行提示，不能仅凭日志计数判断长期内存行为。
+
+修复后再跑两部公开正片的自动接播测试，29 次均接管预取清单，其中 22 次低于 300 ms，中位数为 227 ms，P95 为 2,836 ms，最大值为 3,244 ms。31 集均写入完成记录，本机清单端口全部关闭。逐集采样到一个硬解码器，PSS 为 340.7–384.0 MiB。退出两部作品后解码器均为零，PSS 分别为 346.0 和 345.0 MiB。接管清单时，首个分段仍有可能正在下载。
+
+同机安装 1.0.5+1 ARM64 Release 包（SHA-256 前 16 位 `3f0ec876989549d6`），通过接力链接从正式入口打开 3 次正片，覆盖冷启动、返回剧场再退出和快速连续返回后重开。两次 `MainActivity` 销毁至重建分别相隔 129 ms 和 111 ms，三次均在同一进程内播放，状态栏和导航栏均隐藏，未复现基线崩溃。每次播放采样到一个硬解码器。两次返回剧场约 7 秒后，解码器均为零，进程 PSS 分别为 244.7 和 277.3 MiB。最后一次播放期间 Android 仍报告了两条未调用 `release` 的警告。
+
+用临时 Profile 诊断包重复以上操作，`StrictMode.VmPolicy.Builder.detectLeakedClosableObjects()` 捕获到一次 `InsetsSourceControl` 警告，堆栈经过 Android 的 `SurfaceControl.finalize()`。同轮视频输出创建和销毁各 3 次，JNI 全局引用创建和删除也各 3 次。该堆栈只定位了诊断包中的这一次警告，无法确认此前未记录堆栈的警告是否同源。
 
 在 Android 17 x86_64 模拟器（720 × 1600，SwiftShader）上使用 1.0.4 通用 Release APK（构建号 6，SHA-256 前 16 位 `b941a91bfe04438e`）以 1080P 播放《极限营救，谁也别碰我女儿》。在同一进程内拖动第 1 集进度条，恢复播放并自动接播第 2 集。下表记录 `dumpsys meminfo` 的 `TOTAL PSS`，以及 `dumpsys media.resource_manager` 中属于该进程的活动视频解码器数量。
 
@@ -310,7 +364,7 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_FULL_CATALOG=true --name="Eve
 python tool/ci/check_flickreels.py --report full-episode-decode.json
 ```
 
-要在原生播放器里逐集复测已收录的正片，运行下列命令。它从应用片库选中每一集，核对实际播放时长与视频输出。当前片库的每集都需要连续播放到 12 秒，每集的结果会写入测试日志。
+要在原生播放器里逐集复测已收录的正片，运行下列命令。每集重新打开播放器，从挂载剧场开始，每 250 ms 检查一次。进度大于零、缓冲结束、视频宽度有效、时长误差不超过一秒且 `vo-configured=yes` 时记录 `startupMs`。当前片库要求每集播放到 12 秒。日志还记录解码器和是否使用本机清单。卸载后等待播放器释放回调，并检查本机清单端口已关闭。
 
 ```sh
 flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="Each available full episode plays in the theater" integration_test/playback_test.dart -d DEVICE

@@ -60,7 +60,7 @@ pub fn open_progressive_playback(
     }
 }
 
-/// Fetch at most one block. The caller checks foreground playback between blocks.
+/// Fetch one bounded batch. The caller checks foreground playback between batches.
 pub fn prefetch_playback_block(
     url: String,
     directory: String,

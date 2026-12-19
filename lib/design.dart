@@ -15,6 +15,15 @@ enum Palette { dynamic, monet, amoled }
 const hans = Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans');
 const hant = Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant');
 
+// Material 3 Expressive corner sizes for cards, grouped rows and sheets.
+abstract final class TheaterCorners {
+  static const extraSmall = Radius.circular(4);
+  static const large = Radius.circular(16);
+  static const largeIncreased = Radius.circular(20);
+  static const extraLarge = Radius.circular(28);
+  static const panel = BorderRadius.all(largeIncreased);
+}
+
 Locale chineseLocale(Locale? locale) {
   if (locale?.languageCode != 'zh') return hans;
   if (locale?.scriptCode != null) {
@@ -30,6 +39,13 @@ extension ChineseText on BuildContext {
       : simplified;
 }
 
+// Photos and video need light content over a dark scrim in either theme.
+extension MediaColors on ColorScheme {
+  Color get onMedia =>
+      brightness == Brightness.dark ? onSurface : surfaceBright;
+  Color get mediaControl => scrim.withValues(alpha: .68);
+}
+
 ButtonStyle glassIconStyle(
   BuildContext context, {
   Color? background,
@@ -40,9 +56,9 @@ ButtonStyle glassIconStyle(
   return IconButton.styleFrom(
     backgroundColor:
         background ??
-        (highContrast ? colors.surfaceContainerHigh : Colors.black54),
+        (highContrast ? colors.surfaceContainerHigh : colors.mediaControl),
     foregroundColor:
-        foreground ?? (highContrast ? colors.onSurface : Colors.white),
+        foreground ?? (highContrast ? colors.onSurface : colors.onMedia),
     fixedSize: const Size(48, 48),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -102,8 +118,8 @@ ThemeData theaterTheme(
       surfaceContainerLowest: Colors.black,
     );
   }
-  final rounded = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(16),
+  const rounded = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(TheaterCorners.large),
   );
   return ThemeData(
     useMaterial3: true,
@@ -184,7 +200,7 @@ ThemeData theaterTheme(
       margin: EdgeInsets.zero,
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.all(Radius.circular(24)),
+        borderRadius: TheaterCorners.panel,
         side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .45)),
       ),
     ),
@@ -195,7 +211,7 @@ ThemeData theaterTheme(
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: scheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: const RoundedRectangleBorder(borderRadius: TheaterCorners.panel),
     ),
     chipTheme: ChipThemeData(
       shape: const StadiumBorder(),
@@ -223,18 +239,20 @@ ThemeData theaterTheme(
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: rounded,
       backgroundColor: scheme.inverseSurface,
       contentTextStyle: TextStyle(color: scheme.onInverseSurface),
     ),
     dialogTheme: DialogThemeData(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(TheaterCorners.extraLarge),
+      ),
       backgroundColor: scheme.surfaceContainerHigh,
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: scheme.surfaceContainerLow,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        borderRadius: BorderRadius.vertical(top: TheaterCorners.extraLarge),
       ),
       clipBehavior: Clip.antiAlias,
       showDragHandle: true,
@@ -250,8 +268,8 @@ ThemeData theaterTheme(
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: scheme.surfaceContainer,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
+      border: const OutlineInputBorder(
+        borderRadius: BorderRadius.all(TheaterCorners.large),
         borderSide: BorderSide.none,
       ),
     ),

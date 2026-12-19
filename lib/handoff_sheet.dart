@@ -195,7 +195,7 @@ class _HandoffShareState extends State<_HandoffShare>
               ),
               const SizedBox(height: 14),
               ClipRRect(
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: const BorderRadius.all(TheaterCorners.large),
                 child: QrImageView(
                   data: _link,
                   size: (constraints.maxWidth - 80).clamp(1.0, 220.0),
@@ -292,7 +292,7 @@ class _HandoffCard extends StatelessWidget {
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: TheaterCorners.panel,
     ),
     child: Padding(padding: const EdgeInsets.all(16), child: child),
   );
@@ -398,21 +398,24 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
   }
 
   Widget _camera(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(24),
+    borderRadius: TheaterCorners.panel,
     child: SizedBox(
       height: 216,
       child: MobileScanner(
         onDetect: _scan,
-        overlayBuilder: (_, _) => const IgnorePointer(
+        overlayBuilder: (context, _) => IgnorePointer(
           child: Center(
             child: DecoratedBox(
               decoration: BoxDecoration(
                 border: Border.fromBorderSide(
-                  BorderSide(color: Colors.white, width: 2),
+                  BorderSide(
+                    color: Theme.of(context).colorScheme.onMedia,
+                    width: 2,
+                  ),
                 ),
-                borderRadius: BorderRadius.all(Radius.circular(20)),
+                borderRadius: TheaterCorners.panel,
               ),
-              child: SizedBox.square(dimension: 144),
+              child: const SizedBox.square(dimension: 144),
             ),
           ),
         ),

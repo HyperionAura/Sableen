@@ -21,12 +21,14 @@ class PlaybackBadge extends StatelessWidget {
     final theme = Theme.of(context);
     final foreground = tonal
         ? theme.colorScheme.onPrimaryContainer
-        : Colors.white;
+        : theme.colorScheme.onMedia;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
       child: DecoratedBox(
         decoration: ShapeDecoration(
-          color: tonal ? theme.colorScheme.primaryContainer : Colors.black87,
+          color: tonal
+              ? theme.colorScheme.primaryContainer
+              : theme.colorScheme.scrim.withValues(alpha: .87),
           shape: const StadiumBorder(),
         ),
         child: Padding(
@@ -120,6 +122,7 @@ class _PlaybackWaitState extends State<PlaybackWait> {
     final label = widget.label;
     final reduced = TheaterMotion.reduced(context);
     if (_cover == null && !_showStatus) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
@@ -133,7 +136,7 @@ class _PlaybackWaitState extends State<PlaybackWait> {
                 if (widget.label == null) setState(() => _cover = null);
               },
               child: ColoredBox(
-                color: Colors.black,
+                color: colors.scrim,
                 child: Image(
                   image: image,
                   fit: BoxFit.contain,
@@ -152,10 +155,10 @@ class _PlaybackWaitState extends State<PlaybackWait> {
                   label: label,
                   leading: reduced
                       ? const Icon(Icons.hourglass_top_rounded)
-                      : const SizedBox.square(
+                      : SizedBox.square(
                           dimension: 18,
                           child: CircularProgressIndicator(
-                            color: Colors.white,
+                            color: colors.onMedia,
                             strokeWidth: 2,
                           ),
                         ),

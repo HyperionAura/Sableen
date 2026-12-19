@@ -104,17 +104,23 @@ mod native {
     use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
     use std::ops::Range;
     use std::sync::OnceLock;
+    use std::sync::atomic::AtomicBool;
 
+    // The input is limited to 512 MiB and a sample cannot exceed its mdat.
+    // Keep the persistent index at 32 bytes per span on 64-bit devices.
     struct Span {
-        file: Range<usize>,
-        cipher_offset: u64,
+        file: Range<u32>,
+        cipher_offset: u32,
         iv: [u8; 16],
-        track: usize,
+        track: u32,
     }
 
     pub(crate) struct Movie {
         source: Source,
         pub size: usize,
+        // A loopback session owns one movie. Demand reads and speculative
+        // ranges must observe the same revocation, including during retries.
+        pub closed: AtomicBool,
         moov_start: usize,
         moov: Vec<u8>,
         top_level_pssh: Vec<Atom>,
@@ -145,8 +151,13 @@ mod native {
                 .get_or_init(|| prefix_lengths(&self.moov, self.size).ok())
                 .as_ref()
                 .ok_or(invalid("unsupported MP4 timeline"))?;
-            self.source
-                .prefetch(self.size, ends[percent as usize / 10 - 1], directory)
+            self.source.prefetch(
+                self.size,
+                ends[percent as usize / 10 - 1],
+                directory,
+                percent == 10,
+                &self.closed,
+            )
         }
 
         fn parse(
@@ -158,6 +169,7 @@ mod native {
             let mut pos = 0;
             // Nearby top-level boxes share one upstream range. The size in each
             // header lets us skip a large mdat without scanning its payload.
+            let closed = AtomicBool::new(false);
             let mut window = [0; 4096];
             let mut buffered = 0..0;
             while pos < size {
@@ -167,7 +179,7 @@ mod native {
                 let len = (size - pos).min(16);
                 if pos + len > buffered.end {
                     let count = window.len().min(size - pos);
-                    source.read(size, pos, &mut window[..count])?;
+                    source.read(size, pos, &mut window[..count], &closed)?;
                     buffered = pos..pos + count;
                 }
                 let offset = pos - buffered.start;
@@ -193,7 +205,7 @@ mod native {
                 0
             };
             if copied < length {
-                source.read(size, moov.start + copied, &mut metadata[copied..])?;
+                source.read(size, moov.start + copied, &mut metadata[copied..], &closed)?;
             }
             let container = Atom::header(&metadata, 0, length)?;
             let children = container.children(&metadata, 0)?;
@@ -208,6 +220,7 @@ mod native {
             let mut movie = Self {
                 source,
                 size,
+                closed,
                 moov_start: moov.start,
                 moov: metadata,
                 top_level_pssh: root.into_iter().filter(|a| &a.kind == b"pssh").collect(),
@@ -344,12 +357,13 @@ mod native {
             let hi = end.min(self.moov_start + self.moov.len());
             if lo < hi {
                 self.source
-                    .read(self.size, start, &mut bytes[..lo - start])?;
+                    .read(self.size, start, &mut bytes[..lo - start], &self.closed)?;
                 bytes[lo - start..hi - start]
                     .copy_from_slice(&self.moov[lo - self.moov_start..hi - self.moov_start]);
-                self.source.read(self.size, hi, &mut bytes[hi - start..])?;
+                self.source
+                    .read(self.size, hi, &mut bytes[hi - start..], &self.closed)?;
             } else {
-                self.source.read(self.size, start, bytes)?;
+                self.source.read(self.size, start, bytes, &self.closed)?;
             }
             // A PSSH box can also be a sibling of moov. Keep its size (including
             // an extended size) intact even if a seek splits the four-byte type.
@@ -370,19 +384,21 @@ mod native {
                     bytes[lo - start..hi - start].fill(0);
                 }
             }
-            let first = self.spans.partition_point(|s| s.file.end <= start);
+            let first = self.spans.partition_point(|s| s.file.end as usize <= start);
             for span in self.spans[first..]
                 .iter()
-                .take_while(|s| s.file.start < end)
+                .take_while(|s| (s.file.start as usize) < end)
             {
-                let lo = span.file.start.max(start);
-                let hi = span.file.end.min(end);
+                let lo = (span.file.start as usize).max(start);
+                let hi = (span.file.end as usize).min(end);
                 let mut cipher = ctr::Ctr128BE::<aes::Aes128>::new(
-                    (&*self.keys[span.track]).into(),
+                    (&*self.keys[span.track as usize]).into(),
                     (&span.iv).into(),
                 );
                 cipher
-                    .try_seek(span.cipher_offset + (lo - span.file.start) as u64)
+                    .try_seek(
+                        u64::from(span.cipher_offset) + (lo - span.file.start as usize) as u64,
+                    )
                     .map_err(|_| invalid("invalid CTR position"))?;
                 cipher
                     .try_apply_keystream(&mut bytes[lo - start..hi - start])
@@ -411,7 +427,9 @@ mod native {
         visit_samples(data, stbl, sizes, |mut pos, end| {
             let length = end - pos;
             let m = mdats.partition_point(|m| m.end <= pos);
-            if !mdats.get(m).is_some_and(|m| m.start <= pos && end <= m.end) {
+            if end > u32::MAX as usize
+                || !mdats.get(m).is_some_and(|m| m.start <= pos && end <= m.end)
+            {
                 return Err(invalid("sample outside media data"));
             }
             let mut iv = [0; 16];
@@ -445,12 +463,12 @@ mod native {
                         return Err(invalid("too many encrypted spans"));
                     }
                     spans.push(Span {
-                        file: pos..pos + encrypted,
+                        file: pos as u32..(pos + encrypted) as u32,
                         iv,
                         cipher_offset,
-                        track,
+                        track: track as u32,
                     });
-                    cipher_offset += encrypted as u64;
+                    cipher_offset += encrypted as u32;
                     pos += encrypted;
                 }
             }

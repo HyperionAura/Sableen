@@ -267,6 +267,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
           widget.settings,
           _layoutCache,
           _reduced,
+          Theme.of(context).colorScheme,
         ),
       ),
     ),
@@ -278,18 +279,22 @@ class _DanmakuLayoutCache {
   final _text = <String, TextPainter>{};
   double? _width;
   double? _opacity;
+  ColorScheme? _colors;
   late TextStyle _style;
 
-  void prepare(double width, double opacity) {
-    if (width == _width && opacity == _opacity) return;
+  void prepare(double width, double opacity, ColorScheme colors) {
+    if (width == _width && opacity == _opacity && colors == _colors) return;
     clear();
     _width = width;
     _opacity = opacity;
+    _colors = colors;
     _style = TextStyle(
-      color: Colors.white.withValues(alpha: opacity),
+      color: colors.onMedia.withValues(alpha: opacity),
       fontSize: 17,
       fontWeight: FontWeight.w600,
-      shadows: const [Shadow(color: Colors.black87, blurRadius: 3)],
+      shadows: [
+        Shadow(color: colors.scrim.withValues(alpha: .87), blurRadius: 3),
+      ],
     );
   }
 
@@ -314,12 +319,18 @@ class _DanmakuLayoutCache {
 }
 
 class _DanmakuPainter extends CustomPainter {
-  _DanmakuPainter(this.position, this.settings, this.cache, this.reduced)
-    : super(repaint: position);
+  _DanmakuPainter(
+    this.position,
+    this.settings,
+    this.cache,
+    this.reduced,
+    this.colors,
+  ) : super(repaint: position);
   final Animation<double> position;
   final DanmakuSettings settings;
   final _DanmakuLayoutCache cache;
   final bool reduced;
+  final ColorScheme colors;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -334,7 +345,7 @@ class _DanmakuPainter extends CustomPainter {
     final start = _firstCueAfter(cues, before);
     if (start == cues.length || cues[start].timeMs > position.value) return;
     final laneEdge = List<double>.filled(rows, double.negativeInfinity);
-    cache.prepare(size.width * .85, settings.opacity);
+    cache.prepare(size.width * .85, settings.opacity, colors);
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     for (var i = start; i < math.min(cues.length, start + rows * 8); i++) {
@@ -360,5 +371,6 @@ class _DanmakuPainter extends CustomPainter {
   bool shouldRepaint(_DanmakuPainter oldDelegate) =>
       oldDelegate.settings != settings ||
       oldDelegate.position != position ||
+      oldDelegate.colors != colors ||
       oldDelegate.reduced != reduced;
 }

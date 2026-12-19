@@ -6,10 +6,13 @@ use courierust::courierust_error::ErrorKind;
 use courierust::courierust_http::{method::Method, response::Response};
 use courierust::courierust_tls::{RootStore, system_roots};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) const MAX_PAGE: usize = 2 << 20;
+pub(crate) const MEDIA_RANGES: usize = 8;
+const DEFAULT_CONNECTIONS: usize = 3;
 
 static ROOTS: LazyLock<RootStore> = LazyLock::new(|| {
     system_roots::load().unwrap_or_else(|_| {
@@ -22,7 +25,13 @@ static ROOTS: LazyLock<RootStore> = LazyLock::new(|| {
 });
 
 fn client(proxy: Option<String>, no_proxy: Vec<String>) -> Client {
-    client_with(proxy, no_proxy, MAX_PAGE, Duration::from_secs(5))
+    client_with(
+        proxy,
+        no_proxy,
+        MAX_PAGE,
+        Duration::from_secs(5),
+        DEFAULT_CONNECTIONS,
+    )
 }
 
 fn client_with(
@@ -30,6 +39,7 @@ fn client_with(
     no_proxy: Vec<String>,
     max_body: usize,
     read_timeout: Duration,
+    max_connections_per_host: usize,
 ) -> Client {
     Client::with_config(ClientConfig {
         tls: Some(TlsSettings {
@@ -39,7 +49,7 @@ fn client_with(
         connect_timeout: Some(Duration::from_secs(4)),
         handshake_timeout: Some(Duration::from_secs(5)),
         read_timeout: Some(read_timeout),
-        max_connections_per_host: 3,
+        max_connections_per_host,
         max_redirects: 0,
         max_body,
         user_agent: Some(concat!("Sableen/", env!("CARGO_PKG_VERSION")).into()),
@@ -63,6 +73,18 @@ pub(crate) fn public_client() -> Client {
 
 pub(crate) fn routed_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
     routed_clients_with(route, MAX_PAGE, Duration::from_secs(5))
+}
+
+pub(crate) fn media_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
+    proxies(route).map(|proxy| {
+        client_with(
+            proxy,
+            Vec::new(),
+            MAX_PAGE,
+            Duration::from_secs(5),
+            MEDIA_RANGES,
+        )
+    })
 }
 
 /// Only the Hongguo session owner may start a new request to this address.
@@ -98,7 +120,10 @@ fn cdn_redirect(origin: &str, location: &str) -> Option<RangeRedirect> {
 #[derive(Clone, Copy)]
 pub(crate) enum RangeRequest<'a> {
     Probe,
-    Read { etag: Option<&'a str> },
+    Read {
+        etag: Option<&'a str>,
+        closed: &'a AtomicBool,
+    },
 }
 
 /// Size probes and MP4 reads must use the same untransformed representation.
@@ -115,22 +140,36 @@ pub(crate) fn request_range(
             .header("range", format!("bytes={range}"))
             .header("cache-control", "no-store")
             .header("accept-encoding", "identity");
-        if let RangeRequest::Read { etag: Some(tag) } = purpose {
+        if let RangeRequest::Read {
+            etag: Some(tag), ..
+        } = purpose
+        {
             request = request.header("if-match", tag);
         }
         request.send()
     };
     // Allow a transient CDN dispatch to settle. Never send a range or its
     // validator to a new host after the player has started consuming bytes.
+    let check_open = || {
+        if let RangeRequest::Read { closed, .. } = purpose
+            && closed.load(Ordering::Acquire)
+        {
+            return Err(io::Error::other("closed media session"));
+        }
+        Ok(())
+    };
+    check_open()?;
     let mut result = send();
     if matches!(purpose, RangeRequest::Read { .. }) {
         for delay in [150, 450] {
+            check_open()?;
             let Ok(response) = &result else { break };
             if response.status.as_u16() != 302 || response.headers.get("retry-after").is_some() {
                 break;
             }
             drop(result);
             std::thread::sleep(Duration::from_millis(delay));
+            check_open()?;
             result = send();
         }
     }
@@ -192,7 +231,15 @@ pub(crate) fn routed_clients_with(
     max_body: usize,
     read_timeout: Duration,
 ) -> impl Iterator<Item = Client> + '_ {
-    proxies(route).map(move |proxy| client_with(proxy, Vec::new(), max_body, read_timeout))
+    proxies(route).map(move |proxy| {
+        client_with(
+            proxy,
+            Vec::new(),
+            max_body,
+            read_timeout,
+            DEFAULT_CONNECTIONS,
+        )
+    })
 }
 
 fn proxies(route: &str) -> impl Iterator<Item = Option<String>> + '_ {
@@ -217,7 +264,15 @@ struct ApiClient {
 pub(crate) fn api_clients(route: &str, max_body: usize) -> impl Iterator<Item = Client> + '_ {
     static CLIENTS: Mutex<Vec<ApiClient>> = Mutex::new(Vec::new());
     proxies(route).map(move |proxy| {
-        let build = || client_with(proxy.clone(), Vec::new(), max_body, Duration::from_secs(12));
+        let build = || {
+            client_with(
+                proxy.clone(),
+                Vec::new(),
+                max_body,
+                Duration::from_secs(12),
+                DEFAULT_CONNECTIONS,
+            )
+        };
         if proxy.as_deref().is_some_and(|p| p.contains('@')) {
             return build();
         }
@@ -393,6 +448,8 @@ mod tests {
         let origin = format!("http://{}", server.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
+        let closed = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&closed);
         let server = server
             .serve_background(move |req: Request<Body>| {
                 let mut log = seen.lock().unwrap();
@@ -414,6 +471,8 @@ mod tests {
                 reply.headers.insert("location".into(), "/other".into());
                 if path == "/later" {
                     reply.headers.insert("retry-after".into(), "30".into());
+                } else if path == "/cancel" {
+                    cancel.store(true, Ordering::Release);
                 }
                 reply
             })
@@ -426,6 +485,7 @@ mod tests {
                 "64-95",
                 RangeRequest::Read {
                     etag: (path != "untagged").then_some("\"movie\""),
+                    closed: &closed,
                 },
             )
         };
@@ -433,6 +493,8 @@ mod tests {
         assert_eq!(get("untagged").unwrap().status.as_u16(), 206);
         assert!(get("persistent").is_err());
         assert!(get("later").is_err());
+        assert!(get("cancel").is_err());
+        assert!(get("already-closed").is_err());
         assert_eq!(
             *requests.lock().unwrap(),
             [
@@ -444,7 +506,8 @@ mod tests {
                 "/persistent",
                 "/persistent",
                 "/persistent",
-                "/later"
+                "/later",
+                "/cancel"
             ]
         );
         server.stop();

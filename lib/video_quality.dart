@@ -156,8 +156,12 @@ class QualityPicker extends StatelessWidget {
                     ? colors.secondaryContainer
                     : colors.surfaceContainerHigh,
                 borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(i == 0 ? 24 : 6),
-                  bottom: Radius.circular(i == choices.length - 1 ? 24 : 6),
+                  top: i == 0
+                      ? TheaterCorners.largeIncreased
+                      : TheaterCorners.extraSmall,
+                  bottom: i == choices.length - 1
+                      ? TheaterCorners.largeIncreased
+                      : TheaterCorners.extraSmall,
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: ListTile(

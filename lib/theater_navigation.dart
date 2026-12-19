@@ -64,7 +64,7 @@ class TheaterNavigation extends StatelessWidget {
                 colors: [
                   if (aero)
                     Color.alphaBlend(
-                      Colors.white.withValues(alpha: dark ? .18 : .35),
+                      colors.onMedia.withValues(alpha: dark ? .18 : .35),
                       tint,
                     ).withValues(alpha: .8)
                   else
@@ -157,7 +157,7 @@ class TheaterNavigation extends StatelessWidget {
           foregroundPainter: _GlassRim(
             opaque
                 ? colors.outlineVariant
-                : Colors.white.withValues(alpha: dark ? .56 : .9),
+                : colors.onMedia.withValues(alpha: dark ? .56 : .9),
             opaque
                 ? colors.outlineVariant
                 : colors.shadow.withValues(alpha: dark ? .3 : .18),

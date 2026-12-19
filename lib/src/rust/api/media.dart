@@ -49,7 +49,7 @@ Future<String> openProgressivePlayback({
   proxyRoute: proxyRoute,
 );
 
-/// Fetch at most one block. The caller checks foreground playback between blocks.
+/// Fetch one bounded batch. The caller checks foreground playback between batches.
 Future<bool> prefetchPlaybackBlock({
   required String url,
   required String directory,

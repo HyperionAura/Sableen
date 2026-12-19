@@ -581,6 +581,48 @@ void main() {
     expect(next.targets, [30, 50]);
   });
 
+  test('HLS cold start reuses the validated manifest and streams only requested segments', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    final requests = <String>[];
+    origin.listen((request) async {
+      requests.add(request.uri.path);
+      request.response.add([0x47, ...List.filled(187, 1)]);
+      await request.response.close();
+    });
+    final base = Uri.parse('http://127.0.0.1:${origin.port}/');
+    final stream = await BufferedPlaylist.stream((
+      uri: base.resolve('original.m3u8'),
+      proxy: 'DIRECT',
+      segments: [
+        for (final part in ['first', 'second'])
+          PublisherSegment(
+            url: base.resolve('$part.ts').toString(),
+            seconds: 5,
+          ),
+      ],
+    ));
+    final url = Uri.parse(stream.url);
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    addTearDown(() => client.close(force: true));
+    try {
+      final manifest = await (await client.getUrl(url)).close();
+      final text = await utf8.decoder.bind(manifest).join();
+      expect(text, contains('#EXTINF:5.000000,\n1.ts'));
+      expect(text, isNot(contains(base.toString())));
+      expect(requests, isEmpty);
+      final segment = await (await client.getUrl(url.resolve('1.ts'))).close();
+      expect(await segment.fold<int>(0, (n, bytes) => n + bytes.length), 188);
+      expect(requests, ['/second.ts']);
+    } finally {
+      await stream.close();
+    }
+    await expectLater(
+      Socket.connect(url.host, url.port),
+      throwsA(isA<SocketException>()),
+    );
+  });
+
   test(
     'HLS warmup rejects a segment over 4 MiB without blocking staged buffering',
     () async {

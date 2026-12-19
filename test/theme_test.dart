@@ -4,6 +4,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sableen/design.dart';
 
 void main() {
+  test('Video controls stay readable over a white frame in both themes', () {
+    for (final brightness in Brightness.values) {
+      for (final palette in Palette.values) {
+        final colors = theaterTheme(brightness, null, palette).colorScheme;
+        final background = Color.alphaBlend(colors.mediaControl, Colors.white);
+        final contrast =
+            (colors.onMedia.computeLuminance() + .05) /
+            (background.computeLuminance() + .05);
+        expect(
+          contrast,
+          greaterThanOrEqualTo(4.5),
+          reason: '$brightness $palette',
+        );
+      }
+    }
+  });
+
   test('Theme opts into Material 3 Expressive widgets and motion', () {
     final theme = theaterTheme(Brightness.light, null, Palette.monet);
     expect(theme.colorScheme.brightness, Brightness.light);

@@ -75,9 +75,7 @@ static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> =
 
 fn cached_playback_at(episode_id: &str, now: Instant) -> Option<Zeroizing<Vec<u8>>> {
     let mut cache = PLAYBACK_CACHE.lock().ok()?;
-    let Some(cached) = cache.get(episode_id) else {
-        return None;
-    };
+    let cached = cache.get(episode_id)?;
     if cached.expires <= now {
         cache.remove(episode_id);
         return None;
@@ -118,15 +116,12 @@ fn forget_playback(episode_id: &str) {
 
 fn lookup_cached_playback(episode_id: &str) -> Option<(u32, Vec<playback::Stream>)> {
     let raw = cached_playback_at(episode_id, Instant::now())?;
-    match playback::parse(&raw, episode_id) {
-        Ok(model) => {
-            let duration_ms = model.duration_ms;
-            let streams = model.playable();
-            if !streams.is_empty() {
-                return Some((duration_ms, streams));
-            }
+    if let Ok(model) = playback::parse(&raw, episode_id) {
+        let duration_ms = model.duration_ms;
+        let streams = model.playable();
+        if !streams.is_empty() {
+            return Some((duration_ms, streams));
         }
-        Err(_) => {}
     }
     forget_playback(episode_id);
     None

@@ -163,18 +163,22 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
               )
             : failed
             ? Builder(
-                builder: (context) => Scaffold(
-                  backgroundColor: Colors.black,
-                  body: Center(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        setState(() => failed = false);
-                        _load();
-                      },
-                      child: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
+                builder: (context) {
+                  final colors = Theme.of(context).colorScheme;
+                  return Scaffold(
+                    backgroundColor: colors.surface,
+                    body: Center(
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          setState(() => failed = false);
+                          _load();
+                        },
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                },
               )
             : const PlaybackStartup(),
       ),

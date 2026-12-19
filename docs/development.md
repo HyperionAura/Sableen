@@ -89,7 +89,7 @@ flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true '--name=L
 
 NFC 仅在发送界面开启且应用处于前台时提供数据。测试碰一碰时，至少使用一台支持 HCE 的 Android 真机，按 Android → Android、Android → iPhone 分别核对分集和时间轴。二维码可用两台设备按相同步骤对照，然后检查受限版本的处理。[续看记录](../lib/playback_handoff.dart) · [Android NFC 通道](../android/app/src/main/kotlin/com/blue/sableen/NfcHandoffChannel.kt) · [iOS Core NFC](../ios/Runner/HandoffNFC.swift)
 
-以下集成测试使用发行方的公开正片，检查续看集数与时间轴、启动上滑换剧和播完接下一集。[集成测试](../integration_test/playback_test.dart)
+以下集成测试使用发行方的公开正片，检查续看集数与时间轴、启动上滑换剧和播完接下一集。原生 HLS 在播放进度开始推进后定位到接力时间点，确保播放器已能执行定位。[集成测试](../integration_test/playback_test.dart)
 
 ```powershell
 flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name 'A playback handoff opens|Startup recommendations swipe' integration_test/playback_test.dart

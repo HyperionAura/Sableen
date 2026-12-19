@@ -89,7 +89,7 @@ Use the share icon on the player to show a QR code or copy a resume link. Switch
 
 NFC offers the record while the sending sheet is open and the app is in the foreground. To verify proximity handoff, use an Android device with HCE and test with both Android and iPhone receivers. Check the episode and playhead on both devices. Repeat with a QR code and with an edition unavailable on the receiver. [Handoff record](../lib/playback_handoff.dart) · [Android NFC channel](../android/app/src/main/kotlin/com/blue/sableen/NfcHandoffChannel.kt) · [iOS Core NFC](../ios/Runner/HandoffNFC.swift)
 
-The integration tests use public full episodes from the publisher to verify episode and playhead restoration, a startup swipe, and automatic episode advance. [Integration tests](../integration_test/playback_test.dart)
+The integration tests use public full episodes from the publisher to verify episode and playhead restoration, a startup swipe, and automatic episode advance. For native HLS, the player waits for the playhead to advance before seeking to the shared position. [Integration tests](../integration_test/playback_test.dart)
 
 ```powershell
 flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name 'A playback handoff opens|Startup recommendations swipe' integration_test/playback_test.dart

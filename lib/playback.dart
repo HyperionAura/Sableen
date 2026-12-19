@@ -32,6 +32,7 @@ import 'playback_stall.dart';
 import 'playback_feedback.dart';
 import 'playback_window.dart';
 import 'preferences.dart';
+import 'publisher_stream.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
 import 'video_quality.dart';
@@ -869,7 +870,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         active: current,
       ).timeout(const Duration(seconds: 30));
       if (!current()) return;
-      // A reused player retains its rate, including changes made during lookup.
+
       final rate = widget.preferences?.playbackRate ?? replacedPlayerRate;
       if (rate != null && rate != player.state.rate) await player.setRate(rate);
       if (!current()) return;
@@ -1011,7 +1012,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         debugPrint('Playlist selection failed: ${error.runtimeType}');
       }
     } finally {
-      // Once the next title is known, swipes can supersede its media lookup.
       choosingNext = false;
       _update();
     }
@@ -1137,6 +1137,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (resume == null || closed || opening || seeking || failed) return false;
     final duration = player.state.duration.inMilliseconds;
     if (!_matchesDuration(duration)) return true;
+    // Native HLS can report its manifest duration before the demuxer accepts
+    // a seek. Wait for playback to advance so the shared position is applied.
+    if (!kIsWeb &&
+        !pausedByUser &&
+        isPublisherEpisode(episode) &&
+        (player.state.buffering || player.state.position <= Duration.zero)) {
+      return true;
+    }
     if (_androidEmulator &&
         player.state.playing &&
         player.state.position <= Duration.zero) {

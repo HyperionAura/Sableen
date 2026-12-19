@@ -97,8 +97,6 @@ Finder _dramaCard(String id) => find.descendant(
 Future<void> _searchCatalog(WidgetTester tester, String title) async {
   final search = find.byType(SearchBar).hitTestable();
   expect(search, findsOneWidget);
-  // In profile mode the engine rejects editing events without a client ID.
-  // Register before focusing so enterText targets the active connection.
   final input = tester.testTextInput;
   input.register();
   try {
@@ -125,8 +123,6 @@ void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     if (Platform.isWindows) {
-      // Let Windows create its native accessibility tree before Flutter sends
-      // the home screen. A Dart-only override can leave the engine without a root.
       final policy = binding.framePolicy;
       binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
       try {
@@ -168,58 +164,74 @@ void main() {
   _registerPlaybackChecks();
 
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
-    testWidgets('A playback handoff opens the shared episode and playhead', (
-      tester,
-    ) async {
-      final disk = _TestPreferences();
-      final library = Library(disk);
-      addTearDown(() => disk.clear(allowList: disk.keys));
-      await library.restore();
-      final series = library.byId['7706512650816982040']!;
-      final second = series.nextEpisodeIndex(
-        series.boundaryEpisode(first: true)!,
-      )!;
-      final episode = series.episodes[second];
-      const position = Duration(seconds: 45);
-      final incoming = PlaybackHandoff.parse(
-        'sableen://handoff/v1?d=${series.id}&e=${episode.id}&p=${position.inMilliseconds}&t=${episode.durationMs}',
-      )!;
-      final handoffs = ValueNotifier<PlaybackHandoff?>(incoming);
-      addTearDown(handoffs.dispose);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Home(
-            library: library,
-            preferences: Preferences(disk),
-            autoPlayRecommendations: true,
-            handoffs: handoffs,
-          ),
-        ),
-      );
-      final deadline = Stopwatch()..start();
-      while (find.byType(Video).evaluate().isEmpty &&
-          deadline.elapsed < const Duration(seconds: 10)) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      expect(tester.widget<Theater>(find.byType(Theater)).initial, second);
-      final player = tester.widget<Video>(find.byType(Video)).controller.player;
-      while (player.state.position < position - const Duration(seconds: 2)) {
-        if (deadline.elapsed > const Duration(seconds: 40)) {
-          fail(
-            'Handoff did not reach the shared playhead: ${player.state.position}',
+    for (final (seriesId, position) in const [
+      ('7706512650816982040', Duration(seconds: 45)),
+      ('fr-15266', Duration(seconds: 18)),
+    ]) {
+      testWidgets(
+        'A playback handoff opens the shared episode and playhead ($seriesId)',
+        (tester) async {
+          final disk = _TestPreferences();
+          final library = Library(disk);
+          addTearDown(() => disk.clear(allowList: disk.keys));
+          await library.restore();
+          final series = library.byId[seriesId]!;
+          final second = series.nextEpisodeIndex(
+            series.boundaryEpisode(first: true)!,
+          )!;
+          final episode = series.episodes[second];
+          final incoming = PlaybackHandoff.parse(
+            'sableen://handoff/v1?d=${series.id}&e=${episode.id}&p=${position.inMilliseconds}&t=${episode.durationMs}',
+          )!;
+          final handoffs = ValueNotifier<PlaybackHandoff?>(incoming);
+          addTearDown(handoffs.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Home(
+                library: library,
+                preferences: Preferences(disk),
+                autoPlayRecommendations: true,
+                handoffs: handoffs,
+              ),
+            ),
           );
-        }
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      expect(player.state.duration, lessThan(const Duration(seconds: 75)));
-      expect(
-        player.state.position,
-        lessThan(position + const Duration(seconds: 3)),
+          final deadline = Stopwatch()..start();
+          while (find.byType(Video).evaluate().isEmpty &&
+              deadline.elapsed < const Duration(seconds: 10)) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(tester.widget<Theater>(find.byType(Theater)).initial, second);
+          final player = tester
+              .widget<Video>(find.byType(Video))
+              .controller
+              .player;
+          try {
+            while (player.state.position <
+                position - const Duration(seconds: 2)) {
+              if (deadline.elapsed > const Duration(seconds: 40) ||
+                  player.state.position > const Duration(seconds: 5)) {
+                fail(
+                  'Handoff did not seek to $position: ${player.state.position}',
+                );
+              }
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            expect(
+              player.state.duration,
+              lessThan(const Duration(seconds: 75)),
+            );
+            expect(
+              player.state.position,
+              lessThan(position + const Duration(seconds: 3)),
+            );
+          } finally {
+            await _unmountPlayer(tester, player);
+            await library.pendingWrites;
+          }
+        },
+        timeout: const Timeout(Duration(seconds: 60)),
       );
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-      await library.pendingWrites;
-    }, timeout: const Timeout(Duration(seconds: 60)));
+    }
 
     testWidgets(
       'Startup recommendations swipe to another premiere and continue in order',
@@ -663,7 +675,6 @@ void main() {
       }
 
       Future<void> decoded(int height) async {
-        // The dimensions can arrive while mpv is still configuring its output.
         await until(
           () async =>
               player.state.height == height &&
@@ -690,8 +701,6 @@ void main() {
           await tester.pump(const Duration(milliseconds: 500));
         }
         await tester.tap(button);
-        // A playing video can keep scheduling frames throughout the sheet's
-        // lifetime. Wait for the panel transition only.
         await until(
           () => find.byType(QualityPicker).evaluate().isNotEmpty,
           'show quality picker',
@@ -721,8 +730,6 @@ void main() {
       await decoded(1080);
       await tester.sendPlaybackKey(LogicalKeyboardKey.keyK);
       await until(() => !player.state.playing, 'pause');
-      // A delayed pause can leave a pre-seek position beyond the target.
-      // Wait for the decoder to report the actual paused frame in either direction.
       const target = Duration(seconds: 12);
       await player.seek(target).timeout(const Duration(seconds: 15));
       await until(
@@ -733,8 +740,6 @@ void main() {
         'seek to $target',
       );
       final paused = player.state.position;
-      // Resizing the Android video surface repeatedly while paused used to
-      // let a late seek to zero replace the requested frame.
       for (final height in [720, 540, 360]) {
         final previous = currentMedia();
         await choose(height);

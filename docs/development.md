@@ -111,7 +111,7 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 Android 真机播放红果按需视频时，优先使用 `mediacodec` 硬解和 `mediacodec_embed` 直接输出。切换清晰度时，播放器在打开新片源前按所选档位调整视频表面尺寸，再从原进度开始解码，避免首帧触发表面重建并重置进度。若起播后只有声音、无法取得画面尺寸，恢复流程可在原有重试额度内切换到通用 GPU 输出。[视频表面](../lib/playback_window.dart) · [片源切换](../lib/playback.dart)
 
-`media_kit_video` 2.0.1 在 Android 调整视频尺寸时会替换 `Surface` 的 JNI 全局引用，清理时又按数值去重。Android 可重新分配已释放的引用编号。[Gradle 构建](../android/build.gradle.kts)仅对这个版本生成一份 `VideoOutput` 编译副本。替换时按插件的 5 秒延迟释放旧引用，分配时移除复用编号的旧记录，清理时将当前编号清零。升级插件后应复测暂停切档、反复进入和退出播放器，核对 `newGlobalRef` 和 `deleteGlobalObjectRef` 日志及 `dumpsys media.resource_manager`。构建不修改共享的 Pub 缓存。
+`media_kit_video` 2.0.1 在 Android 调整视频尺寸时会替换 `Surface` 的 JNI 全局引用，清理时又按数值去重。Android 可重新分配已释放的引用编号。Gradle 在编译副本中延迟释放被替换的引用、移除复用编号的旧记录并在清理时将当前编号清零。Windows 则回移植插件的异步释放修复。注销 Flutter 纹理并清理 mpv 渲染上下文后才响应 `Dispose`。两个构建均在临时副本上应用修复。升级插件后复测暂停切档、反复打开播放器和退出窗口。[Gradle](../android/build.gradle.kts) · [Windows 补丁](../windows/media_kit_dispose.patch) · [上游提交](https://github.com/shirumesu/media-kit/commit/63e313c0178a5573c6c8da2b23f7cd14367d83ec)
 
 Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显示模式，候选刷新率至少为 60 Hz。暂停或离开前台时撤销请求。最终模式由 Android 决定。[Android 显示模式](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
 

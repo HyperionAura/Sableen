@@ -1237,8 +1237,7 @@ void main() {
           expect(library.history.any((entry) => entry.episode == '2'), isFalse);
           expect(await _loopbackStatus(sessions['1']!), 404);
           expect(await _loopbackStatus(sessions['3']!), 200);
-          await tester.pumpWidget(const SizedBox.shrink());
-          await tester.pump(const Duration(milliseconds: 300));
+          await _unmountPlayer(tester, player);
           expect(await _loopbackStatus(sessions['3']!), 404);
           await library.pendingWrites;
         },
@@ -1423,8 +1422,7 @@ void main() {
         );
         expect(timeline.hitTestable(), findsOneWidget);
       }
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
+      await _unmountPlayer(tester, player);
       final closing = Stopwatch()..start();
       while (await _loopbackStatus(uri) != 404) {
         if (closing.elapsed > const Duration(seconds: 5)) {
@@ -1521,8 +1519,7 @@ void main() {
         expect(player.state.rate, 1.25);
         final recovered = Uri.parse(player.state.playlist.medias.single.uri);
         expect(await _loopbackStatus(recovered), 200);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump();
+        await _unmountPlayer(tester, player);
         await library.pendingWrites;
       },
       timeout: const Timeout(Duration(seconds: 60)),
@@ -1595,8 +1592,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(opens, ['11111', if (retry) '11111', '22222']);
     expect(library.history, isEmpty);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump();
+    final player = tester.widget<Video>(find.byType(Video)).controller.player;
+    await _unmountPlayer(tester, player);
   }
 
   testWidgets(
@@ -1660,7 +1657,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 25));
       }
       await waitForRetry();
-      await tester.pumpWidget(const SizedBox.shrink());
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      await _unmountPlayer(tester, player);
       await tester.pump(const Duration(milliseconds: 1250));
       expect(opens, ['11111', '11111', '22222']);
     },

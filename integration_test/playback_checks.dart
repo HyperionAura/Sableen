@@ -28,8 +28,12 @@ Future<void> _enterMobileTheater() async {
 // The video controller releases its surface asynchronously after unmounting.
 // Wait for its registered callback before measuring or opening another player.
 Future<void> _unmountPlayer(WidgetTester tester, Player player) async {
+  final platform = player.platform!;
+  await platform.videoControllerCompleter.future.timeout(
+    const Duration(seconds: 8),
+  );
   final released = Completer<void>();
-  player.platform!.release.add(() async => released.complete());
+  platform.release.add(() async => released.complete());
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
   await released.future.timeout(const Duration(seconds: 5));

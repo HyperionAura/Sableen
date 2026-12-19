@@ -97,7 +97,15 @@ jobs:
       - name: Test catalog and verified playback
         run: |
           $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
+          $started = Get-Date
           flutter test --no-pub --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001; StartTime=$started} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match '\bsableen\.exe\b' } |
+              Select-Object -First 5 TimeCreated, Id, Message | Format-List
+            exit $result
+          }
       - uses: ./.github/actions/artifact
         with: { file: Sableen-windows-x64-setup.exe }
 

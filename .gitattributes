@@ -1,0 +1,2 @@
+# Preserve unified-diff context lines on Windows checkouts.
+windows/media_kit_*.patch text eol=lf whitespace=-blank-at-eol

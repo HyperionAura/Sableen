@@ -1,0 +1,278 @@
+--- a/angle_surface_manager.cc
++++ b/angle_surface_manager.cc
+@@ -42,9 +42,20 @@
+   if (width == width_ && height == height_) {
+     return;
+   }
++  // |Read| may run on Flutter's raster thread at this moment, for the texture
++  // being replaced; it copies between the two textures that |Create| releases
++  // and makes again. Both wait for |mutex_|, so that the copy never reaches a
++  // released texture.
++  ::WaitForSingleObject(mutex_, INFINITE);
+   width_ = width;
+   height_ = height;
+-  Create();
++  try {
++    Create();
++  } catch (...) {
++    ::ReleaseMutex(mutex_);
++    throw;
++  }
++  ::ReleaseMutex(mutex_);
+ }
+ 
+ void ANGLESurfaceManager::Draw(std::function<void()> callback) {
+@@ -66,6 +77,13 @@
+   ::ReleaseMutex(mutex_);
+ }
+ 
++bool ANGLESurfaceManager::IsDeviceLost() const {
++  // ID3D11Device is free threaded: this may run on the thread pool of
++  // |VideoOutput| while Flutter reads the texture on its raster thread.
++  return d3d_11_device_ != nullptr &&
++         d3d_11_device_->GetDeviceRemovedReason() != S_OK;
++}
++
+ void ANGLESurfaceManager::MakeCurrent(bool value) {
+   if (value) {
+     eglMakeCurrent(display_, surface_, surface_, context_);
+--- a/angle_surface_manager.h
++++ b/angle_surface_manager.h
+@@ -53,6 +53,11 @@
+ 
+   void MakeCurrent(bool value);
+ 
++  // Whether the Direct3D 11 device was removed (a driver update or reset, a
++  // GPU switched or gone): nothing drawn or made on it shows any more, and
++  // only a new surface manager, on a new device, does.
++  bool IsDeviceLost() const;
++
+  private:
+   void SwapBuffers();
+ 
+--- a/video_output.cc
++++ b/video_output.cc
+@@ -9,6 +9,7 @@
+ #include "video_output.h"
+ 
+ #include <algorithm>
++#include <exception>
+ 
+ // Limit the frame size to 1080p in software rendering.
+ // This is for performance reasons & to avoid allocating too much memory.
+@@ -110,33 +111,41 @@
+ VideoOutput::~VideoOutput() {
+   destroyed_ = true;
+   auto promise = std::promise<void>();
++  // Runs on the thread pool once every task posted before it has run, so that
++  // no |Render| or |Resize| reaches the objects freed here.
++  auto free_on_pool = [&]() {
++    std::cout << "VideoOutput::~VideoOutput: "
++              << reinterpret_cast<int64_t>(handle_) << std::endl;
++    std::lock_guard<std::mutex> lock(textures_mutex_);
++    texture_variants_.clear();
++    // H/W
++    textures_.clear();
++    // S/W
++    pixel_buffer_textures_.clear();
++    // Free (call destructor) |ANGLESurfaceManager| through the thread
++    // pool. This will ensure synchronized EGL or ANGLE usage & won't
++    // conflict with |Render| or |CheckAndResize| of other
++    // |VideoOutput|s.
++    surface_manager_.reset(nullptr);
++    promise.set_value();
++  };
+   if (texture_id_) {
+     registrar_->texture_registrar()->UnregisterTexture(
+         texture_id_, [&, texture_id = texture_id_]() {
++          std::cout << "media_kit: VideoOutput: Free Texture: " << texture_id
++                    << std::endl;
+           // Add one more task into the thread pool queue & exit the destructor
+           // only when it gets executed. This will ensure that all the tasks
+           // posted to the thread pool i.e. render or resize before this are
+           // executed (and won't reference the dead object anymore), most
+           // notably |CheckAndResize| & |Render|.
+-          auto future = thread_pool_ref_->Post([&, id = texture_id]() {
+-            std::cout << "media_kit: VideoOutput: Free Texture: " << id
+-                      << std::endl;
+-            std::cout << "VideoOutput::~VideoOutput: "
+-                      << reinterpret_cast<int64_t>(handle_) << std::endl;
+-            std::lock_guard<std::mutex> lock(textures_mutex_);
+-            texture_variants_.clear();
+-            // H/W
+-            textures_.clear();
+-            // S/W
+-            pixel_buffer_textures_.clear();
+-            // Free (call destructor) |ANGLESurfaceManager| through the thread
+-            // pool. This will ensure synchronized EGL or ANGLE usage & won't
+-            // conflict with |Render| or |CheckAndResize| of other
+-            // |VideoOutput|s.
+-            surface_manager_.reset(nullptr);
+-            promise.set_value();
+-          });
++          thread_pool_ref_->Post(free_on_pool);
+         });
++  } else {
++    // No texture is registered after a lost device or a failed |Resize|.
++    // Waiting for the unregister callback then waited forever, holding
++    // |VideoOutputManager|'s mutex, so that every later player hung.
++    thread_pool_ref_->Post(free_on_pool);
+   }
+ 
+   promise.get_future().wait();
+@@ -159,6 +168,14 @@
+   if (texture_id_) {
+     // H/W
+     if (surface_manager_ != nullptr) {
++      // A frame drawn on a lost device never shows.
++      if (device_lost_) {
++        return;
++      }
++      if (surface_manager_->IsDeviceLost()) {
++        ReportDeviceLost();
++        return;
++      }
+       surface_manager_->Draw([&]() {
+         mpv_opengl_fbo fbo{
+             0,
+@@ -269,8 +286,16 @@
+   std::cout << required_width << " " << required_height << std::endl;
+   // Unregister previously registered texture & delete underlying objects.
+   if (texture_id_) {
++    const auto previous_id = texture_id_;
++    {
++      // Zeroed under the lock its callbacks read it with, before the texture
++      // is unregistered and its entries erased: a frame asked for meanwhile
++      // gets no texture rather than an ID no longer in |textures_|.
++      std::lock_guard<std::mutex> lock(textures_mutex_);
++      texture_id_ = 0;
++    }
+     registrar_->texture_registrar()->UnregisterTexture(
+-        texture_id_, [&, id = texture_id_]() {
++        previous_id, [&, id = previous_id]() {
+           if (id) {
+             std::cout << "media_kit: VideoOutput: Free Texture: " << id
+                       << std::endl;
+@@ -292,14 +317,25 @@
+             }
+           }
+         });
+-    texture_id_ = 0;
+   }
+   // H/W
+   if (surface_manager_ != nullptr) {
++    if (device_lost_) {
++      return;
++    }
+     // Destroy internal ID3D11Texture2D & EGLSurface & create new with updated
+     // dimensions while preserving previous EGLDisplay & EGLContext.
+-    surface_manager_->SetSize(static_cast<int32_t>(required_width),
+-                              static_cast<int32_t>(required_height));
++    try {
++      surface_manager_->SetSize(static_cast<int32_t>(required_width),
++                                static_cast<int32_t>(required_height));
++    } catch (const std::exception& error) {
++      // No texture can be made on a lost device. The exception used to end in
++      // the thread pool's task, with |texture_id_| already 0 and Dart never
++      // told.
++      std::cout << "media_kit: VideoOutput: " << error.what() << std::endl;
++      ReportDeviceLost();
++      return;
++    }
+     auto texture = std::make_unique<FlutterDesktopGpuSurfaceDescriptor>();
+     texture->struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
+     texture->handle = surface_manager_->handle();
+@@ -320,16 +356,21 @@
+               }
+             }));
+     // Register new texture.
+-    texture_id_ =
++    // |texture_id_| changes only once the texture is in |textures_|, under the
++    // lock its callbacks take: a frame Flutter asked for meanwhile looked
++    // |texture_id_| up in |textures_|, did not find it and threw
++    // std::out_of_range inside the engine, which ended the app.
++    const auto id =
+         registrar_->texture_registrar()->RegisterTexture(texture_variant.get());
+-    std::cout << "media_kit: VideoOutput: Create Texture: " << texture_id_
+-              << std::endl;
+-    std::lock_guard<std::mutex> lock(textures_mutex_);
+-    textures_.emplace(std::make_pair(texture_id_, std::move(texture)));
+-    texture_variants_.emplace(
+-        std::make_pair(texture_id_, std::move(texture_variant)));
++    std::cout << "media_kit: VideoOutput: Create Texture: " << id << std::endl;
++    {
++      std::lock_guard<std::mutex> lock(textures_mutex_);
++      textures_.emplace(std::make_pair(id, std::move(texture)));
++      texture_variants_.emplace(std::make_pair(id, std::move(texture_variant)));
++      texture_id_ = id;
++    }
+     // Notify public texture update callback.
+-    texture_update_callback_(texture_id_, required_width, required_height);
++    texture_update_callback_(id, required_width, required_height);
+   }
+   // S/W
+   if (pixel_buffer_ != nullptr) {
+@@ -349,18 +390,32 @@
+           }
+         }));
+     // Register new texture.
+-    texture_id_ =
++    // Published under the lock, as for H/W above.
++    const auto id =
+         registrar_->texture_registrar()->RegisterTexture(texture_variant.get());
+-    std::cout << "media_kit: VideoOutput: Create Texture: " << texture_id_
+-              << std::endl;
+-    std::lock_guard<std::mutex> lock(textures_mutex_);
+-    pixel_buffer_textures_.emplace(
+-        std::make_pair(texture_id_, std::move(pixel_buffer_texture)));
+-    texture_variants_.emplace(
+-        std::make_pair(texture_id_, std::move(texture_variant)));
++    std::cout << "media_kit: VideoOutput: Create Texture: " << id << std::endl;
++    {
++      std::lock_guard<std::mutex> lock(textures_mutex_);
++      pixel_buffer_textures_.emplace(
++          std::make_pair(id, std::move(pixel_buffer_texture)));
++      texture_variants_.emplace(std::make_pair(id, std::move(texture_variant)));
++      texture_id_ = id;
++    }
+     // Notify public texture update callback.
+-    texture_update_callback_(texture_id_, required_width, required_height);
++    texture_update_callback_(id, required_width, required_height);
++  }
++}
++
++void VideoOutput::ReportDeviceLost() {
++  if (device_lost_) {
++    return;
+   }
++  device_lost_ = true;
++  std::cout << "media_kit: VideoOutput: Direct3D device lost" << std::endl;
++  // Texture ID 0 is never given otherwise: |VideoController.id| becomes 0 and
++  // the app can dispose of this player and open the media in a new one, whose
++  // |ANGLESurfaceManager| gets a new device.
++  texture_update_callback_(0, 0, 0);
+ }
+ 
+ int64_t VideoOutput::GetVideoWidth() {
+--- a/video_output.h
++++ b/video_output.h
+@@ -89,6 +89,10 @@
+ 
+   int64_t GetVideoHeight();
+ 
++  // Tells Dart, once, that the texture can no longer show a picture: the
++  // texture update callback gets the ID 0, which is never given otherwise.
++  void ReportDeviceLost();
++
+   std::optional<int64_t> height_ = std::nullopt;
+   std::optional<int64_t> width_ = std::nullopt;
+   VideoOutputConfiguration configuration_ = VideoOutputConfiguration{};
+@@ -102,5 +106,8 @@
+   // deletion after unregister in |Resize|) access this object after
+   // destruction.
+   bool destroyed_ = false;
++  // The Direct3D device of |surface_manager_| was lost. Only read and written
++  // on the thread pool, which has one worker.
++  bool device_lost_ = false;
+ 
+   std::mutex textures_mutex_ = std::mutex();

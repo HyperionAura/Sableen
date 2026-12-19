@@ -57,24 +57,26 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
-# Backport media-kit/media-kit#1474 (63e313c0178a). Apply it only to a build
-# copy of the affected plugin so each checkout builds from the same sources.
+# Backport media-kit/media-kit#1474 (63e313c0178a) and #1468 (3b96c91f89f0).
+# Apply the fixes to a build copy of the affected plugin.
 get_target_property(MEDIA_KIT_WINDOWS_SOURCE media_kit_video_plugin SOURCE_DIR)
 file(STRINGS "${MEDIA_KIT_WINDOWS_SOURCE}/../pubspec.yaml" MEDIA_KIT_VIDEO_VERSION
   REGEX "^version: *")
 if(MEDIA_KIT_VIDEO_VERSION STREQUAL "version: 2.0.1")
   find_package(Git REQUIRED)
-  set(MEDIA_KIT_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/media_kit_dispose.patch")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MEDIA_KIT_PATCH}")
+  set(MEDIA_KIT_PATCHES
+    "${CMAKE_CURRENT_SOURCE_DIR}/media_kit_dispose.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/media_kit_textures.patch")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MEDIA_KIT_PATCHES})
   set(MEDIA_KIT_PATCHED "${CMAKE_CURRENT_BINARY_DIR}/media_kit_video_patched")
   file(COPY "${MEDIA_KIT_WINDOWS_SOURCE}/" DESTINATION "${MEDIA_KIT_PATCHED}")
   execute_process(
-    COMMAND "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change "${MEDIA_KIT_PATCH}"
+    COMMAND "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change ${MEDIA_KIT_PATCHES}
     WORKING_DIRECTORY "${MEDIA_KIT_PATCHED}"
     RESULT_VARIABLE MEDIA_KIT_PATCH_RESULT
   )
   if(NOT MEDIA_KIT_PATCH_RESULT EQUAL 0)
-    message(FATAL_ERROR "Unable to apply the media_kit_video 2.0.1 Windows disposal fix")
+    message(FATAL_ERROR "Unable to apply the media_kit_video 2.0.1 Windows fixes")
   endif()
   get_target_property(MEDIA_KIT_SOURCES media_kit_video_plugin SOURCES)
   list(TRANSFORM MEDIA_KIT_SOURCES PREPEND "${MEDIA_KIT_PATCHED}/")

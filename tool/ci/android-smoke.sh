@@ -98,10 +98,12 @@ if adb shell pm path com.blue.sableen | grep -q '^package:'; then
     adb uninstall com.blue.sableen
 fi
 adb install -r dist/Sableen-android-universal.apk
+# Both distribution checks match the installed app's Simplified Chinese labels.
+adb shell cmd locale set-app-locales com.blue.sableen --locales zh-CN
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell am start -W -n com.blue.sableen/.MainActivity | grep -F 'Status: ok'
+distribution_check=android-catalog
 if [[ "$verify_playback" == true ]]; then
-    sableen-ci android-offline
-else
-    sableen-ci android-catalog
+    distribution_check=android-offline
 fi
+sableen-ci "$distribution_check" 2>&1 | tee -a "$playback_log"

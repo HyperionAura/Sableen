@@ -11,7 +11,7 @@ LOADING = '00:00 +0 -1: loading /checkout/integration_test/playback_test.dart [E
 
 
 class AndroidSmokeTest(unittest.TestCase):
-    def run_smoke(self, log, *, connected, status=79, prebuilt=False):
+    def run_smoke(self, log, *, connected, status=79, prebuilt=False, distribution_status=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_dir = root / 'bin'
@@ -24,7 +24,12 @@ case "$*" in
     'get-serialno') printf 'emulator-5554\\n' ;;
     'get-state') cat "$MOCK_STATE" ;;
     'shell pm path com.blue.sableen') printf 'package:/data/app/sableen/base.apk\\n' ;;
-    'shell am start -W -n com.blue.sableen/.MainActivity') printf 'Status: ok\\n' ;;
+    'shell cmd locale set-app-locales com.blue.sableen --locales zh-CN')
+        [[ -f "$MOCK_INSTALLED" ]] || exit 91
+        touch "$MOCK_LOCALIZED" ;;
+    'shell am start -W -n com.blue.sableen/.MainActivity')
+        [[ -f "$MOCK_LOCALIZED" ]] || exit 92
+        printf 'Status: ok\\n' ;;
     'install -r dist/Sableen-android-universal.apk') touch "$MOCK_INSTALLED" ;;
 esac
 ''',
@@ -36,7 +41,13 @@ printf '%s\\n' "$MOCK_LOG"
 printf '%s\\n' "$MOCK_AFTER_TEST" > "$MOCK_STATE"
 exit "$MOCK_STATUS"
 ''',
-                'sableen-ci': '[[ "$*" == android-catalog ]]\n',
+                'sableen-ci': '''
+[[ "$*" == android-catalog ]] || exit 93
+if [[ "$MOCK_DISTRIBUTION_STATUS" != 0 ]]; then
+    printf 'Distribution catalog failed\\n' >&2
+fi
+exit "$MOCK_DISTRIBUTION_STATUS"
+''',
             }
             for name, body in commands.items():
                 command = bin_dir / name
@@ -48,6 +59,7 @@ exit "$MOCK_STATUS"
             state = root / 'state'
             state.write_text('device\n', encoding='utf-8')
             installed = root / 'installed'
+            localized = root / 'localized'
             result = subprocess.run(
                 ['bash', 'tool/ci/android-smoke.sh'],
                 cwd=ROOT,
@@ -66,15 +78,20 @@ exit "$MOCK_STATUS"
                     'MOCK_AFTER_TEST': 'device' if connected else 'offline',
                     'MOCK_STATUS': str(status),
                     'MOCK_INSTALLED': installed.as_posix(),
+                    'MOCK_LOCALIZED': localized.as_posix(),
+                    'MOCK_DISTRIBUTION_STATUS': str(distribution_status),
                 },
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
-            self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, status or distribution_status, result.stdout + result.stderr)
             self.assertEqual(installed.exists(), status == 0)
-            if status:
-                self.assertEqual((root / 'android-playback-5554.log').read_text().rstrip(), log.rstrip())
+            self.assertEqual(localized.exists(), status == 0)
+            if status or distribution_status:
+                diagnostic = (root / 'android-playback-5554.log').read_text().rstrip()
+                expected = f'{log}\nDistribution catalog failed' if distribution_status else log
+                self.assertEqual(diagnostic, expected.rstrip())
             return output.read_text(encoding='utf-8')
 
     def test_incomplete_suite_with_device_offline_requests_another_emulator(self):
@@ -103,6 +120,9 @@ exit "$MOCK_STATUS"
 
     def test_successful_playback_continues_with_the_distribution_apk(self):
         self.assertEqual(self.run_smoke('All tests passed!', connected=True, status=0, prebuilt=True), '')
+
+    def test_distribution_failure_is_logged_without_requesting_another_emulator(self):
+        self.assertEqual(self.run_smoke('All tests passed!', connected=True, status=0, distribution_status=1), '')
 
     def test_drive_vm_connection_timeout_requests_another_emulator(self):
         log = 'Connecting to the VM Service timed out.'

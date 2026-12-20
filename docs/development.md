@@ -11,9 +11,9 @@ flutter pub get --enforce-lockfile
 dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub test
-cargo +1.99.1 fmt --check --manifest-path rust/Cargo.toml
-cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
-cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
+cargo +1.99.1 fmt --all --check --manifest-path rust/Cargo.toml
+cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --workspace --features web-server --all-targets -- -D warnings
+cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --workspace --features web-server
 cargo +1.99.1 test --locked --manifest-path tool/ci-rs/Cargo.toml --all-features
 python -m unittest discover -s tool/ci -p 'test_*.py'
 ```
@@ -97,9 +97,13 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 ## 搜索与播放布局
 
+底部胶囊栏进入收藏，剧场页头打开下载，单列与双列留在设置。重复点击剧场先回到顶部，到顶再次点击或下拉会共用同一刷新请求。导航高亮以弹簧滑动，刷新指示器使用 Material 3 形状变换。静态背景和视频纹理与动效分层绘制。开启减少动态效果时，形变停止，导航立即就位。
+
+长按、右击卡片或在卡片获得焦点后按 Shift+Enter，可以查看简介和标签。内置简介来自片方详情页，并按剧目 ID 校验。使用 `python tool/refresh_catalogs.py --synopses` 更新。在线剧目优先复用已知资料，缺失时按 ID 合并查询。[简介面板](../lib/drama_details.dart) · [片方资料](../assets/publishers/hongguo-synopses.json)
+
 搜索优先显示本机匹配项。排序综合标题前缀、连续关键字、词序、题材和简介，并以字符二元组相似度识别轻微错字。输入停顿 260 ms 后，原生客户端用与播放相同的匿名安装请求红果 App 关键词接口；该请求复用 7.2.2.32 签名、只接受 branch-0 摘要，并按搜索游标合并最多 3 页。App 接口失败或返回空页时才使用网页索引，网页接口再失败则保留本机结果；若 App 已成功返回空结果，不再显示网络错误。搜索与榜单共用剧目目录、分集查询和播放入口。[排序实现](../lib/search.dart) · [App 搜索](../rust/src/hongguo/search.rs) · [网页回退](../rust/src/api/discovery.rs)
 
-相同搜索词、同一剧目的分集或演职员查询分别合并在途请求。搜索结果按 ID 缓存 60 秒，最多 20 个词，榜单刷新时清空。仅由搜索引入的剧目通常保留最近 384 条，当前响应、榜单、收藏、观看历史和已加载的分集单独保留。榜单仅在冷启动时加载一次，之后只响应用户的刷新按钮或下拉刷新；浏览历史、切换底部标签和从播放器返回都不会自动刷新或重排当前推荐。封面使用公开 HTTPS 地址，受信任图床的 `novel-pic` 对象转换为 640 像素宽的 JPEG 变体。
+相同搜索词、同一剧目的分集或演职员查询分别合并在途请求。搜索结果按 ID 缓存 60 秒，最多 20 个词，榜单刷新时清空。仅由搜索引入的剧目通常保留最近 384 条，当前响应、榜单、收藏、观看历史和已加载的分集单独保留。榜单在冷启动、剧场到顶后二次点击或下拉时刷新。常规切换标签和从播放器返回保留当前推荐。封面使用公开 HTTPS 地址，受信任图床的 `novel-pic` 对象转换为 640 像素宽的 JPEG 变体。
 
 原生搜索、App 分集查询和播放共用一份访客安装资料。并发首次请求等待同一次注册。客户端在发出业务请求前尝试保存资料，磁盘写入失败时可在当前进程内继续复用。搜索或取址超时后，已启动的注册仍可完成并供后续请求复用。重置会阻止旧注册写回，损坏的资料会在下一次初始化时修复。系统代理只合并相同 URI 的并发解析。固定 API 域名按代理和响应大小限制复用最多 4 个客户端，复用期为 30 秒，每个客户端每主机最多保留 3 条空闲 HTTP/1.1 连接。带凭据的代理不进入缓存。[访客会话](../lib/hongguo_session.dart) · [网络配置](../rust/src/http.rs)
 
@@ -323,6 +327,8 @@ node tool/ci/web-playback.cjs build/web
 ```
 
 ### 本地 Web 服务
+
+`sableen-media-core` 只依赖 `core`，负责 HTTP 字节范围解析和有界分块。原生端和 Web 服务共用解析器。Web 服务使用文件元数据和静态切片回复小范围 HEAD 请求，省去读取文件内容和分配临时缓冲区。[区间核心](../rust/media-core/src/lib.rs)
 
 本地服务提供静态资源、实时榜单、搜索和演职员接口。默认监听 `127.0.0.1:8080`，可用 `SABLEEN_LISTEN` 覆盖。生产部署可在应用的同一 HTTPS 站点转发 `/api/discovery`、`/api/search` 和 `/api/series/{id}/cast`。Web 搜索依赖官网索引，接口不可用时保留本机匹配项。可选的 `SABLEEN_MEDIA_DIR` 指向获准分发的媒体目录，服务通过 `/authorized-media/` 提供只读 MP4 与 Range 请求。[Web 服务](../rust/src/bin/web.rs)
 

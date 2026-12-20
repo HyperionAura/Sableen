@@ -11,9 +11,9 @@ flutter pub get --enforce-lockfile
 dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub test
-cargo +1.99.1 fmt --check --manifest-path rust/Cargo.toml
-cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
-cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
+cargo +1.99.1 fmt --all --check --manifest-path rust/Cargo.toml
+cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --workspace --features web-server --all-targets -- -D warnings
+cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --workspace --features web-server
 cargo +1.99.1 test --locked --manifest-path tool/ci-rs/Cargo.toml --all-features
 python -m unittest discover -s tool/ci -p 'test_*.py'
 ```
@@ -97,9 +97,13 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 ## Search and playback layout
 
+The capsule bar opens Favorites. Downloads opens from the catalog header and the grid layout remains available in Settings. Reselecting Theater scrolls to the top, and reselecting it at the top refreshes the catalog. Pull-to-refresh uses the same request. The capsule highlight follows a spring and the refresh indicator morphs between Material 3 shapes. The catalog background and video texture are isolated from these animated layers. System reduced motion stops the morph and settles navigation immediately.
+
+Long press, right click or use Shift+Enter on a focused title card to open its synopsis and tags. Bundled synopses come from the publisher detail page and match by series ID. Regenerate them with `python tool/refresh_catalogs.py --synopses`. For online titles the app reuses known metadata or performs one deduplicated lookup. [Card details](../lib/drama_details.dart) · [Publisher metadata](../assets/publishers/hongguo-synopses.json)
+
 Search shows local matches first. Ranking considers title prefixes, substrings, term order, genres and synopses, with character-bigram similarity for minor typos. After a 260 ms pause the native client queries the Hongguo App keyword API through the same anonymous installation used for playback. Requests reuse the 7.2.2.32 signer, accept only branch-0 digests, and merge at most three cursor pages. The website index is used when the App request fails or returns an empty page. If it also fails, local results remain; a successful empty App answer does not raise a network warning. Results share the same catalog, episode lookup and playback path as chart entries. [Ranking](../lib/search.dart) · [App search](../rust/src/hongguo/search.rs) · [Website fallback](../rust/src/api/discovery.rs)
 
-Concurrent searches for the same term share one request. Episode lists and cast lookups use the same approach per title. The cache holds up to 20 queries and their result IDs for 60 seconds and resets on chart refresh. The catalog normally keeps 384 recent search-only titles, retaining the current response, chart entries, favorites, history and loaded series separately. Charts load once at cold start; afterwards they refresh only from the refresh action or pull-to-refresh. Viewing history, bottom-bar tab switches and returning from the player never refresh or rerank the active feed. Covers require public HTTPS URLs. Trusted `novel-pic` images use 640-pixel-wide JPEG variants.
+Concurrent searches for the same term share one request. Episode lists and cast lookups use the same approach per title. The cache holds up to 20 queries and their result IDs for 60 seconds and resets on chart refresh. The catalog normally keeps 384 recent search-only titles, retaining the current response, chart entries, favorites, history and loaded series separately. Charts load at cold start, on a top-of-catalog Theater reselect or after a pull-to-refresh. Ordinary tab switches and returning from the player keep the active feed. Covers require public HTTPS URLs. Trusted `novel-pic` images use 640-pixel-wide JPEG variants.
 
 Native App search, episode lookup and playback share one guest installation. Concurrent first requests wait for the same registration. The client attempts to save the profile before sending the search, detail or playback request and can reuse the profile in memory if storage fails. Registration already in progress can finish and serve later requests if a search or playback lookup times out. A reset discards obsolete registration responses, and the next initialization repairs damaged stored profiles. System proxy lookups share work only for identical URIs in flight. The fixed API origin reuses up to four clients for 30 seconds, keyed by proxy and response size limit. Each client caches up to three idle HTTP/1.1 connections per host. Proxies with credentials bypass this cache. [Guest session](../lib/hongguo_session.dart) · [Network configuration](../rust/src/http.rs)
 
@@ -323,6 +327,8 @@ node tool/ci/web-playback.cjs build/web
 ```
 
 ### Local Web server
+
+The `sableen-media-core` crate parses HTTP byte ranges and sizes bounded reads using `core` only. Native and Web delivery use the same byte-range parser. The Web server answers small HEAD ranges from metadata and a static slice, avoiding file-body I/O. [Range core](../rust/media-core/src/lib.rs)
 
 The local service below provides static assets, live charts, search and cast credits. It listens on `127.0.0.1:8080` by default, with an override through `SABLEEN_LISTEN`. In production, forward `/api/discovery`, `/api/search` and `/api/series/{id}/cast` under the app’s HTTPS origin. Web search uses the public website index and retains local matches when the index is unavailable. The optional `SABLEEN_MEDIA_DIR` points to media cleared for distribution, which the server exposes as read-only MP4 resources with Range support under `/authorized-media/`. [Web server](../rust/src/bin/web.rs)
 

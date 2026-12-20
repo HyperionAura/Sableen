@@ -8,6 +8,7 @@ Future<T?> showPlayerSheet<T>({
   required WidgetBuilder builder,
   required bool rotated,
   bool sidePanel = false,
+  bool fitContent = false,
   bool keyboardAware = false,
   double maxHeightRatio = 9 / 16,
 }) {
@@ -61,9 +62,13 @@ Future<T?> showPlayerSheet<T>({
           alignment: AlignmentDirectional.centerEnd,
           insetPadding: const EdgeInsets.all(16),
           clipBehavior: Clip.antiAlias,
-          child: SizedBox(
-            width: 440,
-            height: constraints.maxHeight * .85,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: 440,
+              maxWidth: 440,
+              minHeight: fitContent ? 0 : constraints.maxHeight * .85,
+              maxHeight: constraints.maxHeight * .85,
+            ),
             child: Builder(builder: builder),
           ),
         ),

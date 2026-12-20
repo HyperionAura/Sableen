@@ -167,7 +167,8 @@ fn check_editions(originals: &HashMap<String, Value>) -> Result<()> {
 }
 
 fn inventory() -> Result<BTreeSet<String>> {
-    let mut expected = [EDITIONS, SOURCES, GUESTS, RENDITIONS]
+    const SYNOPSES: &str = "assets/publishers/hongguo-synopses.json";
+    let mut expected = [EDITIONS, SOURCES, GUESTS, RENDITIONS, SYNOPSES]
         .map(str::to_owned)
         .into_iter()
         .collect::<BTreeSet<_>>();
@@ -200,6 +201,21 @@ fn inventory() -> Result<BTreeSet<String>> {
                 }
             }
         }
+    }
+    let synopsis_file = read_json(SYNOPSES)?;
+    ensure!(synopsis_file["version"] == 1, "Invalid synopsis version");
+    let synopses = synopsis_file["synopses"]
+        .as_object()
+        .context("Invalid synopsis index")?;
+    ensure!(!synopses.is_empty(), "Missing catalog synopses");
+    for (id, value) in synopses {
+        ensure!(
+            originals.contains_key(id)
+                && value
+                    .as_str()
+                    .is_some_and(|text| { !text.trim().is_empty() && text.len() <= 2400 }),
+            "Invalid synopsis for {id}"
+        );
     }
     check_editions(&originals)?;
     check_guests(&originals)?;

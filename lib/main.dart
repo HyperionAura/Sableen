@@ -41,6 +41,8 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   late final Future<void> _initialLink;
   String? _lastLink;
   DateTime? _lastLinkAt;
+  (Palette, ColorScheme?, ColorScheme?)? _themeInputs;
+  late (ThemeData, ThemeData) _themes;
   bool ready = false, failed = false, bridge = false;
 
   @override
@@ -116,14 +118,10 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
 
   Future<void> _load() async {
     try {
-      if (!bridge) {
-        await RustLib.init();
-        bridge = true;
-      }
       await Future.wait([
         initializePlayback(),
         prefs.restore(),
-        library.restore(),
+        _loadLibrary(),
         _initialLink,
       ]);
       if (mounted) setState(() => ready = true);
@@ -132,56 +130,79 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _loadLibrary() async {
+    if (!bridge) {
+      await RustLib.init();
+      bridge = true;
+    }
+    await library.restore();
+  }
+
+  (ThemeData, ThemeData) _appThemes(ColorScheme? light, ColorScheme? dark) {
+    final inputs = (prefs.palette, light, dark);
+    if (_themeInputs != inputs) {
+      _themes = (
+        theaterTheme(Brightness.light, light, prefs.palette),
+        theaterTheme(Brightness.dark, dark, prefs.palette),
+      );
+      _themeInputs = inputs;
+    }
+    return _themes;
+  }
+
   @override
   Widget build(BuildContext context) => DynamicColorBuilder(
     builder: (light, dark) => ListenableBuilder(
       listenable: prefs,
-      builder: (context, _) => MaterialApp(
-        title: 'Sableen',
-        debugShowCheckedModeBanner: false,
-        supportedLocales: const [hans, hant],
-        localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        locale: switch (prefs.language) {
-          'Hans' => hans,
-          'Hant' => hant,
-          _ => null,
-        },
-        localeListResolutionCallback: (locales, _) => chineseLocale(
-          locales?.where((l) => l.languageCode == 'zh').firstOrNull,
-        ),
-        theme: theaterTheme(Brightness.light, light, prefs.palette),
-        darkTheme: theaterTheme(Brightness.dark, dark, prefs.palette),
-        themeMode: prefs.palette == Palette.amoled
-            ? ThemeMode.dark
-            : ThemeMode.system,
-        home: ready
-            ? Home(
-                library: library,
-                preferences: prefs,
-                autoPlayRecommendations: true,
-                handoffs: handoffs,
-              )
-            : failed
-            ? Builder(
-                builder: (context) {
-                  final colors = Theme.of(context).colorScheme;
-                  return Scaffold(
-                    backgroundColor: colors.surface,
-                    body: Center(
-                      child: FilledButton.icon(
-                        onPressed: () {
-                          setState(() => failed = false);
-                          _load();
-                        },
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
+      builder: (context, _) {
+        final (theme, darkTheme) = _appThemes(light, dark);
+        return MaterialApp(
+          title: 'Sableen',
+          debugShowCheckedModeBanner: false,
+          supportedLocales: const [hans, hant],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          locale: switch (prefs.language) {
+            'Hans' => hans,
+            'Hant' => hant,
+            _ => null,
+          },
+          localeListResolutionCallback: (locales, _) => chineseLocale(
+            locales?.where((l) => l.languageCode == 'zh').firstOrNull,
+          ),
+          theme: theme,
+          darkTheme: darkTheme,
+          themeMode: prefs.palette == Palette.amoled
+              ? ThemeMode.dark
+              : ThemeMode.system,
+          home: ready
+              ? Home(
+                  library: library,
+                  preferences: prefs,
+                  autoPlayRecommendations: true,
+                  handoffs: handoffs,
+                )
+              : failed
+              ? Builder(
+                  builder: (context) {
+                    final colors = Theme.of(context).colorScheme;
+                    return Scaffold(
+                      backgroundColor: colors.surface,
+                      body: Center(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            setState(() => failed = false);
+                            _load();
+                          },
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
+                        ),
                       ),
-                    ),
-                  );
-                },
-              )
-            : const PlaybackStartup(),
-      ),
+                    );
+                  },
+                )
+              : const PlaybackStartup(),
+        );
+      },
     ),
   );
 }

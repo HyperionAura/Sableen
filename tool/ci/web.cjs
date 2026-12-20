@@ -92,6 +92,13 @@ async function selectChannel(page, name) {
   await page.getByRole('checkbox', { ...filter, checked: true }).waitFor();
 }
 
+async function selectColumns(page, name) {
+  await page.getByRole('tab', { name: '设置', exact: true }).press('Enter');
+  await page.getByRole('button', { name: /剧场布局/ }).press('Enter');
+  await page.getByRole('button', { name, exact: true }).press('Enter');
+  await page.getByRole('tab', { name: '剧场', exact: true }).press('Enter');
+}
+
 async function openCatalog(page) {
   await page.locator('flt-semantics-placeholder').dispatchEvent('click');
   const input = page.getByRole('searchbox');
@@ -598,8 +605,15 @@ async function test() {
       Math.abs(firstRow[0].y - firstRow[1].y) < 2 &&
         firstRow[0].x < firstRow[1].x,
     );
-    await page.getByRole("button", { name: "切换为单列" }).press("Enter");
-    await page.getByRole("button", { name: "切换为双列" }).press("Enter");
+    await selectColumns(page, "一列");
+    await bookmarks.nth(1).waitFor();
+    const singleColumn = await Promise.all([0, 1].map(i => bookmarks.nth(i).boundingBox()));
+    assert(
+      singleColumn.every(Boolean) &&
+        Math.abs(singleColumn[0].x - singleColumn[1].x) < 2 &&
+        singleColumn[0].y < singleColumn[1].y,
+    );
+    await selectColumns(page, "两列");
     await searchTitles(page, charts[0][1].title);
     const addFavorite = cards[0].getByRole("button", { name: "收藏剧目", exact: true });
     const removeFavorite = page.getByRole("button", {
@@ -611,12 +625,12 @@ async function test() {
     await page.reload();
     await openCatalog(page);
     await recommended.waitFor();
-    await page.getByRole('button', {name: '我的收藏', exact: true}).press('Enter');
+    await page.getByRole('tab', { name: '收藏', exact: true }).press('Enter');
     await cards[0].waitFor();
     await cards[1].waitFor({ state: "hidden" });
     await removeFavorite.press("Enter");
     await page.getByText("没有匹配的收藏", { exact: true }).waitFor();
-    await page.getByRole('button', {name: '退出收藏', exact: true}).press('Enter');
+    await page.getByRole('tab', { name: '剧场', exact: true }).press('Enter');
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === "false") {
       if (process.env.SABLEEN_VERIFY_PREVIEWS === 'true') {
@@ -806,7 +820,6 @@ async function test() {
         .getByRole("button", { name: title, exact: false })
         .first()
         .waitFor();
-    await page.getByRole("tab", { name: "下载" }).press("Enter");
     disconnected = true;
     await page.context().setOffline(true);
     await page.close();
@@ -814,8 +827,8 @@ async function test() {
     offlinePage.on("pageerror", (error) => errors.push(error.message));
     await offlinePage.goto(`http://127.0.0.1:${server.address().port}`);
     await openCatalog(offlinePage);
-    await offlinePage.getByRole("tab", { name: "下载" }).press("Enter");
     for (const [, title] of titles) {
+      await offlinePage.getByRole("button", { name: "下载", exact: true }).press("Enter");
       await offlinePage
         .getByRole("button", { name: title, exact: false })
         .first()

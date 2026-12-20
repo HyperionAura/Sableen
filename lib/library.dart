@@ -37,6 +37,8 @@ class Library extends ChangeNotifier {
   final _seriesRequests = <String, Future<Drama>>{};
   final _searchRequests = <String, Future<List<Drama>>>{};
   final _castRequests = <String, Future<List<PublicCastMember>>>{};
+  final _synopsisRequests = <String, Future<String?>>{};
+  final _synopses = <String, String>{};
   final _featured = <Publisher?, String>{};
   static const _historyKey = 'history.v1.builtin.public.v1';
   static const _favoritesKey = 'favorites.v1';
@@ -53,6 +55,7 @@ class Library extends ChangeNotifier {
   static const _discoveryKey = 'discovery.public.v1';
   final _online = <String, PublicTitle>{};
   Map<String, String> _descriptions = const {};
+  Map<String, String> _bundledSynopses = const {};
   final _cast = <String, List<PublicCastMember>>{};
   List<String> _popular = const [];
   int? chartsUpdated;
@@ -62,7 +65,35 @@ class Library extends ChangeNotifier {
   bool isOnlineTitle(String id) =>
       _online.containsKey(id) && !posters.containsKey(id);
   String? descriptionFor(Drama drama) =>
-      _descriptions[catalogId(drama.id)] ?? _online[drama.id]?.description;
+      _descriptions[catalogId(drama.id)] ??
+      _online[drama.id]?.description ??
+      _bundledSynopses[catalogId(drama.id)] ??
+      _synopses[catalogId(drama.id)];
+
+  Future<String?> synopsisFor(Drama drama) async {
+    final found = descriptionFor(drama)?.trim();
+    if (found != null && found.isNotEmpty) return found;
+    final id = catalogId(drama.id);
+    if (!_hongguoSeriesId.hasMatch(id)) return null;
+    return _synopsisRequests.putIfAbsent(id, () async {
+      try {
+        final title = byId[id]?.title ?? drama.title;
+        final payload = await loadPublicSearch(title, 1);
+        final result = await decodePublicSearch(json: payload);
+        final synopsis = result.titles
+            .where((title) => title.id == id)
+            .firstOrNull
+            ?.description
+            ?.trim();
+        if (synopsis == null || synopsis.isEmpty) return null;
+        if (_synopses.length >= 64) _synopses.remove(_synopses.keys.first);
+        return _synopses[id] = synopsis;
+      } finally {
+        _synopsisRequests.remove(id);
+      }
+    });
+  }
+
   Future<List<PublicCastMember>> castFor(Drama drama) async {
     final id = catalogId(drama.id);
     if (!RegExp(r'^\d{1,30}$').hasMatch(id)) return const [];
@@ -92,7 +123,21 @@ class Library extends ChangeNotifier {
   ];
   List<Drama> dramas = const [];
   List<Drama> downloadCatalog = const [];
-  List<Progress> history = const [];
+  List<Progress> _history = const [];
+  Map<String, Progress>? _latestByDrama;
+  List<Progress> get history => _history;
+  set history(List<Progress> entries) {
+    _history = List.unmodifiable(entries);
+    _latestByDrama = null;
+  }
+
+  Map<String, Progress> get latestByDrama => _latestByDrama ??= () {
+    final result = <String, Progress>{};
+    for (final entry in _history) {
+      result.putIfAbsent(entry.drama, () => entry);
+    }
+    return Map<String, Progress>.unmodifiable(result);
+  }();
   Map<String, Drama> byId = const {};
   Map<String, Publisher> publishers = const {};
   Map<String, String> posters = const {};
@@ -329,6 +374,20 @@ class Library extends ChangeNotifier {
   bool _historyWriteQueued = false;
   Future<void> get pendingWrites => _writes;
 
+  Future<Map<String, String>> _loadBundledSynopses() async {
+    try {
+      final file = jsonDecode(
+        await rootBundle.loadString('assets/publishers/hongguo-synopses.json'),
+      ) as Map<String, dynamic>;
+      if (file['version'] == 1) {
+        return Map<String, String>.from(file['synopses'] as Map);
+      }
+    } catch (_) {
+      // An older offline asset cache can still use public metadata on demand.
+    }
+    return const {};
+  }
+
   Future<void> restore() async {
     await _seriesWrites;
     _online.clear();
@@ -342,22 +401,27 @@ class Library extends ChangeNotifier {
     final covers = <String, String>{};
     final catalogs = <List<Drama>>[];
     final previousCuts = <Drama>[];
-    final supplemental = kIsWeb
-        ? const <Drama>[]
-        : await parseCatalog(
-            bytes: Uint8List.sublistView(
-              await rootBundle.load('assets/publishers/flickreels.json'),
-            ),
-          );
+    Future<List<Drama>> loadCatalog(String path) async {
+      final data = await rootBundle.load(path);
+      return parseCatalog(bytes: Uint8List.sublistView(data));
+    }
+
+    final (supplemental, renditionJson, synopses, sources) = await (
+      kIsWeb
+          ? Future.value(const <Drama>[])
+          : loadCatalog('assets/publishers/flickreels.json'),
+      rootBundle.loadString('assets/renditions/index.json'),
+      _loadBundledSynopses(),
+      Future.wait([
+        for (final category in Publisher.values)
+          loadCatalog('assets/catalogs/${category.name}.json'),
+      ]),
+    ).wait;
     final bySeries = {for (final series in supplemental) series.id: series};
-    final renditions = jsonDecode(
-      await rootBundle.loadString('assets/renditions/index.json'),
-    ) as Map<String, dynamic>;
-    for (final category in Publisher.values) {
-      final data = await rootBundle.load(
-        'assets/catalogs/${category.name}.json',
-      );
-      final source = await parseCatalog(bytes: Uint8List.sublistView(data));
+    final renditions = jsonDecode(renditionJson) as Map<String, dynamic>;
+    _bundledSynopses = synopses;
+    for (final (i, category) in Publisher.values.indexed) {
+      final source = sources[i];
       if (source.isEmpty) throw const FormatException('Empty Hongguo category');
       final items = <Drama>[];
       for (final record in source) {
@@ -737,9 +801,9 @@ class Library extends ChangeNotifier {
     return write;
   }
 
-  Progress? latest(String id, [String? episode]) => history
-      .where((p) => p.drama == id && (episode == null || episode == p.episode))
-      .firstOrNull;
+  Progress? latest(String id, [String? episode]) => episode == null
+      ? latestByDrama[id]
+      : history.where((p) => p.drama == id && p.episode == episode).firstOrNull;
 
   Progress? latestPlayable(Drama drama) => history
       .where(
@@ -902,11 +966,19 @@ class Library extends ChangeNotifier {
           for (final (index, title) in candidates.indexed)
             (
               title: title,
+              unavailable:
+                  kIsWeb &&
+                  !title.episodes.any(
+                    (episode) =>
+                        episode.url.isNotEmpty &&
+                        (episode.isFullLength || episode.isPreview),
+                  ),
               affinity: interests.affinity(title),
               seen: interests.recentlySeen(title) ? 1 : 0,
               order: fallback[title.id] ?? ids.length + index,
             ),
         ]..sort((a, b) {
+          if (a.unavailable != b.unavailable) return a.unavailable ? 1 : -1;
           final seen = a.seen.compareTo(b.seen);
           if (seen != 0) return seen;
           final affinity = b.affinity.compareTo(a.affinity);
@@ -914,6 +986,7 @@ class Library extends ChangeNotifier {
         });
     final lead = ordered.first;
     if (lead.title.id == previousLead &&
+        ordered[1].unavailable == lead.unavailable &&
         ordered[1].seen == lead.seen &&
         ordered[1].affinity == lead.affinity) {
       ordered[0] = ordered[1];
@@ -1031,6 +1104,7 @@ class Library extends ChangeNotifier {
   /// Drops reconstructible caches when the platform reports memory pressure.
   void trimMemory() {
     _cast.clear();
+    _synopses.clear();
     _searchCache.clear();
     _seasonLists.clear();
     _seasonCatalog = null;

@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
+import 'drama_details.dart';
 import 'episode_media.dart';
 import 'favorite_button.dart';
 import 'library.dart';
@@ -74,15 +76,11 @@ class DramaShelf extends StatelessWidget {
     final indices = {
       for (final (index, title) in titles.indexed) title.id: index,
     };
-    // The first record per title is the most recent. Index it once for the
-    // shelf instead of scanning the whole history for every scrolling card.
-    final latest = <String, Progress>{};
-    for (final entry in library.history) {
-      latest.putIfAbsent(entry.drama, () => entry);
-    }
+    final latest = library.latestByDrama;
     final theme = Theme.of(context);
     final textScale = MediaQuery.textScalerOf(context);
     final density = MediaQuery.devicePixelRatioOf(context);
+    final reduceMotion = TheaterMotion.reduced(context);
     // Scrolling changes the sliver constraints every frame. Keep the child
     // delegate until the available width or the shelf's inputs change.
     double? gridWidth;
@@ -97,6 +95,22 @@ class DramaShelf extends StatelessWidget {
         final horizontal = columns == 1 || width >= 340;
         final narrow = !horizontal && width < 150;
         final colors = theme.colorScheme;
+        final cardShape = RoundedRectangleBorder(
+          borderRadius: const BorderRadiusDirectional.only(
+            topStart: TheaterCorners.extraLarge,
+            topEnd: TheaterCorners.largeIncreased,
+            bottomStart: TheaterCorners.largeIncreased,
+            bottomEnd: TheaterCorners.extraLarge,
+          ),
+          side: BorderSide(color: colors.outlineVariant.withValues(alpha: .48)),
+        );
+        final posterScrim = BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [colors.scrim.withValues(alpha: 0), colors.mediaControl],
+          ),
+        );
         final titleStyle =
             (horizontal && width >= 340
                     ? theme.textTheme.titleLarge!
@@ -205,7 +219,7 @@ class DramaShelf extends StatelessWidget {
                   : null,
               errorBuilder: (_, _, _) => const _PosterPlaceholder(),
             );
-            final art = TheaterMotion.reduced(context)
+            final art = reduceMotion
                 ? cover
                 : Hero(
                     tag: drama.id,
@@ -222,25 +236,33 @@ class DramaShelf extends StatelessWidget {
                     end: 0,
                     bottom: 0,
                     child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            colors.scrim.withValues(alpha: 0),
-                            colors.scrim.withValues(alpha: .87),
-                          ],
-                        ),
-                      ),
+                      decoration: posterScrim,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 32, 12, 10),
-                        child: Text(
-                          resumeLabel ?? category,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colors.onMedia,
-                            fontWeight: FontWeight.w600,
+                        padding: const EdgeInsets.fromLTRB(10, 28, 10, 9),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.mediaControl,
+                              borderRadius: const BorderRadius.all(
+                                Radius.circular(16),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                resumeLabel ?? category,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: colors.onMedia,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -339,10 +361,33 @@ class DramaShelf extends StatelessWidget {
                       ),
                     ],
                   );
+            void open() => onOpen(
+              drama,
+              image,
+              !history ||
+                      progress == null ||
+                      progress.completed &&
+                          (ep?.isPreview != true || ep?.playsHongguoApp == true)
+                  ? null
+                  : ep,
+            );
+            Future<void> openDetails() async {
+              final play = await showDramaDetails(
+                context: context,
+                library: library,
+                drama: drama,
+                poster: image,
+                category: category,
+                canPlay: !loading,
+              );
+              if (context.mounted && play == true) open();
+            }
+
             return Card.filled(
               key: ValueKey(listed.id),
               margin: EdgeInsets.zero,
               color: colors.surfaceContainerLow,
+              shape: cardShape,
               clipBehavior: Clip.antiAlias,
               child: Stack(
                 fit: StackFit.expand,
@@ -350,22 +395,22 @@ class DramaShelf extends StatelessWidget {
                   content,
                   Material(
                     type: MaterialType.transparency,
-                    child: Semantics(
-                      button: true,
-                      child: InkWell(
-                        onTap: loading
-                            ? null
-                            : () => onOpen(
-                                drama,
-                                image,
-                                !history ||
-                                        progress == null ||
-                                        progress.completed &&
-                                            (ep?.isPreview != true ||
-                                                ep?.playsHongguoApp == true)
-                                    ? null
-                                    : ep,
-                              ),
+                    child: CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(
+                          LogicalKeyboardKey.enter,
+                          shift: true,
+                        ): openDetails,
+                        const SingleActivator(LogicalKeyboardKey.contextMenu):
+                            openDetails,
+                      },
+                      child: Semantics(
+                        button: true,
+                        child: InkWell(
+                          onTap: loading ? null : open,
+                          onLongPress: openDetails,
+                          onSecondaryTap: openDetails,
+                        ),
                       ),
                     ),
                   ),

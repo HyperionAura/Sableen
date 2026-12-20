@@ -1062,8 +1062,9 @@ void main() {
     expect(library.favorites.value, {'s'});
     expect(find.byType(BottomSheet), findsNothing);
     expect(find.widgetWithText(FilterChip, '收藏'), findsNothing);
+    await tester.tap(find.widgetWithText(NavigationDestination, '收藏'));
+    await tester.pumpAndSettle();
     final editor = tester.state<EditableTextState>(find.byType(EditableText));
-    await tester.tap(find.byTooltip('我的收藏'));
     await tester.enterText(find.byType(SearchBar), 'ADVENTURE');
     await tester.pumpAndSettle();
     expect(find.text(drama.title), findsOneWidget);
@@ -1122,7 +1123,12 @@ void main() {
           ),
         );
         final before = api.rankings.length;
-        await tester.tap(find.byTooltip('刷新推荐（使用缓存榜单）'));
+        await tester.tap(
+          find.descendant(
+            of: find.byType(TheaterNavigation),
+            matching: find.text('剧场'),
+          ),
+        );
         await tester.pumpAndSettle();
         expect(api.rankings.length, greaterThan(before));
         expect(order(), unorderedEquals(first));
@@ -1130,6 +1136,40 @@ void main() {
       }
     },
   );
+
+  testWidgets('Long pressing a card shows the matching publisher synopsis', (
+    tester,
+  ) async {
+    final disk = _Disk();
+    final library = Library(disk);
+    const title = Drama(
+      id: '7692348059732151321',
+      title: '我只想当纨绔，却成一代权臣',
+      tags: ['古装', '权谋', '古装'],
+      episodes: [],
+    );
+    library.dramas = [title];
+    library.byId = {title.id: title};
+    library.posters = {title.id: 'assets/brand/sableen.png'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Home(library: library, preferences: Preferences(disk)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text(title.title));
+    await tester.pumpAndSettle();
+    expect(api.searchQuery, '${title.title}:1');
+    final sheet = find.byType(BottomSheet);
+    expect(sheet, findsOneWidget);
+    for (final label in ['剧情简介', '古装', '权谋', '权谋逆袭']) {
+      expect(
+        find.descendant(of: sheet, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
 
   test('Playback speed survives restart and corrupted preferences use normal speed', () async {
     final disk = _Disk();
@@ -1505,12 +1545,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    await tester.tap(find.byTooltip('我的收藏'));
+    await tester.tap(find.widgetWithText(NavigationDestination, '收藏'));
     await tester.pumpAndSettle();
     final title = tester.getRect(find.text('我的收藏'));
     final handoff = tester.getRect(find.byTooltip('接力续看'));
     expect(title.bottom, lessThanOrEqualTo(handoff.top));
-    expect(find.byTooltip('退出收藏').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('下载').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.text('设置'));

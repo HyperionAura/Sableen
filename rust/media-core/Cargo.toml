@@ -1,0 +1,9 @@
+[package]
+name = "sableen-media-core"
+version = "1.0.5"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+path = "src/lib.rs"

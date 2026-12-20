@@ -123,7 +123,8 @@ class BufferedPlaylist implements BufferedMedia {
     0,
     (t, s) => t + s.seconds,
   );
-  final _files = <File>[];
+  final _files = <({File file, int bytes})>[];
+  late final _manifestBytes = utf8.encode(_manifest());
   Future<bool>? _writing;
   int _bytes = 0;
   double _seconds = 0;
@@ -201,7 +202,7 @@ class BufferedPlaylist implements BufferedMedia {
       await output.close();
       if (!complete && await file.exists()) await file.delete();
     }
-    _files.add(file);
+    _files.add((file: file, bytes: length));
     _bytes += length;
     _seconds += playlist.segments[index].seconds;
     return _seconds >= target;
@@ -243,7 +244,8 @@ class BufferedPlaylist implements BufferedMedia {
           'application',
           'vnd.apple.mpegurl',
         );
-        response.write(_manifest());
+        response.contentLength = _manifestBytes.length;
+        if (request.method == 'GET') response.add(_manifestBytes);
         return;
       }
       final index = int.tryParse(name.split('.').first);
@@ -265,10 +267,12 @@ class BufferedPlaylist implements BufferedMedia {
           // An incomplete segment is never published. Retry on demand below.
         }
       }
-      if (index < _files.length && await _files[index].exists()) {
-        final file = _files[index];
-        response.contentLength = await file.length();
-        if (request.method == 'GET') await response.addStream(file.openRead());
+      final cached = index < _files.length ? _files[index] : null;
+      if (cached != null && await cached.file.exists()) {
+        response.contentLength = cached.bytes;
+        if (request.method == 'GET') {
+          await response.addStream(cached.file.openRead());
+        }
       } else {
         final upstream = await _fetch(index);
         response.contentLength = upstream.contentLength;

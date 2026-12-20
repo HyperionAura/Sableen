@@ -1,17 +1,20 @@
 use courierust::courierust_body::Body;
+use courierust::courierust_bytes::Bytes;
 use courierust::courierust_http::{method::Method, request::Request, response::Response};
 use courierust::courierust_server::Server;
 use percent_encoding::percent_decode_str;
 use rust_lib_sableen::api::discovery::{
     fetch_public_cast, fetch_public_charts, fetch_public_search,
 };
-use rust_lib_sableen::media_range::byte_range;
+use rust_lib_sableen::media_range::{byte_range, chunk_lengths};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 const MEDIA_PREFIX: &str = "/authorized-media";
-const CHUNK_SIZE: usize = 64 * 1024;
+const CHUNK_SIZE: NonZeroUsize = NonZeroUsize::new(64 * 1024).unwrap();
+static HEAD_BYTES: [u8; CHUNK_SIZE.get()] = [0; CHUNK_SIZE.get()];
 
 fn response(status: u16) -> Response<Body> {
     Response::with_status(status.into())
@@ -103,10 +106,17 @@ fn file_response(root: &Path, path: &str, req: &Request<Body>) -> Response<Body>
         }
         None => (0, size),
     };
-    if file.seek(SeekFrom::Start(offset)).is_err() {
+    let head = req.method == Method::HEAD;
+    if !head && offset != 0 && file.seek(SeekFrom::Start(offset)).is_err() {
         return response(500);
     }
-    if length <= CHUNK_SIZE as u64 {
+    if length <= CHUNK_SIZE.get() as u64 {
+        // The transport derives Content-Length from Bytes and skips its body
+        // on HEAD. A static slice supplies that length without a read or heap buffer.
+        if head {
+            reply.body = Bytes::from_static(&HEAD_BYTES[..length as usize]).into();
+            return reply;
+        }
         let mut data = vec![0; length as usize];
         if file.read_exact(&mut data).is_err() {
             return response(500);
@@ -115,13 +125,11 @@ fn file_response(root: &Path, path: &str, req: &Request<Body>) -> Response<Body>
         return reply;
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel(2);
-    if req.method != Method::HEAD {
+    if !head {
         let task = std::thread::Builder::new().spawn(move || {
-            let mut remaining = length;
-            while remaining != 0 {
-                let mut chunk = vec![0; remaining.min(CHUNK_SIZE as u64) as usize];
+            for count in chunk_lengths(length, CHUNK_SIZE) {
+                let mut chunk = vec![0; count];
                 let result = file.read_exact(&mut chunk).map(|()| chunk.into());
-                remaining -= remaining.min(CHUNK_SIZE as u64);
                 let failed = result.is_err();
                 if sender.send(result.map_err(Into::into)).is_err() || failed {
                     break;
@@ -306,6 +314,22 @@ mod tests {
         );
         let result = client.head(&url).unwrap();
         assert_eq!(result.status.as_u16(), 200);
+        assert!(result.body.collect().unwrap().is_empty());
+        let result = client
+            .request(&url, Method::HEAD)
+            .header("range", "bytes=-16")
+            .send()
+            .unwrap();
+        assert_eq!(result.status.as_u16(), 206);
+        assert_eq!(
+            result
+                .headers
+                .get("content-length")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "16"
+        );
         assert!(result.body.collect().unwrap().is_empty());
         drop(client);
         drop(server);

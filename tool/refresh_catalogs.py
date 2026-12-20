@@ -25,6 +25,7 @@ from source_http import fetch_https, public_url
 
 HONGGUO = "https://hongguoduanju.com"
 GUEST_PAGES = ROOT.parent / "publishers" / "hongguo-guests.json"
+SYNOPSES = ROOT.parent / "publishers" / "hongguo-synopses.json"
 PLAYER_KEY = r"(?:[0-9]+|v1_[A-Za-z0-9_-]{8,128})"
 DETAIL_PAGE = re.compile(rf"{re.escape(HONGGUO)}/detail\?series_id=([0-9]+)")
 PLAYER_PAGE = re.compile(rf"{re.escape(HONGGUO)}/player/([0-9]+)(?:/({PLAYER_KEY}))?")
@@ -645,6 +646,44 @@ def published_rank(url):
     return {"page": page, "name": listing.get("name"), "items": items}
 
 
+def refresh_synopses():
+    ids = sorted({
+        row["id"]
+        for category in RANKS
+        for row in json.loads((ROOT / f"{category}.json").read_bytes())["dramas"]
+    })
+
+    def synopsis(series_id):
+        if not re.fullmatch(r"[0-9]{4,30}", series_id):
+            raise ValueError(f"Invalid public series ID {series_id}")
+        page = publication(f"{HONGGUO}/detail?series_id={series_id}")
+        if page.http_status != 200 or str(page.series_detail.get("series_id")) != series_id:
+            raise ValueError(f"Publisher detail unavailable for {series_id}")
+        value = page.series_detail.get("series_intro")
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"Invalid synopsis for {series_id}")
+        text = " ".join(value.split())
+        if len(text.encode("utf-8")) > 2400:
+            raise ValueError(f"Synopsis exceeds the catalog limit for {series_id}")
+        return text or None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        descriptions = {
+            series_id: text
+            for series_id, text in zip(ids, pool.map(synopsis, ids), strict=True)
+            if text is not None
+        }
+    if not descriptions:
+        raise ValueError("The publisher returned no descriptions")
+    with tempfile.NamedTemporaryFile(dir=SYNOPSES.parent, mode="w", encoding="utf-8", delete=False) as stage:
+        json.dump({"version": 1, "synopses": descriptions}, stage, ensure_ascii=False, indent=2)
+        stage.write("\n")
+    os.replace(stage.name, SYNOPSES)
+    print(f"{len(descriptions)}/{len(ids)} publisher synopses")
+
+
 def published_series(detail, feed=None):
     series = public_season(detail)
     if series is None:
@@ -1113,6 +1152,11 @@ def main():
         help="Update official guest player links for the bundled titles",
     )
     mode.add_argument(
+        "--synopses",
+        action="store_true",
+        help="Update public publisher synopses for the bundled titles",
+    )
+    mode.add_argument(
         "--series",
         metavar="SERIES_ID",
         help="Import a full season from the authorized publisher feed",
@@ -1123,6 +1167,9 @@ def main():
         return
     if args.guest_pages:
         refresh_guest_pages()
+        return
+    if args.synopses:
+        refresh_synopses()
         return
     covers = set()
     renditions = {}

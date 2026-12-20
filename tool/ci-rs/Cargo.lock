@@ -1081,6 +1081,7 @@ dependencies = [
  "nextjson",
  "regex-lite",
  "rustbinary",
+ "sableen-media-core",
  "sha2",
  "tempfile",
  "tzcraft",
@@ -1160,6 +1161,10 @@ dependencies = [
  "wait-timeout",
  "zip",
 ]
+
+[[package]]
+name = "sableen-media-core"
+version = "1.0.5"
 
 [[package]]
 name = "scopeguard"

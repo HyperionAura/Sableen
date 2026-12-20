@@ -33,9 +33,9 @@ jobs:
       - name: Check Rust formatting, lints and tests
         run: |
           rustup component add rustfmt clippy
-          cargo fmt --manifest-path rust/Cargo.toml --check
-          cargo clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
-          cargo test --locked --manifest-path rust/Cargo.toml --features web-server
+          cargo fmt --manifest-path rust/Cargo.toml --all --check
+          cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --features web-server --all-targets -- -D warnings
+          cargo test --locked --manifest-path rust/Cargo.toml --workspace --features web-server
           cargo fmt --manifest-path tool/ci-rs/Cargo.toml --check
           cargo clippy --locked --manifest-path tool/ci-rs/Cargo.toml --all-features --all-targets -- -D warnings
           cargo test --locked --manifest-path tool/ci-rs/Cargo.toml

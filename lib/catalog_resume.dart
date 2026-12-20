@@ -18,10 +18,8 @@ class CatalogResume extends StatelessWidget {
   final EdgeInsets insets;
 
   ({Drama title, Episode episode, Progress progress})? get _current {
-    final seen = <String>{};
-    for (final progress in library.history) {
-      if (!seen.add(progress.drama) ||
-          progress.completed ||
+    for (final progress in library.latestByDrama.values) {
+      if (progress.completed ||
           progress.positionMs <= 0 ||
           progress.positionMs >= progress.durationMs) {
         continue;
@@ -52,7 +50,12 @@ class CatalogResume extends StatelessWidget {
       child: Material(
         color: colors.primaryContainer,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(TheaterCorners.extraLarge),
+          borderRadius: BorderRadiusDirectional.only(
+            topStart: TheaterCorners.extraLarge,
+            topEnd: TheaterCorners.large,
+            bottomStart: TheaterCorners.large,
+            bottomEnd: TheaterCorners.extraLarge,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -64,7 +67,9 @@ class CatalogResume extends StatelessWidget {
                 DecoratedBox(
                   decoration: ShapeDecoration(
                     color: colors.primary,
-                    shape: MaterialShapeBorder(shape: MaterialShapes.pill),
+                    shape: MaterialShapeBorder(
+                      shape: MaterialShapes.cookie6Sided,
+                    ),
                   ),
                   child: Padding(
                     padding: const EdgeInsets.all(12),

@@ -56,10 +56,16 @@ abstract final class TheaterMotion {
 
 /// Slides arriving content while keeping its subtree mounted.
 class MotionIn extends StatefulWidget {
-  const MotionIn({super.key, required this.from, required this.child});
+  const MotionIn({
+    super.key,
+    required this.from,
+    required this.child,
+    this.destination,
+  });
 
   final Offset from;
   final Widget child;
+  final int? destination;
 
   @override
   State<MotionIn> createState() => _MotionInState();
@@ -68,6 +74,7 @@ class MotionIn extends StatefulWidget {
 class _MotionInState extends State<MotionIn>
     with SingleTickerProviderStateMixin {
   late final _progress = AnimationController.unbounded(vsync: this);
+  late Offset _origin = widget.from;
   bool _started = false;
 
   @override
@@ -82,6 +89,26 @@ class _MotionInState extends State<MotionIn>
   }
 
   @override
+  void didUpdateWidget(MotionIn oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final destination = widget.destination;
+    final previous = oldWidget.destination;
+    if (destination == null || previous == null || destination == previous) {
+      return;
+    }
+    _origin = Offset(
+      destination > previous ? widget.from.dx : -widget.from.dx,
+      widget.from.dy,
+    );
+    if (TheaterMotion.reduced(context)) {
+      _progress.value = 1;
+    } else {
+      _progress.value = 0;
+      TheaterMotion.settle(_progress, 1);
+    }
+  }
+
+  @override
   void dispose() {
     _progress.dispose();
     super.dispose();
@@ -92,7 +119,7 @@ class _MotionInState extends State<MotionIn>
     animation: _progress,
     child: widget.child,
     builder: (_, child) => Transform.translate(
-      offset: widget.from * (1 - _progress.value),
+      offset: _origin * (1 - _progress.value),
       child: child,
     ),
   );

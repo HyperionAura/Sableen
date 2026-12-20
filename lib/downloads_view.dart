@@ -4,6 +4,7 @@ import 'design.dart';
 import 'episode_media.dart';
 import 'download_web_queue.dart' if (dart.library.io) 'download_queue.dart';
 import 'download_status.dart';
+import 'expressive_activity.dart';
 import 'player_sheet.dart';
 import 'src/rust/api/library.dart';
 export 'download_web_queue.dart'
@@ -12,13 +13,19 @@ export 'download_web_queue.dart'
 
 final _downloads = DownloadQueue();
 
-Widget downloadsPage(
+Future<(Drama, Episode)?> showDownloadLibrary(
+  BuildContext context,
   List<Drama> catalog,
-  void Function(Drama, Episode) play, {
-  required double bottomInset,
-}) => Padding(
-  padding: EdgeInsets.only(bottom: bottomInset),
-  child: _DownloadSheet(catalog, null, null, play: play),
+) => showPlayerSheet<(Drama, Episode)>(
+  context: context,
+  rotated: false,
+  sidePanel: true,
+  builder: (context) => _DownloadSheet(
+    catalog,
+    null,
+    null,
+    play: (drama, episode) => Navigator.pop(context, (drama, episode)),
+  ),
 );
 
 Future<String?> offlinePath(Episode episode) async {
@@ -92,6 +99,11 @@ class _DownloadSheet extends StatefulWidget {
 
 class _DownloadSheetState extends State<_DownloadSheet> {
   late final restored = _downloads.restore(widget.catalog);
+  late final _titlesByHash = <String, Drama>{
+    for (final drama in widget.catalog.reversed)
+      for (final episode in drama.episodes)
+        for (final file in episode.files) ?file.sha256: drama,
+  };
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _downloads,
@@ -106,26 +118,36 @@ class _DownloadSheetState extends State<_DownloadSheet> {
       }
       final canResume =
           _downloads.paused || jobs.any((j) => j.state == DownloadState.paused);
+      final hasPending = jobs.any(
+        (job) =>
+            job.state != DownloadState.saved &&
+            job.state != DownloadState.failed,
+      );
       return Column(
         children: [
           ListTile(
-            title: Text(context.zh('离线下载', '離線下載')),
-            trailing:
-                jobs.every(
-                  (j) =>
-                      j.state == DownloadState.saved ||
-                      j.state == DownloadState.failed,
-                )
-                ? null
-                : TextButton(
-                    onPressed: () => _downloads.setPaused(!canResume),
-                    child: Text(
-                      canResume
-                          ? context.zh('全部继续', '全部繼續')
-                          : context.zh('全部暂停', '全部暫停'),
-                    ),
-                  ),
+            title: Semantics(
+              header: true,
+              child: Text(context.zh('离线下载', '離線下載')),
+            ),
+            trailing: IconButton(
+              tooltip: context.zh('关闭下载', '關閉下載'),
+              icon: const Icon(Icons.close_rounded),
+              onPressed: () => Navigator.pop(context),
+            ),
           ),
+          if (hasPending)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton(
+                onPressed: () => _downloads.setPaused(!canResume),
+                child: Text(
+                  canResume
+                      ? context.zh('全部继续', '全部繼續')
+                      : context.zh('全部暂停', '全部暫停'),
+                ),
+              ),
+            ),
           if (drama != null && episode?.sha256 != null)
             Wrap(
               spacing: 8,
@@ -160,6 +182,14 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                     child: Text(context.zh('无法读取下载目录', '無法讀取下載目錄')),
                   );
                 }
+                if (snapshot.connectionState != ConnectionState.done &&
+                    jobs.isEmpty) {
+                  return Center(
+                    child: ExpressiveActivity(
+                      label: context.zh('正在加载下载', '正在載入下載'),
+                    ),
+                  );
+                }
                 if (jobs.isEmpty) {
                   return Center(child: Text(context.zh('暂无下载', '暫無下載')));
                 }
@@ -167,6 +197,9 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                   itemCount: jobs.length,
                   itemBuilder: (context, i) {
                     final job = jobs[jobs.length - 1 - i];
+                    final saved = widget.play == null
+                        ? null
+                        : _titlesByHash[job.episode.sha256];
                     final label = switch (job.state) {
                       DownloadState.queued => context.zh('排队中', '排隊中'),
                       DownloadState.fetching =>
@@ -178,17 +211,8 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                         '${context.zh('下载失败', '下載失敗')} · ${job.error}',
                     };
                     return ListTile(
-                      onTap:
-                          job.state == DownloadState.saved &&
-                              widget.play != null
-                          ? () {
-                              final drama = widget.catalog.firstWhere(
-                                (d) => d.episodes
-                                    .expand((episode) => episode.files)
-                                    .any((e) => e.sha256 == job.episode.sha256),
-                              );
-                              widget.play!(drama, job.episode);
-                            }
+                      onTap: job.state == DownloadState.saved && saved != null
+                          ? () => widget.play!(saved, job.episode)
                           : null,
                       title: Text(
                         [

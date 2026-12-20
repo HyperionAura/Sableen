@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 
-class TheaterNavigation extends StatelessWidget {
+class TheaterNavigation extends StatefulWidget {
   const TheaterNavigation({
     super.key,
     required this.mode,
@@ -22,8 +22,46 @@ class TheaterNavigation extends StatelessWidget {
   static double contentInset(BuildContext context) => _height(context) + 22;
 
   @override
+  State<TheaterNavigation> createState() => _TheaterNavigationState();
+}
+
+class _TheaterNavigationState extends State<TheaterNavigation>
+    with SingleTickerProviderStateMixin {
+  late final _selection = AnimationController.unbounded(
+    vsync: this,
+    value: widget.index.toDouble(),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (TheaterMotion.reduced(context)) {
+      _selection.value = widget.index.toDouble();
+    }
+  }
+
+  @override
+  void didUpdateWidget(TheaterNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index == widget.index) return;
+    final target = widget.index.toDouble();
+    if (TheaterMotion.reduced(context)) {
+      _selection.value = target;
+    } else {
+      TheaterMotion.settle(_selection, target);
+    }
+  }
+
+  @override
+  void dispose() {
+    _selection.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final mode = widget.mode;
     final opaque = mode == Glass.solid || MediaQuery.highContrastOf(context);
     final dark = colors.brightness == Brightness.dark;
     final aero = mode == Glass.aero;
@@ -36,12 +74,15 @@ class TheaterNavigation extends StatelessWidget {
         ? colors.surfaceContainerHigh
         : tint.withValues(alpha: liquid ? (dark ? .70 : .65) : .72);
     final theme = NavigationBarThemeData(
-      indicatorColor: colors.primaryContainer,
-      indicatorShape: const StadiumBorder(),
+      indicatorColor: Colors.transparent,
+      indicatorShape: MaterialShapeBorder(
+        shape: MaterialShapes.pill,
+        squash: 1,
+      ),
       labelTextStyle: WidgetStateProperty.resolveWith((states) {
         final selected = states.contains(WidgetState.selected);
         return Theme.of(context).textTheme.labelMedium?.copyWith(
-          color: colors.onSurface,
+          color: selected ? colors.onPrimaryContainer : colors.onSurface,
           fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
         );
       }),
@@ -76,49 +117,58 @@ class TheaterNavigation extends StatelessWidget {
               )
             : null,
       ),
-      child: NavigationBarTheme(
-        data: theme,
-        child: NavigationBar(
-          selectedIndex: index,
-          onDestinationSelected: (next) {
-            selectionFeedback();
-            select(next);
-          },
-          height: _height(context),
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          shadowColor: Colors.transparent,
-          elevation: 0,
-          animationDuration: TheaterMotion.duration(context),
-          destinations: [
-            for (final (title, icon, active) in [
-              (
-                context.zh('剧场', '劇場'),
-                Icons.movie_outlined,
-                Icons.movie_rounded,
-              ),
-              (
-                context.zh('历史纪录', '歷史紀錄'),
-                Icons.history_outlined,
-                Icons.history_rounded,
-              ),
-              (
-                context.zh('下载', '下載'),
-                Icons.file_download_outlined,
-                Icons.file_download_rounded,
-              ),
-              (
-                context.zh('设置', '設定'),
-                Icons.settings_outlined,
-                Icons.settings_rounded,
-              ),
-            ])
-              NavigationDestination(
-                label: title,
-                icon: Icon(icon),
-                selectedIcon: Icon(active),
-              ),
-          ],
+      child: CustomPaint(
+        painter: _DestinationHighlight(
+          _selection,
+          colors.primaryContainer,
+          Directionality.of(context),
+        ),
+        child: RepaintBoundary(
+          child: NavigationBarTheme(
+            data: theme,
+            child: NavigationBar(
+              selectedIndex: widget.index,
+              onDestinationSelected: (next) {
+                selectionFeedback();
+                widget.select(next);
+              },
+              height: TheaterNavigation._height(context),
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.transparent,
+              elevation: 0,
+              animationDuration: TheaterMotion.duration(context),
+              destinations: [
+                for (final (title, icon, active) in [
+                  (
+                    context.zh('剧场', '劇場'),
+                    Icons.movie_outlined,
+                    Icons.movie_rounded,
+                  ),
+                  (
+                    context.zh('历史纪录', '歷史紀錄'),
+                    Icons.history_outlined,
+                    Icons.history_rounded,
+                  ),
+                  (
+                    context.zh('收藏', '收藏'),
+                    Icons.bookmarks_outlined,
+                    Icons.bookmarks_rounded,
+                  ),
+                  (
+                    context.zh('设置', '設定'),
+                    Icons.settings_outlined,
+                    Icons.settings_rounded,
+                  ),
+                ])
+                  NavigationDestination(
+                    label: title,
+                    icon: Icon(icon),
+                    selectedIcon: Icon(active),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -180,6 +230,39 @@ class TheaterNavigation extends StatelessWidget {
       ),
     );
   }
+}
+
+class _DestinationHighlight extends CustomPainter {
+  _DestinationHighlight(this.selection, this.color, this.direction)
+    : super(repaint: selection);
+
+  final Animation<double> selection;
+  final Color color;
+  final TextDirection direction;
+  static final _shape = MaterialShapeBorder(
+    shape: MaterialShapes.pill,
+    squash: 1,
+  );
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final index = selection.value.clamp(0.0, 3.0);
+    final slot = size.width / 4;
+    final x =
+        ((direction == TextDirection.rtl ? 3 - index : index) + .5) * slot;
+    final pill = Rect.fromCenter(
+      center: Offset(x, size.height / 2),
+      width: (slot - 8).clamp(0.0, 94.0),
+      height: size.height - 12,
+    );
+    canvas.drawPath(_shape.getOuterPath(pill), Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_DestinationHighlight oldDelegate) =>
+      oldDelegate.selection != selection ||
+      oldDelegate.color != color ||
+      oldDelegate.direction != direction;
 }
 
 class _GlassRim extends CustomPainter {

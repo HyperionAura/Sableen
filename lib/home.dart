@@ -5,11 +5,13 @@ import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'catalog_backdrop.dart';
 import 'catalog_resume.dart';
 import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
+import 'expressive_activity.dart';
 import 'handoff_sheet.dart';
 import 'library.dart';
 import 'offline.dart';
@@ -33,7 +35,7 @@ class PlaybackStartup extends StatelessWidget {
       backgroundColor: colors.surface,
       body: Center(
         child: Semantics(
-          label: context.zh('正在准备播放', '正在準備播放'),
+          container: true,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -55,17 +57,7 @@ class PlaybackStartup extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 20),
-              SizedBox(
-                width: 96,
-                height: 4,
-                child: TheaterMotion.reduced(context)
-                    ? null
-                    : LinearProgressIndicator(
-                        color: colors.primary,
-                        backgroundColor: colors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-              ),
+              ExpressiveActivity(label: context.zh('正在准备播放', '正在準備播放')),
             ],
           ),
         ),
@@ -102,7 +94,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
   _Filter filter = _Filter.recommended;
-  bool onlyFavorites = false;
+  bool get onlyFavorites => tab == 2;
   final search = TextEditingController();
   String query = '';
   List<Drama>? searchResults;
@@ -113,8 +105,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<List<Drama>>? ranked;
   bool enteringTheater = false;
   String? loadingSeries;
-  bool refreshing = false;
-  bool refreshFailed = false;
+  final _refreshing = ValueNotifier(false);
+  final _pull = ValueNotifier<RefreshIndicatorStatus?>(null);
+  late final _refreshVisuals = Listenable.merge([_refreshing, _pull]);
+  late final _favoriteCatalog = Listenable.merge([
+    library.favorites,
+    library.catalogChanges,
+  ]);
+  Future<void>? _refreshTask;
+  bool _manualRefresh = false;
   final _catalogScroll = ScrollController();
   late bool _startupPending = widget.autoPlayRecommendations;
   late bool _showStartup = widget.autoPlayRecommendations;
@@ -280,7 +279,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   void _selectTab(int index) {
     if (index == tab) {
-      if (index == 0) _scrollCatalogToTop();
+      if (index == 0 && _catalogScroll.hasClients) {
+        final position = _catalogScroll.position;
+        if (position.pixels > position.minScrollExtent + .5) {
+          _scrollCatalogToTop();
+        } else if (query.isEmpty) {
+          unawaited(_refreshCharts(manual: true));
+        }
+      }
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
@@ -291,6 +297,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     searchTimer?.cancel();
     _catalogScroll.dispose();
+    _refreshing.dispose();
+    _pull.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.handoffs?.removeListener(_incomingHandoff);
     search.dispose();
@@ -446,28 +454,48 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (selected != null && mounted) _submitSearch(selected);
   }
 
-  Future<void> _refreshCharts({bool manual = false}) async {
-    if (refreshing) {
-      if (manual) {
-        setState(
-          () => ranked = library.ranked(
-            publisher: filter.publisher,
-            refresh: true,
-          ),
-        );
-      }
-      return;
-    }
-    setState(() => refreshing = true);
+  Future<void> _refreshCharts({bool manual = false}) {
+    _manualRefresh |= manual;
+    return _refreshTask ??= _runRefresh().whenComplete(
+      () => _refreshTask = null,
+    );
+  }
+
+  Future<void> _runRefresh() async {
+    _refreshing.value = true;
     final success = await library.refreshCharts();
     if (!mounted) return;
-    setState(() {
-      refreshing = false;
-      refreshFailed = !success;
-      if (success || manual) {
+    final manual = _manualRefresh;
+    _manualRefresh = false;
+    if (success || manual) {
+      setState(() {
         ranked = library.ranked(publisher: filter.publisher, refresh: manual);
-      }
-    });
+      });
+    }
+    _refreshing.value = false;
+    if (manual && !success && tab == 0) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            TheaterNavigation.contentInset(context) + 8,
+          ),
+          content: Text(context.zh('已用本机片库刷新', '已用本機片庫重新整理')),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showDownloads() async {
+    final choice = await showDownloadLibrary(context, library.downloadCatalog);
+    if (!mounted || choice == null) return;
+    final (drama, episode) = choice;
+    await _watch(library.byId[drama.id] ?? drama, null, episode, true);
   }
 
   Future<void> _watch(
@@ -567,7 +595,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!mounted) return;
     if (_pendingHandoff != null) {
       unawaited(_playPendingHandoff());
-    } else if (tab == 0) {
+    } else if (tab == 0 || onlyFavorites) {
       // Keep the current ranking and scroll position; update progress only.
       setState(() {});
     }
@@ -685,7 +713,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       .toList(growable: false);
 
   Widget _catalog(BuildContext context, {required bool history}) {
-    final seen = <String>{};
     final screenWidth = MediaQuery.sizeOf(context).width;
     final wide = screenWidth >= 760;
     final compact = screenWidth < 360;
@@ -748,9 +775,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       context.zh('红果漫剧', '紅果漫劇'),
     ];
     final scroll = CustomScrollView(
-      key: PageStorageKey(history ? 'history' : 'catalog'),
-      controller: history ? null : _catalogScroll,
-      physics: history ? null : const AlwaysScrollableScrollPhysics(),
+      key: PageStorageKey(
+        history
+            ? 'history'
+            : onlyFavorites
+            ? 'favorites'
+            : 'catalog',
+      ),
+      controller: history || onlyFavorites ? null : _catalogScroll,
+      primary: false,
+      physics: history || onlyFavorites
+          ? null
+          : const AlwaysScrollableScrollPhysics(),
       scrollCacheExtent: const rendering.ScrollCacheExtent.pixels(150),
       slivers: [
         SliverPadding(
@@ -769,9 +805,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (!history &&
-                        screenWidth >= (onlyFavorites ? 420 : 360) &&
-                        MediaQuery.textScalerOf(context).scale(28) <= 34) ...[
+                    if (!history && !onlyFavorites) ...[
                       DecoratedBox(
                         decoration: ShapeDecoration(
                           color: colors.primaryContainer,
@@ -780,11 +814,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                           ),
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Icon(
-                            Icons.movie_filter_rounded,
-                            size: 24,
-                            color: colors.onPrimaryContainer,
+                          padding: const EdgeInsets.all(6),
+                          child: Image.asset(
+                            'assets/brand/sableen.png',
+                            width: 30,
+                            height: 30,
+                            cacheWidth: kIsWeb ? null : 96,
+                            excludeFromSemantics: true,
                           ),
                         ),
                       ),
@@ -817,64 +853,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         onPressed: _receiveHandoff,
                       ),
                     if (!history)
-                      IconButton(
-                        tooltip: refreshing
-                            ? context.zh('正在刷新榜单', '正在重新整理榜單')
-                            : refreshFailed
-                            ? context.zh('刷新推荐（使用缓存榜单）', '重新整理推薦（使用快取榜單）')
-                            : context.zh('刷新推荐', '重新整理推薦'),
-                        icon: AnimatedSwitcher(
-                          duration: TheaterMotion.duration(
-                            context,
-                            Durations.short3,
-                          ),
-                          switchInCurve: Easing.emphasizedDecelerate,
-                          switchOutCurve: Easing.emphasizedAccelerate,
-                          child: refreshing && !reduced
-                              ? const SizedBox.square(
-                                  key: ValueKey('refreshing'),
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(
-                                  Icons.refresh_rounded,
-                                  key: ValueKey('refresh'),
-                                ),
-                        ),
-                        onPressed: refreshing
-                            ? null
-                            : () => _refreshCharts(manual: true),
-                      ),
-                    if (!history)
-                      IconButton(
-                        tooltip: widget.preferences.columns == 2
-                            ? context.zh('切换为单列', '切換為單列')
-                            : context.zh('切换为双列', '切換為雙列'),
-                        icon: Icon(
-                          widget.preferences.columns == 2
-                              ? Icons.view_agenda_outlined
-                              : Icons.grid_view_rounded,
-                        ),
-                        onPressed: () => context.choosePreference(
-                          widget.preferences,
-                          'columns',
-                          widget.preferences.columns == 2 ? '1' : '2',
-                        ),
-                      ),
-                    if (!history)
                       IconButton.filledTonal(
-                        tooltip: onlyFavorites
-                            ? context.zh('退出收藏', '退出收藏')
-                            : context.zh('我的收藏', '我的收藏'),
-                        isSelected: onlyFavorites,
-                        icon: const Icon(Icons.bookmarks_outlined),
-                        selectedIcon: const Icon(Icons.bookmarks_rounded),
-                        onPressed: () {
-                          selectionFeedback();
-                          setState(() => onlyFavorites = !onlyFavorites);
-                        },
+                        tooltip: context.zh('下载', '下載'),
+                        icon: const Icon(Icons.download_rounded),
+                        onPressed: _showDownloads,
                       ),
                     if (history &&
                         (library.history.isNotEmpty || library.historyDamaged))
@@ -913,7 +895,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      if (widget.autoPlayRecommendations)
+                      if (widget.autoPlayRecommendations && !onlyFavorites)
                         FilledButton.icon(
                           style: FilledButton.styleFrom(
                             minimumSize: const Size(0, 36),
@@ -934,6 +916,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       for (final item in _Filter.values)
                         ChoiceChip(
                           chipAnimationStyle: TheaterMotion.chip(context),
+                          shape: MaterialShapeBorder(
+                            shape: filter == item
+                                ? MaterialShapes.pill
+                                : MaterialShapes.square,
+                            squash: 1,
+                          ),
                           materialTapTargetSize: MaterialTapTargetSize.padded,
                           padding: EdgeInsets.symmetric(
                             horizontal: compact
@@ -1033,8 +1021,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           sliver: history
               ? shelf([
-                  for (final p in library.history)
-                    if (seen.add(p.drama)) ?library.byId[p.drama],
+                  for (final id in library.latestByDrama.keys)
+                    ?library.byId[id],
                 ])
               : query.isNotEmpty
               ? shelf(
@@ -1058,8 +1046,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       );
                     }
                     if (!snapshot.hasData) {
-                      return const SliverToBoxAdapter(
-                        child: Center(child: CircularProgressIndicator()),
+                      return SliverToBoxAdapter(
+                        child: Center(
+                          child: ExpressiveActivity(
+                            label: context.zh('正在加载剧目', '正在載入劇目'),
+                          ),
+                        ),
                       );
                     }
                     return shelf(
@@ -1075,14 +1067,55 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ],
     );
-    if (history) return scroll;
-    return RefreshIndicator(
-      notificationPredicate: (notification) =>
-          !onlyFavorites &&
-          query.isEmpty &&
-          defaultScrollNotificationPredicate(notification),
-      onRefresh: () => _refreshCharts(manual: true),
-      child: scroll,
+    if (history || onlyFavorites) return scroll;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        RefreshIndicator.noSpinner(
+          notificationPredicate: (notification) =>
+              query.isEmpty && defaultScrollNotificationPredicate(notification),
+          onStatusChange: (status) => _pull.value = status,
+          onRefresh: () => _refreshCharts(manual: true),
+          child: scroll,
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 8,
+          child: IgnorePointer(
+            child: ListenableBuilder(
+              listenable: _refreshVisuals,
+              builder: (context, _) {
+                final pull = _pull.value;
+                if (!_refreshing.value &&
+                    pull != RefreshIndicatorStatus.armed &&
+                    pull != RefreshIndicatorStatus.snap) {
+                  return const SizedBox.shrink();
+                }
+                return Center(
+                  child: MotionIn(
+                    from: const Offset(0, -10),
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: colors.primaryContainer,
+                        shape: MaterialShapeBorder(
+                          shape: MaterialShapes.circle,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(9),
+                        child: ExpressiveActivity(
+                          label: context.zh('正在刷新剧场', '正在重新整理劇場'),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1093,74 +1126,61 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           listenable: widget.preferences,
           builder: (context, _) {
             final searchKeyboardOpen =
-                tab == 0 && MediaQuery.viewInsetsOf(context).bottom > 0;
+                (tab == 0 || onlyFavorites) &&
+                MediaQuery.viewInsetsOf(context).bottom > 0;
             final page = switch (tab) {
               0 => ListenableBuilder(
-                listenable: Listenable.merge([
-                  if (onlyFavorites) library.favorites,
-                  library.catalogChanges,
-                ]),
+                listenable: library.catalogChanges,
                 builder: (context, _) => _catalog(context, history: false),
               ),
               1 => ListenableBuilder(
                 listenable: library,
                 builder: (context, _) => _catalog(context, history: true),
               ),
-              2 => downloadsPage(
-                library.downloadCatalog,
-                (d, e) => _watch(library.byId[d.id] ?? d, null, e, true),
-                bottomInset: TheaterNavigation.contentInset(context),
+              2 => ListenableBuilder(
+                listenable: _favoriteCatalog,
+                builder: (context, _) => _catalog(context, history: false),
               ),
               _ => Settings(
                 widget.preferences,
                 bottomInset: TheaterNavigation.contentInset(context),
               ),
             };
-            final colors = Theme.of(context).colorScheme;
             return Scaffold(
-              body: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      widget.preferences.palette == Palette.amoled
-                          ? colors.surface
-                          : colors.surfaceContainerHigh,
-                      colors.surface,
-                    ],
-                    stops: const [0, .65],
-                  ),
-                ),
-                child: SafeArea(
-                  child: Stack(
-                    children: [
-                      Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 1060),
-                          child: MotionIn(
-                            key: ValueKey(tab),
-                            from: const Offset(0, 16),
-                            child: page,
-                          ),
-                        ),
-                      ),
-                      if (!searchKeyboardOpen)
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CatalogBackdrop(palette: widget.preferences.palette),
+                  SafeArea(
+                    child: Stack(
+                      children: [
                         Align(
-                          alignment: Alignment.bottomCenter,
-                          child: MotionIn(
-                            from: const Offset(0, 12),
-                            child: TheaterNavigation(
-                              mode: widget.preferences.glass,
-                              index: tab,
-                              select: _selectTab,
+                          alignment: Alignment.topCenter,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1060),
+                            child: MotionIn(
+                              destination: tab,
+                              from: const Offset(22, 8),
+                              child: page,
                             ),
                           ),
                         ),
-                    ],
+                        if (!searchKeyboardOpen)
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            child: MotionIn(
+                              from: const Offset(0, 12),
+                              child: TheaterNavigation(
+                                mode: widget.preferences.glass,
+                                index: tab,
+                                select: _selectTab,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
+                ],
               ),
             );
           },

@@ -41,7 +41,7 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   late final Future<void> _initialLink;
   String? _lastLink;
   DateTime? _lastLinkAt;
-  (Palette, ColorScheme?, ColorScheme?)? _themeInputs;
+  (Palette, AppTypography, ColorScheme?, ColorScheme?)? _themeInputs;
   late (ThemeData, ThemeData) _themes;
   bool ready = false, failed = false, bridge = false;
 
@@ -139,11 +139,21 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   }
 
   (ThemeData, ThemeData) _appThemes(ColorScheme? light, ColorScheme? dark) {
-    final inputs = (prefs.palette, light, dark);
+    final inputs = (prefs.palette, prefs.typography, light, dark);
     if (_themeInputs != inputs) {
       _themes = (
-        theaterTheme(Brightness.light, light, prefs.palette),
-        theaterTheme(Brightness.dark, dark, prefs.palette),
+        theaterTheme(
+          Brightness.light,
+          light,
+          prefs.palette,
+          typography: prefs.typography,
+        ),
+        theaterTheme(
+          Brightness.dark,
+          dark,
+          prefs.palette,
+          typography: prefs.typography,
+        ),
       );
       _themeInputs = inputs;
     }
@@ -159,16 +169,11 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
         return MaterialApp(
           title: 'Sableen',
           debugShowCheckedModeBanner: false,
-          supportedLocales: const [hans, hant],
+          supportedLocales: appLocales,
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          locale: switch (prefs.language) {
-            'Hans' => hans,
-            'Hant' => hant,
-            _ => null,
-          },
-          localeListResolutionCallback: (locales, _) => chineseLocale(
-            locales?.where((l) => l.languageCode == 'zh').firstOrNull,
-          ),
+          locale: prefs.language.locale,
+          localeListResolutionCallback: (locales, _) =>
+              resolveAppLocale(locales),
           theme: theme,
           darkTheme: darkTheme,
           themeMode: prefs.palette == Palette.amoled
@@ -194,7 +199,13 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
                             _load();
                           },
                           icon: const Icon(Icons.refresh_rounded),
-                          label: Text(context.zh('初始化失败，重试', '初始化失敗，重試')),
+                          label: Text(
+                            context.tr(
+                              '初始化失败，重试',
+                              '初始化失敗，重試',
+                              'Startup failed. Try again.',
+                            ),
+                          ),
                         ),
                       ),
                     );

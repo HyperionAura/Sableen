@@ -35,7 +35,7 @@ class PlaybackMenu<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = context.zh('更多播放设置', '更多播放設定');
+    final label = context.tr('更多播放设置', '更多播放設定', 'More playback settings');
     const icon = Icon(Icons.more_horiz_rounded);
     if (rotated) {
       return playerActionButton(
@@ -248,7 +248,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
       ],
     );
 
-    final episodeLabel = context.zh('选集', '選集');
+    final episodeLabel = context.tr('选集', '選集', 'Episodes');
     Widget picker({bool expanded = false}) => Tooltip(
       message: episodeLabel,
       child: FilledButton.tonal(
@@ -419,7 +419,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                             openCatalog == null
                                 ? widget.back
                                 : headerAction(
-                                    context.zh('剧场', '劇場'),
+                                    context.tr('剧场', '劇場', 'Theater'),
                                     Icons.arrow_back_rounded,
                                     openCatalog,
                                   ),
@@ -431,7 +431,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                             id: _PlaybackSlot.recommendation,
                             child: _move(
                               headerAction(
-                                context.zh('换一部', '換一部'),
+                                context.tr('换一部', '換一部', 'Play another series'),
                                 Icons.keyboard_double_arrow_up_rounded,
                                 onNext,
                               ),
@@ -481,7 +481,13 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                                   Icons.screen_rotation_outlined,
                                   size: 18,
                                 ),
-                                label: Text(context.zh('横屏观看', '橫向觀看')),
+                                label: Text(
+                                  context.tr(
+                                    '横屏观看',
+                                    '橫向觀看',
+                                    'Watch in landscape',
+                                  ),
+                                ),
                               ),
                               6,
                             ),

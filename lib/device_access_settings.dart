@@ -87,7 +87,15 @@ class _DeviceAccessSettingsState extends State<DeviceAccessSettings> {
     }
     if (mounted && !opened) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.zh('无法打开系统设置', '無法開啟系統設定'))),
+        SnackBar(
+          content: Text(
+            context.tr(
+              '无法打开系统设置',
+              '無法開啟系統設定',
+              'Could not open system settings',
+            ),
+          ),
+        ),
       );
     }
   }
@@ -102,18 +110,34 @@ class _DeviceAccessSettingsState extends State<DeviceAccessSettings> {
           if (access?.supported == true) ...[
             SwitchListTile(
               secondary: const Icon(Icons.picture_in_picture_alt_outlined),
-              title: Text(context.zh('显示小窗播放入口', '顯示小窗播放入口')),
+              title: Text(
+                context.tr(
+                  '显示小窗播放入口',
+                  '顯示小窗播放入口',
+                  'Show picture-in-picture controls',
+                ),
+              ),
               value: widget.allowSmallWindow,
               onChanged: _saving ? null : _changeSmallWindow,
             ),
             const Divider(height: 1, indent: 56, endIndent: 16),
             ListTile(
               leading: const Icon(Icons.settings_overscan_outlined),
-              title: Text(context.zh('系统画中画授权', '系統子母畫面授權')),
+              title: Text(
+                context.tr(
+                  '系统画中画授权',
+                  '系統子母畫面授權',
+                  'Picture-in-picture permission',
+                ),
+              ),
               subtitle: Text(switch (access?.allowed) {
-                true => context.zh('已允许', '已允許'),
-                false => context.zh('未允许', '未允許'),
-                null => context.zh('在系统设置中查看', '在系統設定中查看'),
+                true => context.tr('已允许', '已允許', 'Allowed'),
+                false => context.tr('未允许', '未允許', 'Denied'),
+                null => context.tr(
+                  '在系统设置中查看',
+                  '在系統設定中查看',
+                  'Open system settings',
+                ),
               }),
               trailing: const Icon(Icons.open_in_new_rounded),
               onTap: () => _openSettings(pictureInPicture: true),
@@ -122,8 +146,14 @@ class _DeviceAccessSettingsState extends State<DeviceAccessSettings> {
           ],
           ListTile(
             leading: const Icon(Icons.admin_panel_settings_outlined),
-            title: Text(context.zh('系统应用权限', '系統 App 權限')),
-            subtitle: Text(context.zh('查看并管理此应用可用的权限', '查看並管理此 App 可用的權限')),
+            title: Text(context.tr('系统应用权限', '系統 App 權限', 'App permissions')),
+            subtitle: Text(
+              context.tr(
+                '查看并管理此应用可用的权限',
+                '查看並管理此 App 可用的權限',
+                'View and manage permissions for this app',
+              ),
+            ),
             trailing: const Icon(Icons.open_in_new_rounded),
             onTap: _openSettings,
           ),

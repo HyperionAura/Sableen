@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/rendering.dart'
+    show RenderParagraph, RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -95,7 +96,7 @@ class _DiscoveryApi extends Fake implements RustLibApi {
       PublicTitle(
         id: '7692348059732151321',
         title: '我只想当纨绔，却成一代权臣',
-        tags: ['古装', '权谋'],
+        tags: ['古装', '权谋', '逆袭'],
         cover: null,
         description: '权谋逆袭',
         episodeCount: 488,
@@ -153,6 +154,15 @@ class _DiscoveryApi extends Fake implements RustLibApi {
 }
 
 void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    final dispatcher = binding.platformDispatcher;
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+  });
+
   testWidgets(
     'Cold start paints playback preparation before an empty catalog',
     (tester) async {
@@ -360,7 +370,7 @@ void main() {
       expect(api.rankings.length, rankings);
       expect(catalogPosition().pixels, 0);
 
-      final channel = find.widgetWithText(ChoiceChip, '红果短剧');
+      final channel = find.widgetWithText(TextButton, '红果短剧');
       await tester.ensureVisible(channel);
       await tester.tap(channel);
       await tester.pumpAndSettle();
@@ -373,7 +383,10 @@ void main() {
       await tester.tap(catalog);
       await tester.pumpAndSettle();
       expect(search, findsOneWidget);
-      expect(tester.widget<ChoiceChip>(channel).selected, isTrue);
+      expect(
+        tester.widget<TextButton>(channel).statesController?.value,
+        contains(WidgetState.selected),
+      );
       await tester.enterText(search, '剧目 17');
       await tester.pumpAndSettle();
       expect(
@@ -1022,7 +1035,10 @@ void main() {
     tester,
   ) async {
     final disk = _Disk();
-    final library = Library(disk);
+    final library = Library(
+      disk,
+      appSearch: (_) => api.crateApiDiscoveryDecodePublicSearch(json: '{}'),
+    );
     const drama = Drama(
       id: 's',
       title: '第一部剧',
@@ -1053,9 +1069,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '猜你喜歡'))
-          .selected,
-      isTrue,
+          .widget<TextButton>(find.widgetWithText(TextButton, '猜你喜歡'))
+          .statesController
+          ?.value,
+      contains(WidgetState.selected),
     );
     await tester.tap(find.byTooltip('收藏劇目').first);
     await tester.pumpAndSettle();
@@ -1066,10 +1083,11 @@ void main() {
     await tester.pumpAndSettle();
     final editor = tester.state<EditableTextState>(find.byType(EditableText));
     await tester.enterText(find.byType(SearchBar), 'ADVENTURE');
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(find.text(drama.title), findsOneWidget);
     expect(find.text(comic.title), findsNothing);
-    await tester.tap(find.widgetWithText(ChoiceChip, '紅果漫劇'));
+    await tester.tap(find.widgetWithText(TextButton, '紅果漫劇'));
     await tester.pumpAndSettle();
     expect(
       tester.state<EditableTextState>(find.byType(EditableText)),
@@ -1104,14 +1122,14 @@ void main() {
           .titles
           .map((title) => title.id)
           .toList();
-      expect(find.byType(ChoiceChip), findsNWidgets(3));
+      expect(find.bySubtype<SegmentedButton>(), findsOneWidget);
       expect(find.text('全部'), findsNothing);
       for (final (label, publisher) in [
         ('猜你喜欢', null),
         ('红果短剧', Publisher.hongguo),
         ('红果漫剧', Publisher.comic),
       ]) {
-        await tester.tap(find.widgetWithText(ChoiceChip, label));
+        await tester.tap(find.widgetWithText(TextButton, label));
         await tester.pumpAndSettle();
         final first = order();
         expect(
@@ -1157,12 +1175,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.longPress(find.text(title.title));
+    final card = find.byKey(ValueKey(title.id));
+    await tester.longPress(
+      find.descendant(of: card, matching: find.byType(InkWell)).first,
+    );
     await tester.pumpAndSettle();
     expect(api.searchQuery, '${title.title}:1');
     final sheet = find.byType(BottomSheet);
     expect(sheet, findsOneWidget);
-    for (final label in ['剧情简介', '古装', '权谋', '权谋逆袭']) {
+    for (final label in ['剧情简介', '古装', '权谋', '逆袭', '488 集', '权谋逆袭']) {
       expect(
         find.descendant(of: sheet, matching: find.text(label)),
         findsOneWidget,
@@ -1236,7 +1257,10 @@ void main() {
     tester,
   ) async {
     final disk = _Disk();
-    final library = Library(disk);
+    final library = Library(
+      disk,
+      appSearch: (_) => api.crateApiDiscoveryDecodePublicSearch(json: '{}'),
+    );
     await tester.pumpWidget(
       MaterialApp(
         home: Home(library: library, preferences: Preferences(disk)),
@@ -1500,15 +1524,19 @@ void main() {
         await tester.tap(find.text('導覽列材質'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('高斯模糊'));
+        await tester.pump();
+        await tester.tap(find.text('套用'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('劇場佈局'));
         await tester.pumpAndSettle();
         await tester.tap(
           find.descendant(
-            of: find.byType(SimpleDialog),
+            of: find.byType(AlertDialog),
             matching: find.text('一列'),
           ),
         );
+        await tester.pump();
+        await tester.tap(find.text('套用'));
         await tester.pumpAndSettle();
         final restored = Preferences(disk);
         await restored.restore();
@@ -1516,6 +1544,76 @@ void main() {
         expect(restored.columns, 1);
         expect(tester.takeException(), isNull);
       }
+    },
+  );
+
+  testWidgets(
+    'Recommendation and channel labels stay in one row on compact screens',
+    (tester) async {
+      final disk = _Disk();
+      final library = _StartupLibrary(disk);
+      final preferences = Preferences(disk);
+      addTearDown(library.dispose);
+      addTearDown(preferences.dispose);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.devicePixelRatio = 1;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+      final labels = ['播放推荐', '猜你喜欢', '红果短剧', '红果漫剧'].map(find.text).toList();
+      for (final (width, textScale) in [
+        (320.0, 1.0),
+        (360.0, 1.0),
+        (369.0, 1.0),
+        (320.0, 2.0),
+      ]) {
+        tester.view.physicalSize = Size(width, 760);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theaterTheme(Brightness.light, null, Palette.monet),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(textScale)),
+              child: child!,
+            ),
+            home: Home(
+              library: library,
+              preferences: preferences,
+              autoPlayRecommendations: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final rowCenter = tester.getCenter(labels.first).dy;
+        var right = 0.0;
+        for (final label in labels) {
+          final bounds = tester.getRect(label);
+          final paragraph = tester.renderObject<RenderParagraph>(label);
+          expect(bounds.left, greaterThanOrEqualTo(right));
+          expect(bounds.center.dy, closeTo(rowCenter, 1));
+          expect(
+            paragraph.getMaxIntrinsicWidth(double.infinity),
+            lessThanOrEqualTo(bounds.width + 1),
+          );
+          expect(paragraph.didExceedMaxLines, isFalse);
+          right = bounds.right;
+        }
+        if (textScale == 1) expect(right, lessThanOrEqualTo(width - 16));
+        expect(tester.takeException(), isNull);
+      }
+
+      final row = find.ancestor(
+        of: labels.first,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is SingleChildScrollView &&
+              widget.scrollDirection == Axis.horizontal,
+        ),
+      );
+      await tester.drag(row, const Offset(-350, 0));
+      await tester.pumpAndSettle();
+      expect(labels.last.hitTestable(), findsOneWidget);
     },
   );
 
@@ -1557,5 +1655,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('剧场布局'), findsOneWidget);
+  });
+
+  testWidgets('Language and system font selections apply and survive restart', (
+    tester,
+  ) async {
+    final disk = _Disk()..values['language'] = 'Hans';
+    final prefs = Preferences(disk);
+    await prefs.restore();
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: prefs,
+        builder: (context, _) => MaterialApp(
+          supportedLocales: appLocales,
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          locale: prefs.language.locale,
+          theme: theaterTheme(
+            Brightness.light,
+            null,
+            Palette.monet,
+            typography: prefs.typography,
+          ),
+          home: Settings(prefs, bottomInset: 24),
+        ),
+      ),
+    );
+    await tester.tap(find.text('界面语言'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('English'));
+    await tester.pump();
+    await tester.tap(find.text('应用'));
+    await tester.pumpAndSettle();
+    expect(find.text('Interface language'), findsOneWidget);
+
+    await tester.tap(find.text('Interface font'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('System font'));
+    await tester.pump();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+    expect(find.text('System font'), findsOneWidget);
+
+    final restored = Preferences(disk);
+    await restored.restore();
+    expect(restored.language, AppLanguage.english);
+    expect(restored.typography, AppTypography.system);
+    expect(tester.takeException(), isNull);
   });
 }

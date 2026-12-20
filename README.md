@@ -62,6 +62,8 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端，支持游客浏览
 
 播放控件和切集手势使用弹簧过渡。海报在剧场与播放器之间沿弧线衔接，常规切集和切档复用视频表面。界面遵循系统减少动态效果设置，Android 支持预测式返回。[布局与渲染实现](docs/development.md#搜索与播放布局) · [Android 真机测量](docs/development.md#android-真机测量)
 
+设置中的「界面语言」支持跟随系统、简体中文、繁體中文和 English。内置字体使用 HarmonyOS Sans 显示汉字，使用 Google Sans 显示拉丁字母和数字。可以切换到系统字体。剧名、题材和简介按片方提供的原文显示。
+
 ## 安装
 
 从发行页获取适用的平台安装包。正式发行附件包含 SHA-256 校验文件，Android APK 使用发布证书签名。[发行版本](https://github.com/blueokanna/Sableen/releases)

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'design.dart';
 import 'episode_media.dart';
 import 'library.dart';
+import 'playback_labels.dart';
 import 'src/rust/api/library.dart';
 
 class CatalogResume extends StatelessWidget {
@@ -85,13 +86,13 @@ class CatalogResume extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        context.zh('继续观看', '繼續觀看'),
+                        context.tr('继续观看', '繼續觀看', 'Continue watching'),
                         style: theme.textTheme.labelLarge?.copyWith(
                           color: colors.onPrimaryContainer,
                         ),
                       ),
                       Text(
-                        '${current.title.title} · ${current.episode.title}',
+                        '${current.title.title} · ${episodeDisplayTitle(context, current.episode.title)}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleMedium?.copyWith(

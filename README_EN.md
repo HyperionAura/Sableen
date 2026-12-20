@@ -4,6 +4,8 @@
 
 Sableen is an independent, cross-platform client for browsing, searching and playing Chinese short dramas and animated series as a guest. Flutter provides the interface and playback controls. Rust handles public charts and keyword lookup, recommendations, catalog validation and media verification. Progress, favorites, recent searches and preferences are stored on the device.
 
+The interface supports Simplified Chinese, Traditional Chinese, English and the system language setting. The bundled typography uses HarmonyOS Sans for Han characters and Google Sans for Latin letters and numbers. Settings also offers the platform font. Titles, genres and synopses appear as published.
+
 <p align="center"><img src="docs/screenshots/windows-theater.webp" alt="Windows catalog with three recommendation channels, search and a two-column shelf" width="960"></p>
 
 ## Screenshots

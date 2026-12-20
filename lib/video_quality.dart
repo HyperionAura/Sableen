@@ -138,13 +138,21 @@ class QualityPicker extends StatelessWidget {
       children: [
         ListTile(
           title: Text(
-            context.zh('清晰度', '畫質'),
+            context.tr('清晰度', '畫質', 'Video quality'),
             style: theme.textTheme.titleLarge,
           ),
           subtitle: Text(
             choices.length < 2
-                ? context.zh('本集仅提供 $current', '本集僅提供 $current')
-                : context.zh('正在播放 $current', '正在播放 $current'),
+                ? context.tr(
+                    '本集仅提供 $current',
+                    '本集僅提供 $current',
+                    'Only $current is available for this episode',
+                  )
+                : context.tr(
+                    '正在播放 $current',
+                    '正在播放 $current',
+                    'Playing at $current',
+                  ),
           ),
         ),
         if (choices.length > 1)

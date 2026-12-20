@@ -23,7 +23,7 @@ Future<bool?> showDramaDetails({
     poster: poster,
     category: category,
     canPlay: canPlay,
-    loadSynopsis: () => library.synopsisFor(drama),
+    library: library,
   ),
 );
 
@@ -33,30 +33,39 @@ class _DramaDetails extends StatefulWidget {
     required this.poster,
     required this.category,
     required this.canPlay,
-    required this.loadSynopsis,
+    required this.library,
   });
 
   final Drama drama;
   final ImageProvider poster;
   final String category;
   final bool canPlay;
-  final Future<String?> Function() loadSynopsis;
+  final Library library;
 
   @override
   State<_DramaDetails> createState() => _DramaDetailsState();
 }
 
 class _DramaDetailsState extends State<_DramaDetails> {
-  late Future<String?> _synopsis = widget.loadSynopsis();
+  late Future<DramaDetailsData> _details = widget.library.detailsFor(
+    widget.drama,
+  );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      FutureBuilder(future: _details, builder: _buildContent);
+
+  Widget _buildContent(
+    BuildContext context,
+    AsyncSnapshot<DramaDetailsData> snapshot,
+  ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final tags = {
-      for (final tag in widget.drama.tags)
-        if (tag.trim().isNotEmpty) tag.trim(),
-    };
+    final details =
+        snapshot.data ?? widget.library.localDetailsFor(widget.drama);
+    final count = details.episodeCount;
+    final season = widget.drama.seasonNumber;
+    final synopsis = details.synopsis;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       child: Column(
@@ -64,19 +73,14 @@ class _DramaDetailsState extends State<_DramaDetails> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Material(
-            color: colors.secondaryContainer,
-            borderRadius: const BorderRadiusDirectional.only(
-              topStart: TheaterCorners.extraLarge,
-              topEnd: TheaterCorners.extraLarge,
-              bottomStart: TheaterCorners.large,
-              bottomEnd: TheaterCorners.extraLarge,
-            ),
+            color: colors.surfaceContainerHigh,
+            borderRadius: TheaterCorners.panel,
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(
                 children: [
                   ClipRRect(
-                    borderRadius: TheaterCorners.panel,
+                    borderRadius: BorderRadius.circular(12),
                     child: Image(
                       image: widget.poster,
                       width: 64,
@@ -88,7 +92,7 @@ class _DramaDetailsState extends State<_DramaDetails> {
                         height: 92,
                         child: Icon(
                           Icons.movie_outlined,
-                          color: colors.onSecondaryContainer,
+                          color: colors.onSurfaceVariant,
                         ),
                       ),
                     ),
@@ -98,21 +102,42 @@ class _DramaDetailsState extends State<_DramaDetails> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          widget.category,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colors.onSecondaryContainer,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
                         Semantics(
                           header: true,
                           child: Text(
                             widget.drama.title,
                             style: theme.textTheme.titleLarge?.copyWith(
-                              color: colors.onSecondaryContainer,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w600,
                             ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        DefaultTextStyle.merge(
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 4,
+                            children: [
+                              Text(widget.category),
+                              if (season != null)
+                                Text(
+                                  context.tr(
+                                    '第 $season 季',
+                                    '第 $season 季',
+                                    'Season $season',
+                                  ),
+                                ),
+                              if (count != null && count > 0)
+                                Text(
+                                  context.tr(
+                                    '$count 集',
+                                    '$count 集',
+                                    'Episodes: $count',
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ],
@@ -122,82 +147,72 @@ class _DramaDetailsState extends State<_DramaDetails> {
               ),
             ),
           ),
-          if (tags.isNotEmpty) ...[
-            const SizedBox(height: 14),
+          if (details.tags.isNotEmpty) ...[
+            const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final tag in tags)
-                  DecoratedBox(
-                    decoration: ShapeDecoration(
-                      color: colors.tertiaryContainer,
-                      shape: MaterialShapeBorder(
-                        shape: MaterialShapes.pill,
-                        squash: 1,
+                for (final tag in details.tags)
+                  Semantics(
+                    label: tag,
+                    excludeSemantics: true,
+                    child: Chip(
+                      label: Text(tag),
+                      labelStyle: theme.textTheme.labelMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
                       ),
-                    ),
-                    child: Padding(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 7,
+                        horizontal: 6,
+                        vertical: 4,
                       ),
-                      child: Text(
-                        tag,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: colors.onTertiaryContainer,
-                        ),
-                      ),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                   ),
               ],
             ),
           ],
           const SizedBox(height: 18),
-          Wrap(
-            spacing: 10,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                context.zh('剧情简介', '劇情簡介'),
-                style: theme.textTheme.titleMedium,
-              ),
-              Text(
-                context.zh('片方资料', '片方資料'),
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ],
+          Semantics(
+            header: true,
+            child: Text(
+              context.tr('剧情简介', '劇情簡介', 'Synopsis'),
+              style: theme.textTheme.titleMedium,
+            ),
           ),
           const SizedBox(height: 8),
-          FutureBuilder<String?>(
-            future: _synopsis,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return ExpressiveActivity(
-                  label: context.zh('正在加载简介', '正在載入簡介'),
-                );
-              }
-              if (snapshot.hasError) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(context.zh('暂时无法加载简介', '暫時無法載入簡介')),
-                    TextButton(
-                      onPressed: () =>
-                          setState(() => _synopsis = widget.loadSynopsis()),
-                      child: Text(context.zh('重试', '重試')),
-                    ),
-                  ],
-                );
-              }
-              return SelectableText(
-                snapshot.data ?? context.zh('片方暂未提供简介。', '片方暫未提供簡介。'),
+          if (synopsis != null)
+            SelectionArea(
+              child: Text(
+                synopsis,
                 style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-              );
-            },
-          ),
+              ),
+            )
+          else if (snapshot.connectionState != ConnectionState.done)
+            ExpressiveActivity(
+              label: context.tr('正在加载简介', '正在載入簡介', 'Loading synopsis'),
+            )
+          else if (snapshot.hasError) ...[
+            Text(
+              context.tr('暂时无法加载简介', '暫時無法載入簡介', 'Could not load the synopsis'),
+            ),
+            TextButton(
+              onPressed: () => setState(
+                () => _details = widget.library.detailsFor(widget.drama),
+              ),
+              child: Text(context.tr('重试', '重試', 'Retry')),
+            ),
+          ] else
+            Text(
+              context.tr(
+                '片方暂未提供简介。',
+                '片方暫未提供簡介。',
+                'The publisher has not provided a synopsis.',
+              ),
+            ),
           const SizedBox(height: 16),
           Align(
             alignment: AlignmentDirectional.centerEnd,
@@ -206,13 +221,13 @@ class _DramaDetailsState extends State<_DramaDetails> {
               children: [
                 TextButton(
                   onPressed: () => Navigator.pop(context, false),
-                  child: Text(context.zh('关闭', '關閉')),
+                  child: Text(context.tr('关闭', '關閉', 'Close')),
                 ),
                 if (widget.canPlay)
                   FilledButton.icon(
                     onPressed: () => Navigator.pop(context, true),
                     icon: const Icon(Icons.play_arrow_rounded),
-                    label: Text(context.zh('打开剧目', '開啟劇目')),
+                    label: Text(context.tr('打开剧目', '開啟劇目', 'Open series')),
                   ),
               ],
             ),

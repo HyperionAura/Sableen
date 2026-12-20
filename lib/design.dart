@@ -12,8 +12,12 @@ enum Glass { solid, blur, liquid, aero }
 
 enum Palette { dynamic, monet, amoled }
 
+enum AppTypography { bundled, system }
+
 const hans = Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans');
 const hant = Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant');
+const english = Locale('en');
+const appLocales = [hans, hant, english];
 
 // Material 3 Expressive corner sizes for cards, grouped rows and sheets.
 abstract final class TheaterCorners {
@@ -24,19 +28,25 @@ abstract final class TheaterCorners {
   static const panel = BorderRadius.all(largeIncreased);
 }
 
-Locale chineseLocale(Locale? locale) {
-  if (locale?.languageCode != 'zh') return hans;
-  if (locale?.scriptCode != null) {
-    return locale!.scriptCode == 'Hant' ? hant : hans;
+Locale resolveAppLocale(List<Locale>? preferred) {
+  for (final locale in preferred ?? const <Locale>[]) {
+    if (locale.languageCode == 'en') return english;
+    if (locale.languageCode != 'zh') continue;
+    return switch (locale.scriptCode) {
+      'Hant' => hant,
+      'Hans' => hans,
+      _ => const {'TW', 'HK', 'MO'}.contains(locale.countryCode) ? hant : hans,
+    };
   }
-  return {'TW', 'HK', 'MO'}.contains(locale?.countryCode) ? hant : hans;
+  return hans;
 }
 
-extension ChineseText on BuildContext {
-  String zh(String simplified, String traditional) =>
-      Localizations.localeOf(this).scriptCode == 'Hant'
-      ? traditional
-      : simplified;
+extension AppText on BuildContext {
+  String tr(String simplified, String traditional, String english) {
+    final locale = Localizations.localeOf(this);
+    if (locale.scriptCode == 'Hant') return traditional;
+    return locale == const Locale('en') ? english : simplified;
+  }
 }
 
 // Photos and video need light content over a dark scrim in either theme.
@@ -105,6 +115,7 @@ ThemeData theaterTheme(
   ColorScheme? system,
   Palette mode, {
   Color? seed,
+  AppTypography typography = AppTypography.bundled,
 }) {
   final generated = ColorScheme.fromSeed(
     seedColor: seed ?? system?.primary ?? const Color(0xffa74055),
@@ -125,8 +136,12 @@ ThemeData theaterTheme(
     useMaterial3: true,
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surface,
-    fontFamily: 'GoogleSans',
-    fontFamilyFallback: const ['HarmonyOSSans'],
+    // Google Sans covers Latin and digits. Han glyphs resolve through the
+    // HarmonyOS family, followed by Flutter's platform font fallback.
+    fontFamily: typography == AppTypography.bundled ? 'GoogleSans' : null,
+    fontFamilyFallback: typography == AppTypography.bundled
+        ? const ['HarmonyOSSans']
+        : null,
     visualDensity: VisualDensity.standard,
     splashFactory: InkSparkle.splashFactory,
     pageTransitionsTheme: PageTransitionsTheme(
@@ -174,8 +189,8 @@ ThemeData theaterTheme(
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
-        shape: WidgetStatePropertyAll(rounded),
-        side: WidgetStatePropertyAll(BorderSide(color: scheme.outline)),
+        shape: const WidgetStatePropertyAll(StadiumBorder()),
+        side: WidgetStatePropertyAll(BorderSide(color: scheme.outlineVariant)),
         foregroundColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
               ? scheme.onSecondaryContainer
@@ -187,7 +202,7 @@ ThemeData theaterTheme(
               : scheme.surfaceContainerLow,
         ),
         textStyle: const WidgetStatePropertyAll(
-          TextStyle(fontWeight: FontWeight.w600),
+          TextStyle(fontWeight: FontWeight.w500),
         ),
       ),
     ),

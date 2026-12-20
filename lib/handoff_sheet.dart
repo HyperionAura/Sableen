@@ -158,7 +158,11 @@ class _HandoffShareState extends State<_HandoffShare>
     } on PlatformException {
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text(context.zh('无法访问剪贴板', '無法存取剪貼簿'))),
+        SnackBar(
+          content: Text(
+            context.tr('无法访问剪贴板', '無法存取剪貼簿', 'Could not access the clipboard'),
+          ),
+        ),
       );
     }
   }
@@ -170,8 +174,8 @@ class _HandoffShareState extends State<_HandoffShare>
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
       children: [
         _HandoffHeading(
-          title: context.zh('分享续看进度', '分享續看進度'),
-          action: context.zh('接收', '接收'),
+          title: context.tr('分享续看进度', '分享續看進度', 'Share playback progress'),
+          action: context.tr('接收', '接收', 'Receive'),
           onAction: widget.onReceive,
         ),
         const SizedBox(height: 12),
@@ -201,12 +205,20 @@ class _HandoffShareState extends State<_HandoffShare>
                   size: (constraints.maxWidth - 80).clamp(1.0, 220.0),
                   padding: const EdgeInsets.all(20),
                   backgroundColor: Colors.white,
-                  semanticsLabel: context.zh('续看二维码', '續看 QR Code'),
+                  semanticsLabel: context.tr(
+                    '续看二维码',
+                    '續看 QR Code',
+                    'Playback QR code',
+                  ),
                 ),
               ),
               const SizedBox(height: 10),
               Text(
-                context.zh('用另一台设备的 Sableen 扫码', '用另一台裝置的 Sableen 掃碼'),
+                context.tr(
+                  '用另一台设备的 Sableen 扫码',
+                  '用另一台裝置的 Sableen 掃碼',
+                  'Scan with Sableen on another device',
+                ),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -221,7 +233,9 @@ class _HandoffShareState extends State<_HandoffShare>
             OutlinedButton.icon(
               icon: Icon(_copied ? Icons.check_rounded : Icons.link_rounded),
               label: Text(
-                _copied ? context.zh('已复制', '已複製') : context.zh('复制链接', '複製連結'),
+                _copied
+                    ? context.tr('已复制', '已複製', 'Copied')
+                    : context.tr('复制链接', '複製連結', 'Copy link'),
               ),
               onPressed: _copy,
             ),
@@ -229,7 +243,9 @@ class _HandoffShareState extends State<_HandoffShare>
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.nfc_rounded),
                 label: Text(
-                  _sending ? context.zh('停止碰一碰', '停止碰一碰') : 'NFC 碰一碰',
+                  _sending
+                      ? context.tr('停止碰一碰', '停止碰一碰', 'Stop sharing via NFC')
+                      : context.tr('NFC 碰一碰', 'NFC 碰一碰', 'Share via NFC'),
                 ),
                 onPressed: _starting
                     ? null
@@ -243,14 +259,21 @@ class _HandoffShareState extends State<_HandoffShare>
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              context.zh(
+              context.tr(
                 '在接收设备选择 NFC 接收，再将两台设备的背面靠近。',
                 '在接收裝置選擇 NFC 接收，再將兩台裝置的背面靠近。',
+                'Select Receive via NFC on the other device, then bring the backs of the devices together.',
               ),
             ),
           ),
         if (_nfcFailed)
-          Text(context.zh('无法启动 NFC，可用二维码续看。', '無法啟動 NFC，可用 QR Code 續看。')),
+          Text(
+            context.tr(
+              '无法启动 NFC，可用二维码续看。',
+              '無法啟動 NFC，可用 QR Code 續看。',
+              'Could not start NFC. Scan the QR code to continue.',
+            ),
+          ),
       ],
     ),
   );
@@ -360,7 +383,13 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
       if (code.format == BarcodeFormat.qrCode && _accept(code.rawValue)) return;
     }
     if (capture.barcodes.isNotEmpty) {
-      _showError(context.zh('此二维码没有有效的续看记录。', '此 QR Code 沒有有效的續看紀錄。'));
+      _showError(
+        context.tr(
+          '此二维码没有有效的续看记录。',
+          '此 QR Code 沒有有效的續看紀錄。',
+          'This QR code has no valid playback position.',
+        ),
+      );
     }
   }
 
@@ -373,16 +402,32 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
         _linkInput.text = raw;
       }
       if (!_accept(raw)) {
-        _showError(context.zh('剪贴板中没有有效的续看链接。', '剪貼簿中沒有有效的續看連結。'));
+        _showError(
+          context.tr(
+            '剪贴板中没有有效的续看链接。',
+            '剪貼簿中沒有有效的續看連結。',
+            'The clipboard has no valid playback link.',
+          ),
+        );
       }
     } on PlatformException {
-      if (mounted) _showError(context.zh('无法读取剪贴板。', '無法讀取剪貼簿。'));
+      if (mounted) {
+        _showError(
+          context.tr('无法读取剪贴板。', '無法讀取剪貼簿。', 'Could not read the clipboard.'),
+        );
+      }
     }
   }
 
   void _openLink(String raw) {
     if (!_accept(raw)) {
-      _showError(context.zh('这个链接无法用于续看。', '這個連結無法用於續看。'));
+      _showError(
+        context.tr(
+          '这个链接无法用于续看。',
+          '這個連結無法用於續看。',
+          'Could not resume playback from this link.',
+        ),
+      );
     }
   }
 
@@ -393,7 +438,13 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
     if (!mounted || _accepted || revision != _receiveRevision) return;
     if (!_accept(payload)) {
       _selectMode(_ReceiveMode.choose);
-      _showError(context.zh('未收到续看记录，请靠近后重试。', '未收到續看紀錄，請靠近後重試。'));
+      _showError(
+        context.tr(
+          '未收到续看记录，请靠近后重试。',
+          '未收到續看紀錄，請靠近後重試。',
+          'No playback position received. Bring the devices closer and try again.',
+        ),
+      );
     }
   }
 
@@ -424,8 +475,16 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
             padding: const EdgeInsets.all(16),
             child: Text(
               error.errorCode == MobileScannerErrorCode.permissionDenied
-                  ? context.zh('请允许相机访问，或改用续看链接。', '請允許相機存取，或改用續看連結。')
-                  : context.zh('无法打开相机，请改用续看链接。', '無法開啟相機，請改用續看連結。'),
+                  ? context.tr(
+                      '请允许相机访问，或改用续看链接。',
+                      '請允許相機存取，或改用續看連結。',
+                      'Allow camera access or use a playback link.',
+                    )
+                  : context.tr(
+                      '无法打开相机，请改用续看链接。',
+                      '無法開啟相機，請改用續看連結。',
+                      'Could not open the camera. Use a playback link instead.',
+                    ),
               textAlign: TextAlign.center,
             ),
           ),
@@ -447,8 +506,8 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
     padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
     children: [
       _HandoffHeading(
-        title: context.zh('接收续看进度', '接收續看進度'),
-        action: context.zh('分享', '分享'),
+        title: context.tr('接收续看进度', '接收續看進度', 'Receive playback progress'),
+        action: context.tr('分享', '分享', 'Share'),
         onAction: widget.onShare,
       ),
       const SizedBox(height: 12),
@@ -457,7 +516,7 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
         const SizedBox(height: 8),
         TextButton(
           onPressed: () => _selectMode(_ReceiveMode.choose),
-          child: Text(context.zh('其他接收方式', '其他接收方式')),
+          child: Text(context.tr('其他接收方式', '其他接收方式', 'Other ways to receive')),
         ),
       ] else if (_mode == _ReceiveMode.nfc) ...[
         _HandoffCard(
@@ -467,12 +526,18 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
               const SizedBox(height: 8),
               Semantics(
                 liveRegion: true,
-                child: Text(context.zh('将两台设备的背面靠近', '將兩台裝置的背面靠近')),
+                child: Text(
+                  context.tr(
+                    '将两台设备的背面靠近',
+                    '將兩台裝置的背面靠近',
+                    'Bring the backs of both devices together',
+                  ),
+                ),
               ),
               const SizedBox(height: 8),
               TextButton(
                 onPressed: () => _selectMode(_ReceiveMode.choose),
-                child: Text(context.zh('取消接收', '取消接收')),
+                child: Text(context.tr('取消接收', '取消接收', 'Cancel receiving')),
               ),
             ],
           ),
@@ -486,7 +551,7 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
           enableSuggestions: false,
           inputFormatters: [LengthLimitingTextInputFormatter(2048)],
           decoration: InputDecoration(
-            labelText: context.zh('续看链接', '續看連結'),
+            labelText: context.tr('续看链接', '續看連結', 'Playback link'),
             prefixIcon: const Icon(Icons.link_rounded),
             border: const OutlineInputBorder(),
             errorText: _error,
@@ -503,17 +568,19 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
           children: [
             FilledButton(
               onPressed: () => _openLink(_linkInput.text),
-              child: Text(context.zh('继续播放', '繼續播放')),
+              child: Text(context.tr('继续播放', '繼續播放', 'Resume playback')),
             ),
             OutlinedButton.icon(
               icon: const Icon(Icons.content_paste_rounded),
               onPressed: _paste,
-              label: Text(context.zh('粘贴链接', '貼上連結')),
+              label: Text(context.tr('粘贴链接', '貼上連結', 'Paste link')),
             ),
             if (_canScan)
               TextButton(
                 onPressed: () => _selectMode(_ReceiveMode.choose),
-                child: Text(context.zh('其他接收方式', '其他接收方式')),
+                child: Text(
+                  context.tr('其他接收方式', '其他接收方式', 'Other ways to receive'),
+                ),
               ),
           ],
         ),
@@ -524,7 +591,7 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
             children: [
               FilledButton.icon(
                 icon: const Icon(Icons.qr_code_scanner_rounded),
-                label: Text(context.zh('扫描二维码', '掃描 QR Code')),
+                label: Text(context.tr('扫描二维码', '掃描 QR Code', 'Scan QR code')),
                 onPressed: () => _selectMode(_ReceiveMode.camera),
               ),
               const SizedBox(height: 8),
@@ -536,12 +603,14 @@ class _HandoffReceiverState extends State<_HandoffReceiver> {
                   if (_canReceive)
                     OutlinedButton.icon(
                       icon: const Icon(Icons.nfc_rounded),
-                      label: const Text('NFC 接收'),
+                      label: Text(
+                        context.tr('NFC 接收', 'NFC 接收', 'Receive via NFC'),
+                      ),
                       onPressed: _receive,
                     ),
                   TextButton.icon(
                     icon: const Icon(Icons.link_rounded),
-                    label: Text(context.zh('使用链接', '使用連結')),
+                    label: Text(context.tr('使用链接', '使用連結', 'Use link')),
                     onPressed: () => _selectMode(_ReceiveMode.link),
                   ),
                 ],

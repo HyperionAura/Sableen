@@ -24,6 +24,12 @@ import 'viewing_interests.dart';
 
 enum Publisher { hongguo, comic }
 
+typedef DramaDetailsData = ({
+  String? synopsis,
+  List<String> tags,
+  int? episodeCount,
+});
+
 class Library extends ChangeNotifier {
   Library(
     this.disk, {
@@ -37,8 +43,8 @@ class Library extends ChangeNotifier {
   final _seriesRequests = <String, Future<Drama>>{};
   final _searchRequests = <String, Future<List<Drama>>>{};
   final _castRequests = <String, Future<List<PublicCastMember>>>{};
-  final _synopsisRequests = <String, Future<String?>>{};
-  final _synopses = <String, String>{};
+  final _detailRequests = <String, Future<void>>{};
+  final _details = <String, PublicTitle>{};
   final _featured = <Publisher?, String>{};
   static const _historyKey = 'history.v1.builtin.public.v1';
   static const _favoritesKey = 'favorites.v1';
@@ -68,30 +74,55 @@ class Library extends ChangeNotifier {
       _descriptions[catalogId(drama.id)] ??
       _online[drama.id]?.description ??
       _bundledSynopses[catalogId(drama.id)] ??
-      _synopses[catalogId(drama.id)];
+      _details[catalogId(drama.id)]?.description;
 
-  Future<String?> synopsisFor(Drama drama) async {
-    final found = descriptionFor(drama)?.trim();
-    if (found != null && found.isNotEmpty) return found;
+  DramaDetailsData localDetailsFor(Drama drama) {
     final id = catalogId(drama.id);
-    if (!_hongguoSeriesId.hasMatch(id)) return null;
-    return _synopsisRequests.putIfAbsent(id, () async {
+    final synopsis = descriptionFor(drama)?.trim();
+    return (
+      synopsis: synopsis?.isNotEmpty == true ? synopsis : null,
+      tags: {
+        for (final tag in [
+          ...drama.tags,
+          ...?byId[id]?.tags,
+          ...?_online[id]?.tags,
+          ...?_details[id]?.tags,
+        ])
+          if (tag.trim().isNotEmpty) tag.trim(),
+      }.toList(growable: false),
+      episodeCount:
+          drama.episodeCount ??
+          (id == drama.id
+              ? _details[id]?.episodeCount ?? _online[id]?.episodeCount
+              : null),
+    );
+  }
+
+  Future<DramaDetailsData> detailsFor(Drama drama) async {
+    final id = catalogId(drama.id);
+    if (!_hongguoSeriesId.hasMatch(id) || _details.containsKey(id)) {
+      return localDetailsFor(drama);
+    }
+    final local = localDetailsFor(drama);
+    if (_online.containsKey(id) && local.synopsis != null) return local;
+
+    await _detailRequests.putIfAbsent(id, () async {
       try {
         final title = byId[id]?.title ?? drama.title;
         final payload = await loadPublicSearch(title, 1);
         final result = await decodePublicSearch(json: payload);
-        final synopsis = result.titles
+        final published = result.titles
             .where((title) => title.id == id)
-            .firstOrNull
-            ?.description
-            ?.trim();
-        if (synopsis == null || synopsis.isEmpty) return null;
-        if (_synopses.length >= 64) _synopses.remove(_synopses.keys.first);
-        return _synopses[id] = synopsis;
+            .firstOrNull;
+        if (published != null) {
+          if (_details.length >= 64) _details.remove(_details.keys.first);
+          _details[id] = published;
+        }
       } finally {
-        _synopsisRequests.remove(id);
+        _detailRequests.remove(id);
       }
     });
+    return localDetailsFor(drama);
   }
 
   Future<List<PublicCastMember>> castFor(Drama drama) async {
@@ -1104,7 +1135,7 @@ class Library extends ChangeNotifier {
   /// Drops reconstructible caches when the platform reports memory pressure.
   void trimMemory() {
     _cast.clear();
-    _synopses.clear();
+    _details.clear();
     _searchCache.clear();
     _seasonLists.clear();
     _seasonCatalog = null;

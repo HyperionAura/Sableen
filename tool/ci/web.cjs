@@ -86,16 +86,28 @@ function playbackSource(episode, renditions, base) {
   ).href;
 }
 
+function channel(page, name) {
+  return page.getByRole('button', { name, exact: true });
+}
+
+function selectedChannel(page, name) {
+  // Flutter Web exposes the selected segment as the current button.
+  return channel(page, name).and(page.locator('[aria-current="true"]'));
+}
+
 async function selectChannel(page, name) {
-  const filter = { name, exact: true };
-  await page.getByRole('checkbox', filter).press('Space');
-  await page.getByRole('checkbox', { ...filter, checked: true }).waitFor();
+  await channel(page, name).press('Space');
+  await selectedChannel(page, name).waitFor();
 }
 
 async function selectColumns(page, name) {
   await page.getByRole('tab', { name: '设置', exact: true }).press('Enter');
   await page.getByRole('button', { name: /剧场布局/ }).press('Enter');
-  await page.getByRole('button', { name, exact: true }).press('Enter');
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('radio', { name, exact: true }).click();
+  await dialog.getByRole('radio', { name, exact: true, checked: true }).waitFor();
+  await dialog.getByRole('button', { name: '应用', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
   await page.getByRole('tab', { name: '剧场', exact: true }).press('Enter');
 }
 
@@ -189,7 +201,7 @@ async function checkPreviews(page, charts) {
 }
 
 async function checkOnlineDiscovery(browser, url) {
-  const context = await browser.newContext({ serviceWorkers: "block" });
+  const context = await browser.newContext({ locale: 'zh-CN', serviceWorkers: 'block' });
   const page = await context.newPage();
   try {
     const title = "实时榜单分集验证";
@@ -323,7 +335,7 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     ? episodes.slice(index + 1, index + 4)
         .map(e => new URL(playbackSource(e, renditions, url)).pathname)
     : [];
-  const context = await browser.newContext();
+  const context = await browser.newContext({ locale: 'zh-CN' });
   for (const key of upcoming) mediaRanges.set(key, []);
   try {
     const page = await context.newPage();
@@ -458,7 +470,7 @@ async function checkStreamingRanges(browser, appUrl) {
     }).end(wav.subarray(start, end + 1));
   });
   await new Promise(resolve => publisher.listen(0, '127.0.0.1', resolve));
-  const context = await browser.newContext();
+  const context = await browser.newContext({ locale: 'zh-CN' });
   try {
     await context.addCookies([{ name: 'test', value: 'media', url: appUrl }]);
     const page = await context.newPage();
@@ -540,6 +552,7 @@ async function test() {
     await checkStreamingRanges(browser, url);
     await checkOnlineDiscovery(browser, url);
     const context = await browser.newContext({
+      locale: 'zh-CN',
       viewport: { width: 1000, height: 780 },
     });
     const page = await context.newPage();
@@ -565,12 +578,8 @@ async function test() {
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await openCatalog(page);
-    const recommended = page.getByRole("checkbox", {
-      name: "猜你喜欢",
-      exact: true,
-    });
+    const recommended = selectedChannel(page, '猜你喜欢');
     await recommended.waitFor();
-    assert.equal(await recommended.getAttribute("aria-checked"), "true");
     await selectChannel(page, '红果短剧');
     await selectChannel(page, '红果漫剧');
     await selectChannel(page, '猜你喜欢');
@@ -616,20 +625,28 @@ async function test() {
     await selectColumns(page, "两列");
     await searchTitles(page, charts[0][1].title);
     const addFavorite = cards[0].getByRole("button", { name: "收藏剧目", exact: true });
-    const removeFavorite = page.getByRole("button", {
+    const removeFavorite = cards[0].getByRole("button", {
       name: "取消收藏",
       exact: true,
     });
-    await addFavorite.press("Enter");
-    await removeFavorite.waitFor();
-    await page.reload();
-    await openCatalog(page);
-    await recommended.waitFor();
-    await page.getByRole('tab', { name: '收藏', exact: true }).press('Enter');
-    await cards[0].waitFor();
-    await cards[1].waitFor({ state: "hidden" });
-    await removeFavorite.press("Enter");
-    await page.getByText("没有匹配的收藏", { exact: true }).waitFor();
+    try {
+      await addFavorite.press('Enter');
+      await removeFavorite.waitFor();
+      await page.reload();
+      await openCatalog(page);
+      await recommended.waitFor();
+      await page.getByRole('tab', { name: '收藏', exact: true }).press('Enter');
+      await page.getByRole('tab', { name: '收藏', exact: true, selected: true }).waitFor();
+      await cards[1].waitFor({ state: 'hidden' });
+      await removeFavorite.waitFor();
+      await removeFavorite.dispatchEvent('click');
+      await cards[0].waitFor({ state: 'hidden' });
+      await page.getByRole('status', { name: '没有匹配的收藏', exact: true }).waitFor();
+    } catch (error) {
+      const visible = await page.locator('body').ariaSnapshot({ timeout: 2000 }).catch(() => null);
+      if (visible) console.error('Favorites state:\n' + visible.slice(0, 6000));
+      throw error;
+    }
     await page.getByRole('tab', { name: '剧场', exact: true }).press('Enter');
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === "false") {

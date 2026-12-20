@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
@@ -63,10 +64,16 @@ class DramaShelf extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              Text(
-                emptyText,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium,
+              Semantics(
+                container: true,
+                role: SemanticsRole.status,
+                label: emptyText,
+                excludeSemantics: true,
+                child: Text(
+                  emptyText,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
               ),
             ],
           ),
@@ -175,7 +182,7 @@ class DramaShelf extends StatelessWidget {
                 : null;
             final loading = loadingSeries == drama.id;
             final coverage = loading
-                ? context.zh('正在加载分集…', '正在載入分集…')
+                ? context.tr('正在加载分集…', '正在載入分集…', 'Loading episodes…')
                 : episodeCoverageLabel(
                     context,
                     drama,
@@ -185,10 +192,13 @@ class DramaShelf extends StatelessWidget {
             final category = library.catalogId(drama.id) != drama.id
                 ? 'FlickReels'
                 : origin == Publisher.comic
-                ? context.zh('红果漫剧', '紅果漫劇')
-                : context.zh('红果短剧', '紅果短劇');
+                ? context.tr('红果漫剧', '紅果漫劇', 'Hongguo Comics')
+                : context.tr('红果短剧', '紅果短劇', 'Hongguo Dramas');
+            final episodeTitle = ep == null
+                ? null
+                : episodeDisplayTitle(context, ep.title);
             final resumeLabel = history && fraction != null
-                ? '${ep!.title} · ${progress!.completed ? '已看完' : playbackClock(progress.positionMs)}'
+                ? '$episodeTitle · ${progress!.completed ? context.tr('已看完', '已看完', 'Watched') : playbackClock(progress.positionMs)}'
                 : null;
             final asset = library.posters[drama.id];
             final ImageProvider original = asset != null
@@ -280,7 +290,7 @@ class DramaShelf extends StatelessWidget {
                       excludeSemantics: true,
                       label: history
                           ? null
-                          : '${ep!.title} · ${context.zh('已观看', '已觀看')} ${(fraction * 100).floor()}%',
+                          : '$episodeTitle · ${context.tr('已观看', '已觀看', 'Watched')} ${(fraction * 100).floor()}%',
                       child: LinearProgressIndicator(
                         value: fraction,
                         minHeight: 3,

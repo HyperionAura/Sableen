@@ -6,19 +6,38 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'design.dart';
 import 'device_access_settings.dart';
 
+enum AppLanguage {
+  system('system', null),
+  simplified('Hans', hans),
+  traditional('Hant', hant),
+  english('en', Locale('en'));
+
+  const AppLanguage(this.key, this.locale);
+
+  final String key;
+  final Locale? locale;
+
+  static AppLanguage fromKey(String? key) =>
+      values.where((language) => language.key == key).firstOrNull ?? system;
+}
+
 class Preferences extends ChangeNotifier {
   Preferences(this.disk);
   final SharedPreferencesAsync disk;
-  String language = 'system';
+  AppLanguage language = AppLanguage.system;
+  AppTypography typography = AppTypography.bundled;
   Glass glass = Glass.blur;
   Palette palette = Palette.dynamic;
   int columns = 2;
   static const playbackRates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
   double playbackRate = 1;
-  Future<void> _rateWrites = Future.value();
+  Future<void> _writes = Future.value();
   bool allowSmallWindow = true;
   Future<void> restore() async {
-    language = await disk.getString('language') ?? 'system';
+    language = AppLanguage.fromKey(await disk.getString('language'));
+    typography = await disk.getString('typography') == AppTypography.system.name
+        ? AppTypography.system
+        : AppTypography.bundled;
     columns = await disk.getString('columns') == '1' ? 1 : 2;
     final rate = double.tryParse(await disk.getString('playbackRate') ?? '');
     playbackRate = playbackRates.contains(rate) ? rate! : 1;
@@ -36,24 +55,30 @@ class Preferences extends ChangeNotifier {
       if (!playbackRates.contains(rate)) throw ArgumentError.value(value, key);
       playbackRate = rate!;
       notifyListeners();
-      final write = _rateWrites.then((_) => disk.setString(key, value));
-      _rateWrites = write.catchError((Object _) {});
-      return write;
+      return _write(key, value);
     }
-    await disk.setString(key, value);
+    await _write(key, value);
     switch (key) {
       case 'columns':
         columns = value == '1' ? 1 : 2;
       case 'allowSmallWindow':
         allowSmallWindow = value != 'false';
       case 'language':
-        language = value;
+        language = AppLanguage.fromKey(value);
+      case 'typography':
+        typography = AppTypography.values.byName(value);
       case 'glass':
         glass = Glass.values.byName(value);
       case 'palette':
         palette = Palette.values.byName(value);
     }
     notifyListeners();
+  }
+
+  Future<void> _write(String key, String value) {
+    final write = _writes.then((_) => disk.setString(key, value));
+    _writes = write.catchError((Object _) {});
+    return write;
   }
 }
 
@@ -67,8 +92,11 @@ extension PreferenceAction on BuildContext {
       await preferences.save(key, value);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(this)
-            .showSnackBar(SnackBar(content: Text(zh('设置保存失败', '設定儲存失敗'))));
+        ScaffoldMessenger.of(this).showSnackBar(
+          SnackBar(
+            content: Text(tr('设置保存失败', '設定儲存失敗', 'Could not save the setting')),
+          ),
+        );
       }
     }
   }
@@ -95,22 +123,46 @@ class Settings extends StatelessWidget {
         subtitle: Text(values[selected] ?? values.values.first),
         trailing: const Icon(Icons.chevron_right_rounded),
         onTap: () async {
+          var draft = selected;
           final choice = await showDialog<String>(
             context: context,
             animationStyle: TheaterMotion.panel(context),
-            builder: (ctx) => SimpleDialog(
-              title: Text(title),
-              children: [
-                for (final option in values.entries)
-                  ListTile(
-                    title: Text(option.value),
-                    selected: selected == option.key,
-                    trailing: selected == option.key
-                        ? const Icon(Icons.check_rounded)
-                        : null,
-                    onTap: () => Navigator.pop(ctx, option.key),
+            builder: (ctx) => StatefulBuilder(
+              builder: (context, setState) => AlertDialog(
+                title: Text(title),
+                scrollable: true,
+                contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
+                content: RadioGroup<String>(
+                  groupValue: draft,
+                  onChanged: (value) {
+                    if (value != null) setState(() => draft = value);
+                  },
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final option in values.entries)
+                        RadioListTile<String>(
+                          value: option.key,
+                          title: Text(option.value),
+                          selected: draft == option.key,
+                          controlAffinity: ListTileControlAffinity.trailing,
+                        ),
+                    ],
                   ),
-              ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(context.tr('取消', '取消', 'Cancel')),
+                  ),
+                  FilledButton(
+                    onPressed: draft == selected
+                        ? null
+                        : () => Navigator.pop(ctx, draft),
+                    child: Text(context.tr('应用', '套用', 'Apply')),
+                  ),
+                ],
+              ),
             ),
           );
           if (choice != null && choice != selected && context.mounted) {
@@ -145,9 +197,11 @@ class Settings extends StatelessWidget {
         ],
       );
       return Scaffold(
+        backgroundColor: Colors.transparent,
         appBar: AppBar(
+          backgroundColor: Colors.transparent,
           automaticallyImplyLeading: false,
-          title: Text(context.zh('设置', '設定')),
+          title: Text(context.tr('设置', '設定', 'Settings')),
         ),
         body: Center(
           child: ConstrainedBox(
@@ -155,63 +209,95 @@ class Settings extends StatelessWidget {
             child: ListView(
               padding: EdgeInsets.fromLTRB(24, 24, 24, bottomInset),
               children: [
-                section(context.zh('浏览', '瀏覽'), [
+                section(context.tr('浏览', '瀏覽', 'Browsing'), [
                   setting(
                     Icons.dashboard_customize_outlined,
-                    context.zh('剧场布局', '劇場佈局'),
+                    context.tr('剧场布局', '劇場佈局', 'Theater layout'),
                     'columns',
                     '${preferences.columns}',
-                    {'1': '一列', '2': context.zh('两列', '兩列')},
-                  ),
-                  setting(
-                    Icons.translate_rounded,
-                    context.zh('界面语言', '介面語言'),
-                    'language',
-                    preferences.language,
                     {
-                      'system': context.zh('跟随系统', '跟隨系統'),
-                      'Hans': '简体中文',
-                      'Hant': '繁體中文',
+                      '1': context.tr('一列', '一列', 'One column'),
+                      '2': context.tr('两列', '兩列', 'Two columns'),
                     },
                   ),
                 ]),
-                section(context.zh('外观', '外觀'), [
+                section(context.tr('语言与字体', '語言與字體', 'Language and fonts'), [
+                  setting(
+                    Icons.translate_rounded,
+                    context.tr('界面语言', '介面語言', 'Interface language'),
+                    'language',
+                    preferences.language.key,
+                    {
+                      AppLanguage.system.key: context.tr(
+                        '跟随系统',
+                        '跟隨系統',
+                        'System default',
+                      ),
+                      AppLanguage.simplified.key: '简体中文',
+                      AppLanguage.traditional.key: '繁體中文',
+                      AppLanguage.english.key: 'English',
+                    },
+                  ),
+                  setting(
+                    Icons.text_fields_rounded,
+                    context.tr('界面字体', '介面字體', 'Interface font'),
+                    'typography',
+                    preferences.typography.name,
+                    {
+                      AppTypography.bundled.name:
+                          'Google Sans / HarmonyOS Sans',
+                      AppTypography.system.name: context.tr(
+                        '系统字体',
+                        '系統字體',
+                        'System font',
+                      ),
+                    },
+                  ),
+                ]),
+                section(context.tr('外观', '外觀', 'Appearance'), [
                   setting(
                     Icons.palette_outlined,
-                    context.zh('主题配色', '主題配色'),
+                    context.tr('主题配色', '主題配色', 'Color theme'),
                     'palette',
                     preferences.palette.name,
                     {
-                      'dynamic': context.zh('系统动态色', '系統動態色'),
+                      'dynamic': context.tr(
+                        '系统动态色',
+                        '系統動態色',
+                        'System dynamic color',
+                      ),
                       'monet': 'Monet',
                       'amoled': 'AMOLED Monet',
                     },
                   ),
                   setting(
                     Icons.layers_outlined,
-                    context.zh('导航栏材质', '導覽列材質'),
+                    context.tr('导航栏材质', '導覽列材質', 'Navigation bar style'),
                     'glass',
                     preferences.glass.name,
                     {
-                      'solid': context.zh('原色', '原色'),
-                      'blur': context.zh('高斯模糊', '高斯模糊'),
+                      'solid': context.tr('原色', '原色', 'Solid'),
+                      'blur': context.tr('高斯模糊', '高斯模糊', 'Blur'),
                       'liquid': 'Liquid Glass',
                       'aero': 'Aero Glass',
                     },
                   ),
                 ]),
                 if (hasDeviceAccessSettings)
-                  section(context.zh('权限与功能', '權限與功能'), [
-                    DeviceAccessSettings(
-                      allowSmallWindow: preferences.allowSmallWindow,
-                      onSmallWindowChanged: (enabled) =>
-                          context.choosePreference(
-                            preferences,
-                            'allowSmallWindow',
-                            enabled.toString(),
-                          ),
-                    ),
-                  ]),
+                  section(
+                    context.tr('权限与功能', '權限與功能', 'Permissions and features'),
+                    [
+                      DeviceAccessSettings(
+                        allowSmallWindow: preferences.allowSmallWindow,
+                        onSmallWindowChanged: (enabled) =>
+                            context.choosePreference(
+                              preferences,
+                              'allowSmallWindow',
+                              enabled.toString(),
+                            ),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),

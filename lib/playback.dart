@@ -23,6 +23,7 @@ import 'offline.dart';
 import 'player_open.dart';
 import 'player_sheet.dart';
 import 'playback_chrome.dart';
+import 'playback_labels.dart';
 import 'playback_prefetch.dart';
 import 'playback_prefetch_web.dart'
     if (dart.library.io) 'playback_prefetch_native.dart';
@@ -519,7 +520,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
               context,
               handoff: checkpoint,
               title: drama.title,
-              episode: episode.title,
+              episode: episodeDisplayTitle(context, episode.title),
               rotated: rotated,
               canReceive: receive != null,
             );
@@ -582,7 +583,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.zh('无法切换全屏', '無法切換全螢幕'))),
+          SnackBar(
+            content: Text(
+              context.tr(
+                '无法切换全屏',
+                '無法切換全螢幕',
+                'Could not switch fullscreen mode',
+              ),
+            ),
+          ),
         );
       }
     } finally {
@@ -608,8 +617,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         SnackBar(
           content: Text(
             allowed == false
-                ? context.zh('请在系统设置中允许画中画', '請在系統設定中允許子母畫面')
-                : context.zh('暂时无法进入小窗', '暫時無法進入小窗'),
+                ? context.tr(
+                    '请在系统设置中允许画中画',
+                    '請在系統設定中允許子母畫面',
+                    'Allow picture-in-picture in system settings',
+                  )
+                : context.tr(
+                    '暂时无法进入小窗',
+                    '暫時無法進入小窗',
+                    'Could not enter picture-in-picture',
+                  ),
           ),
         ),
       );
@@ -1033,14 +1050,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         premiere ?? (_canStepEpisode ? _adjacentEpisode(offset) : null);
     if (target == null) return null;
     final file = target.season.episodes[target.index];
+    final episodeTitle = episodeDisplayTitle(context, file.title);
     return (
       series: target.season.id,
       episode: file.id,
       label: premiere != null
           ? target.season.title
           : target.season.id == drama.id
-          ? file.title
-          : '${target.season.title} · ${file.title}',
+          ? episodeTitle
+          : '${target.season.title} · $episodeTitle',
     );
   }
 
@@ -1431,7 +1449,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final controls = Row(
       children: [
         IconButton.filled(
-          tooltip: playing ? context.zh('暂停', '暫停') : '播放',
+          tooltip: playing
+              ? context.tr('暂停', '暫停', 'Pause')
+              : context.tr('播放', '播放', 'Play'),
           onPressed: opening || choosingNext ? null : _togglePlaying,
           icon: AnimatedSwitcher(
             duration: TheaterMotion.duration(context, Durations.short3),
@@ -1542,20 +1562,21 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         : null;
     final count = drama.episodeCount;
     final episodeLabel = [
-      episode.title,
-      if (count != null) '共 $count 集',
-      if (cencSource?.preview == true) context.zh('预览', '預覽'),
+      episodeDisplayTitle(context, episode.title),
+      if (count != null)
+        context.tr('共 $count 集', '共 $count 集', 'Episodes: $count'),
+      if (cencSource?.preview == true) context.tr('预览', '預覽', 'Preview'),
     ].join(' · ');
     final waiting = retryPending
-        ? context.zh('正在重新加载', '正在重新載入')
+        ? context.tr('正在重新加载', '正在重新載入', 'Reloading')
         : choosingNext
-        ? context.zh('正在准备续播', '正在準備續播')
+        ? context.tr('正在准备续播', '正在準備續播', 'Preparing to resume')
         : failed
         ? null
         : opening || awaitingNetworkStart
-        ? context.zh('正在打开视频', '正在開啟影片')
+        ? context.tr('正在打开视频', '正在開啟影片', 'Opening video')
         : player.state.buffering && (playing || seeking)
-        ? context.zh('正在缓冲', '正在緩衝')
+        ? context.tr('正在缓冲', '正在緩衝', 'Buffering')
         : null;
     ImageProvider? loadingPoster;
     if (!smallWindow && !failed && (opening || awaitingNetworkStart)) {
@@ -1670,11 +1691,21 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                           customSemanticsActions: {
                             CustomSemanticsAction(
                               label: showControls
-                                  ? context.zh('隐藏播放控件', '隱藏播放控制項')
-                                  : context.zh('显示播放控件', '顯示播放控制項'),
+                                  ? context.tr(
+                                      '隐藏播放控件',
+                                      '隱藏播放控制項',
+                                      'Hide playback controls',
+                                    )
+                                  : context.tr(
+                                      '显示播放控件',
+                                      '顯示播放控制項',
+                                      'Show playback controls',
+                                    ),
                             ): _toggleControls,
                           },
-                          label: playing ? context.zh('暂停', '暫停') : '播放',
+                          label: playing
+                              ? context.tr('暂停', '暫停', 'Pause')
+                              : context.tr('播放', '播放', 'Play'),
                         ),
                       ),
                     ),
@@ -1686,9 +1717,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         children: [
                           if (needsStreamingWorker)
                             Text(
-                              context.zh(
+                              context.tr(
                                 '在线播放需要浏览器启用 Service Worker',
                                 '線上播放需要瀏覽器啟用 Service Worker',
+                                'Online playback requires service workers in your browser',
                               ),
                               textAlign: TextAlign.center,
                               style: TextStyle(color: colors.onMedia),
@@ -1702,7 +1734,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                     resumeMs: retryPosition,
                                   ),
                             icon: const Icon(Icons.refresh_rounded),
-                            label: Text(context.zh('播放失败，重试', '播放失敗，重試')),
+                            label: Text(
+                              context.tr(
+                                '播放失败，重试',
+                                '播放失敗，重試',
+                                'Playback failed. Retry.',
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -1745,7 +1783,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                     ),
                                   )
                                 : const Icon(Icons.tune_rounded, size: 18),
-                            label: Text(quality ?? context.zh('清晰度', '畫質')),
+                            label: Text(
+                              quality ??
+                                  context.tr('清晰度', '畫質', 'Video quality'),
+                            ),
                           )
                         : null,
                     transport: controls,
@@ -1773,7 +1814,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       ),
                       playerActionButton(
                         context,
-                        tooltip: context.zh('接力续看', '接力續看'),
+                        tooltip: context.tr(
+                          '接力续看',
+                          '接力續看',
+                          'Continue on another device',
+                        ),
                         onPressed:
                             _currentHandoff != null ||
                                 widget.onReceiveHandoff != null
@@ -1793,8 +1838,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         playerActionButton(
                           context,
                           tooltip: isFullscreen
-                              ? context.zh('退出全屏', '退出全螢幕')
-                              : context.zh('全屏播放', '全螢幕播放'),
+                              ? context.tr('退出全屏', '退出全螢幕', 'Exit fullscreen')
+                              : context.tr('全屏播放', '全螢幕播放', 'Fullscreen'),
                           onPressed: _toggleFullscreen,
                           icon: Icon(
                             isFullscreen
@@ -1805,7 +1850,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       if (_mutedAutoplay)
                         playerActionButton(
                           context,
-                          tooltip: context.zh('开启声音', '開啟聲音'),
+                          tooltip: context.tr('开启声音', '開啟聲音', 'Unmute'),
                           onPressed: _enableSound,
                           icon: const Icon(Icons.volume_off_rounded),
                         ),
@@ -1849,7 +1894,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                             PlaybackMenuAction(
                               value: 'rate',
                               label:
-                                  '${context.zh('播放倍速', '播放倍速')} · ${_rateLabel(player.state.rate)}×',
+                                  '${context.tr('播放倍速', '播放倍速', 'Playback speed')} · ${_rateLabel(player.state.rate)}×',
                               icon: Icons.speed_rounded,
                               enabled: !opening,
                             ),
@@ -1857,16 +1902,20 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               PlaybackMenuAction(
                                 value: 'quality',
                                 label: quality == null
-                                    ? context.zh('清晰度', '畫質')
-                                    : '${context.zh('清晰度', '畫質')} · $quality',
+                                    ? context.tr('清晰度', '畫質', 'Video quality')
+                                    : '${context.tr('清晰度', '畫質', 'Video quality')} · $quality',
                                 icon: Icons.tune_rounded,
                                 enabled: _canSelectQuality,
                               ),
                             PlaybackMenuAction(
                               value: 'fullscreen',
                               label: isFullscreen
-                                  ? context.zh('退出全屏', '退出全螢幕')
-                                  : context.zh('全屏播放', '全螢幕播放'),
+                                  ? context.tr(
+                                      '退出全屏',
+                                      '退出全螢幕',
+                                      'Exit fullscreen',
+                                    )
+                                  : context.tr('全屏播放', '全螢幕播放', 'Fullscreen'),
                               icon: isFullscreen
                                   ? Icons.fullscreen_exit_rounded
                                   : Icons.fullscreen_rounded,
@@ -1877,44 +1926,72 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               value: 'seasons',
                               enabled: _canChangeEpisode,
                               icon: Icons.collections_bookmark_outlined,
-                              label: '系列全季',
+                              label: context.tr('系列全季', '系列全季', 'All seasons'),
                             ),
                           PlaybackMenuAction(
                             value: 'fit',
                             icon: Icons.aspect_ratio_rounded,
                             label: fill
-                                ? context.zh('显示完整画面', '顯示完整畫面')
-                                : context.zh('铺满画面', '填滿畫面'),
+                                ? context.tr(
+                                    '显示完整画面',
+                                    '顯示完整畫面',
+                                    'Fit to screen',
+                                  )
+                                : context.tr('铺满画面', '填滿畫面', 'Fill screen'),
                           ),
                           if (portrait)
                             PlaybackMenuAction(
                               value: 'download',
                               icon: Icons.download_outlined,
-                              label: context.zh('离线下载', '離線下載'),
+                              label: context.tr(
+                                '离线下载',
+                                '離線下載',
+                                'Offline downloads',
+                              ),
                             ),
                           PlaybackMenuAction(
                             value: 'comments',
                             icon: Icons.subtitles_outlined,
-                            label: context.zh('弹幕设置', '彈幕設定'),
+                            label: context.tr(
+                              '弹幕设置',
+                              '彈幕設定',
+                              'On-screen comments',
+                            ),
                           ),
                           if (handset || letterboxed || landscape)
                             PlaybackMenuAction(
                               value: 'landscape',
                               icon: Icons.screen_rotation_outlined,
                               label: landscape
-                                  ? context.zh('跟随设备方向', '跟隨裝置方向')
-                                  : context.zh('固定横屏', '固定橫向'),
+                                  ? context.tr(
+                                      '跟随设备方向',
+                                      '跟隨裝置方向',
+                                      'Follow device orientation',
+                                    )
+                                  : context.tr(
+                                      '固定横屏',
+                                      '固定橫向',
+                                      'Lock landscape',
+                                    ),
                             ),
                           if (supportsPip)
-                            const PlaybackMenuAction(
+                            PlaybackMenuAction(
                               value: 'pip',
                               icon: Icons.picture_in_picture_alt_rounded,
-                              label: '小窗播放',
+                              label: context.tr(
+                                '小窗播放',
+                                '小窗播放',
+                                'Picture-in-picture',
+                              ),
                             ),
                           PlaybackMenuAction(
                             value: 'hideControls',
                             icon: Icons.visibility_off_outlined,
-                            label: context.zh('隐藏播放控件', '隱藏播放控制項'),
+                            label: context.tr(
+                              '隐藏播放控件',
+                              '隱藏播放控制項',
+                              'Hide playback controls',
+                            ),
                           ),
                         ],
                       ),
@@ -1922,7 +1999,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     settings: [
                       if (!handset) ...[
                         IconButton(
-                          tooltip: context.zh('上一集', '上一集'),
+                          tooltip: context.tr('上一集', '上一集', 'Previous episode'),
                           icon: const Icon(Icons.skip_previous_rounded),
                           onPressed:
                               _canStepEpisode && _adjacentEpisode(-1) != null
@@ -1931,8 +2008,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         ),
                         IconButton(
                           tooltip: _nextRecommendation == null
-                              ? context.zh('下一集', '下一集')
-                              : context.zh('下一部推荐', '下一部推薦'),
+                              ? context.tr('下一集', '下一集', 'Next episode')
+                              : context.tr(
+                                  '下一部推荐',
+                                  '下一部推薦',
+                                  'Next recommendation',
+                                ),
                           icon: const Icon(Icons.skip_next_rounded),
                           onPressed: _stepPreview(1) != null
                               ? () => _stepEpisode(1)
@@ -1940,7 +2021,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         ),
                       ],
                       Tooltip(
-                        message: context.zh('播放倍速', '播放倍速'),
+                        message: context.tr('播放倍速', '播放倍速', 'Playback speed'),
                         child: TextButton(
                           onPressed: opening ? null : () => _selectRate(rotate),
                           child: Text('${_rateLabel(player.state.rate)}×'),
@@ -1950,7 +2031,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         TextButton.icon(
                           key: const ValueKey('playback-quality'),
                           icon: const Icon(Icons.tune_rounded, size: 18),
-                          label: Text(quality ?? context.zh('清晰度', '畫質')),
+                          label: Text(
+                            quality ?? context.tr('清晰度', '畫質', 'Video quality'),
+                          ),
                           onPressed: qualityAction,
                         ),
                     ],
@@ -2038,7 +2121,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.zh('分辨率切换失败', '解析度切換失敗'))),
+          SnackBar(
+            content: Text(
+              context.tr(
+                '分辨率切换失败',
+                '解析度切換失敗',
+                'Could not change video quality',
+              ),
+            ),
+          ),
         );
       }
     } finally {
@@ -2114,7 +2205,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       builder: (ctx) => ListView(
         shrinkWrap: true,
         children: [
-          ListTile(title: Text(ctx.zh('播放倍速', '播放倍速'))),
+          ListTile(title: Text(ctx.tr('播放倍速', '播放倍速', 'Playback speed'))),
           for (final speed in Preferences.playbackRates)
             ListTile(
               title: Text('${_rateLabel(speed)}×'),
@@ -2136,9 +2227,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.zh('倍速切换失败', '倍速切換失敗'))));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              context.tr('倍速切换失败', '倍速切換失敗', 'Could not change playback speed'),
+            ),
+          ),
+        );
       }
     }
   }

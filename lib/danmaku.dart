@@ -89,7 +89,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: Text(context.zh('弹幕设置', '彈幕設定')),
+    title: Text(context.tr('弹幕设置', '彈幕設定', 'On-screen comments')),
     content: SizedBox(
       width: 360,
       child: Column(
@@ -98,11 +98,11 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
         children: [
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(context.zh('显示弹幕', '顯示彈幕')),
+            title: Text(context.tr('显示弹幕', '顯示彈幕', 'Show on-screen comments')),
             value: enabled,
             onChanged: (value) => setState(() => enabled = value),
           ),
-          Text('${context.zh('显示行数', '顯示行數')} $rows'),
+          Text('${context.tr('显示行数', '顯示行數', 'Number of rows')} $rows'),
           Slider(
             value: rows.toDouble(),
             min: 1,
@@ -110,7 +110,9 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
             divisions: 7,
             onChanged: (value) => setState(() => rows = value.round()),
           ),
-          Text('${context.zh('滚动速度', '捲動速度')} ${speed.toStringAsFixed(1)}×'),
+          Text(
+            '${context.tr('滚动速度', '捲動速度', 'Scroll speed')} ${speed.toStringAsFixed(1)}×',
+          ),
           Slider(
             value: speed,
             min: .5,
@@ -118,7 +120,9 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
             divisions: 15,
             onChanged: (value) => setState(() => speed = value),
           ),
-          Text('${context.zh('不透明度', '不透明度')} ${(opacity * 100).round()}%'),
+          Text(
+            '${context.tr('不透明度', '不透明度', 'Opacity')} ${(opacity * 100).round()}%',
+          ),
           Slider(
             value: opacity,
             min: .2,
@@ -129,12 +133,14 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
           Row(
             children: [
               Expanded(
-                child: Text('${context.zh('已载入', '已載入')} ${cues.length}'),
+                child: Text(
+                  '${context.tr('已载入', '已載入', 'Loaded')} ${cues.length}',
+                ),
               ),
               if (cues.isNotEmpty)
                 TextButton(
                   onPressed: () => setState(() => cues = const []),
-                  child: Text(context.zh('移除弹幕', '移除彈幕')),
+                  child: Text(context.tr('移除弹幕', '移除彈幕', 'Remove comments')),
                 ),
             ],
           ),
@@ -143,9 +149,23 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
             enabled: !parsing,
             maxLines: 3,
             decoration: InputDecoration(
-              labelText: context.zh('导入当前集的弹幕 JSON', '匯入目前集的彈幕 JSON'),
-              hintText: '[{"time_ms": 1500, "text": "内容"}]',
-              errorText: invalid ? context.zh('弹幕格式不正确', '彈幕格式不正確') : null,
+              labelText: context.tr(
+                '导入当前集的弹幕 JSON',
+                '匯入目前集的彈幕 JSON',
+                'Import comments for this episode (JSON)',
+              ),
+              hintText: context.tr(
+                '[{"time_ms": 1500, "text": "内容"}]',
+                '[{"time_ms": 1500, "text": "內容"}]',
+                '[{"time_ms": 1500, "text": "Comment"}]',
+              ),
+              errorText: invalid
+                  ? context.tr(
+                      '弹幕格式不正确',
+                      '彈幕格式不正確',
+                      'Invalid comment file format',
+                    )
+                  : null,
             ),
           ),
         ],
@@ -154,11 +174,11 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: Text(context.zh('取消', '取消')),
+        child: Text(context.tr('取消', '取消', 'Cancel')),
       ),
       FilledButton(
         onPressed: parsing ? null : _apply,
-        child: Text(context.zh('应用', '套用')),
+        child: Text(context.tr('应用', '套用', 'Apply')),
       ),
     ],
   );
@@ -259,43 +279,44 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   }
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
-    child: RepaintBoundary(
-      child: CustomPaint(
-        painter: _DanmakuPainter(
-          _clock,
-          widget.settings,
-          _layoutCache,
-          _reduced,
-          Theme.of(context).colorScheme,
-        ),
-      ),
-    ),
-  );
-}
-
-class _DanmakuLayoutCache {
-  static const _limit = 64;
-  final _text = <String, TextPainter>{};
-  double? _width;
-  double? _opacity;
-  ColorScheme? _colors;
-  late TextStyle _style;
-
-  void prepare(double width, double opacity, ColorScheme colors) {
-    if (width == _width && opacity == _opacity && colors == _colors) return;
-    clear();
-    _width = width;
-    _opacity = opacity;
-    _colors = colors;
-    _style = TextStyle(
-      color: colors.onMedia.withValues(alpha: opacity),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final style = (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      color: colors.onMedia.withValues(alpha: widget.settings.opacity),
       fontSize: 17,
       fontWeight: FontWeight.w600,
       shadows: [
         Shadow(color: colors.scrim.withValues(alpha: .87), blurRadius: 3),
       ],
     );
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: CustomPaint(
+          painter: _DanmakuPainter(
+            _clock,
+            widget.settings,
+            _layoutCache,
+            _reduced,
+            style,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DanmakuLayoutCache {
+  static const _limit = 64;
+  final _text = <String, TextPainter>{};
+  double? _width;
+  late TextStyle _style;
+
+  void prepare(double width, TextStyle style) {
+    if (width == _width && style == _style) return;
+    clear();
+    _width = width;
+    _style = style;
   }
 
   TextPainter get(String text) {
@@ -324,13 +345,13 @@ class _DanmakuPainter extends CustomPainter {
     this.settings,
     this.cache,
     this.reduced,
-    this.colors,
+    this.style,
   ) : super(repaint: position);
   final Animation<double> position;
   final DanmakuSettings settings;
   final _DanmakuLayoutCache cache;
   final bool reduced;
-  final ColorScheme colors;
+  final TextStyle style;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -345,7 +366,7 @@ class _DanmakuPainter extends CustomPainter {
     final start = _firstCueAfter(cues, before);
     if (start == cues.length || cues[start].timeMs > position.value) return;
     final laneEdge = List<double>.filled(rows, double.negativeInfinity);
-    cache.prepare(size.width * .85, settings.opacity, colors);
+    cache.prepare(size.width * .85, style);
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     for (var i = start; i < math.min(cues.length, start + rows * 8); i++) {
@@ -371,6 +392,6 @@ class _DanmakuPainter extends CustomPainter {
   bool shouldRepaint(_DanmakuPainter oldDelegate) =>
       oldDelegate.settings != settings ||
       oldDelegate.position != position ||
-      oldDelegate.colors != colors ||
+      oldDelegate.style != style ||
       oldDelegate.reduced != reduced;
 }

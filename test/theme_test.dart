@@ -1,6 +1,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sableen/catalog_backdrop.dart';
 import 'package:sableen/design.dart';
 
 void main() {
@@ -40,6 +41,59 @@ void main() {
       isA<FadeForwardsPageTransitionsBuilder>(),
     );
   });
+
+  test(
+    'Locale resolution honors the system language order and Chinese script',
+    () {
+      expect(resolveAppLocale(const [Locale('en', 'GB'), hant]), english);
+      expect(resolveAppLocale(const [Locale('fr'), Locale('zh', 'HK')]), hant);
+      expect(resolveAppLocale(const [hans, english]), hans);
+      expect(resolveAppLocale(const [Locale('fr')]), hans);
+    },
+  );
+
+  test('Bundled typography provides Han fallback and system mode uses platform defaults', () {
+    final bundled = theaterTheme(Brightness.light, null, Palette.monet);
+    final system = theaterTheme(
+      Brightness.light,
+      null,
+      Palette.monet,
+      typography: AppTypography.system,
+    );
+    expect(bundled.textTheme.bodyLarge?.fontFamily, 'GoogleSans');
+    expect(bundled.textTheme.bodyLarge?.fontFamilyFallback, ['HarmonyOSSans']);
+    expect(system.textTheme.bodyLarge?.fontFamily, isNot('GoogleSans'));
+    expect(
+      system.textTheme.bodyLarge?.fontFamilyFallback ?? [],
+      isNot(contains('HarmonyOSSans')),
+    );
+  });
+
+  testWidgets(
+    'Backdrop moves in AMOLED and stops when reduced motion is enabled',
+    (tester) async {
+      Widget backdrop(bool reduced) => MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: const Scaffold(body: CatalogBackdrop(palette: Palette.amoled)),
+        ),
+      );
+
+      await tester.pumpWidget(backdrop(false));
+      await tester.pump(const Duration(seconds: 1));
+      final shapes = find.descendant(
+        of: find.byType(CatalogBackdrop),
+        matching: find.byType(CustomPaint),
+      );
+      expect(shapes, findsOneWidget);
+      expect(tester.binding.hasScheduledFrame, isTrue);
+
+      await tester.pumpWidget(backdrop(true));
+      await tester.pumpAndSettle();
+      expect(shapes, findsOneWidget);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    },
+  );
 
   testWidgets('Expressive chips and segmented buttons keep labels readable', (
     tester,

@@ -65,10 +65,14 @@ class _EpisodePickerState extends State<EpisodePicker> {
     try {
       await Clipboard.setData(ClipboardData(text: season.title));
       if (!mounted) return;
-      message = context.zh('已复制剧名', '已複製劇名');
+      message = context.tr('已复制剧名', '已複製劇名', 'Title copied');
     } on PlatformException {
       if (!mounted) return;
-      message = context.zh('无法访问剪贴板', '無法存取剪貼簿');
+      message = context.tr(
+        '无法访问剪贴板',
+        '無法存取剪貼簿',
+        'Could not access the clipboard',
+      );
     }
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
@@ -94,13 +98,25 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   future: cast,
                   builder: (context, snapshot) {
                     if (snapshot.hasError) {
-                      return Text(context.zh('暂时无法读取演职员', '暫時無法讀取演職員'));
+                      return Text(
+                        context.tr(
+                          '暂时无法读取演职员',
+                          '暫時無法讀取演職員',
+                          'Could not load the credits',
+                        ),
+                      );
                     }
                     if (!snapshot.hasData) {
                       return const LinearProgressIndicator();
                     }
                     if (snapshot.requireData.isEmpty) {
-                      return Text(context.zh('暂无公开演职员信息', '暫無公開演職員資料'));
+                      return Text(
+                        context.tr(
+                          '暂无公开演职员信息',
+                          '暫無公開演職員資料',
+                          'No public credits available',
+                        ),
+                      );
                     }
                     return Column(
                       children: [
@@ -122,7 +138,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: Text(context.zh('关闭', '關閉')),
+            child: Text(context.tr('关闭', '關閉', 'Close')),
           ),
         ],
       ),
@@ -151,11 +167,23 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final fullCount = season.fullEpisodes.length;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final heading = choosingSeason ? '系列全季' : season.title;
+    final allSeasons = context.tr('系列全季', '系列全季', 'All seasons');
+    final heading = choosingSeason ? allSeasons : season.title;
     final countLabel = [
-      if (season.episodeCount case final count?) '全 $count 集',
-      if (fullCount > 0) '正片 $fullCount 集',
-      if (onDemand > 0) '按需播放 $onDemand 集',
+      if (season.episodeCount case final count?)
+        context.tr('全 $count 集', '全 $count 集', 'Episodes: $count'),
+      if (fullCount > 0)
+        context.tr(
+          '正片 $fullCount 集',
+          '正片 $fullCount 集',
+          'Full episodes: $fullCount',
+        ),
+      if (onDemand > 0)
+        context.tr(
+          '按需播放 $onDemand 集',
+          '隨選播放 $onDemand 集',
+          '$onDemand on demand',
+        ),
     ].join(' · ');
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
@@ -240,12 +268,16 @@ class _EpisodePickerState extends State<EpisodePicker> {
                           ),
                         if (description != null || widget.castFor != null)
                           IconButton(
-                            tooltip: context.zh('剧目简介', '劇目簡介'),
+                            tooltip: context.tr(
+                              '剧目简介',
+                              '劇目簡介',
+                              'Series details',
+                            ),
                             icon: const Icon(Icons.info_outline_rounded),
                             onPressed: () => _showDetails(description),
                           ),
                         IconButton(
-                          tooltip: context.zh('复制剧名', '複製劇名'),
+                          tooltip: context.tr('复制剧名', '複製劇名', 'Copy title'),
                           icon: const Icon(Icons.content_copy_rounded),
                           onPressed: _copyTitle,
                         ),
@@ -266,8 +298,13 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     for (final edition in editions)
                       ChoiceChip(
                         chipAnimationStyle: TheaterMotion.chip(context),
+                        showCheckmark: false,
                         label: Text(
-                          '${edition.id == editions.first.id ? context.zh('红果', '紅果') : 'FlickReels'} ${edition.episodeCount ?? edition.episodes.length} 集',
+                          _editionLabel(
+                            context,
+                            edition,
+                            primary: edition.id == editions.first.id,
+                          ),
                         ),
                         selected: edition.id == season.id,
                         onSelected: (_) => setState(() {
@@ -292,8 +329,8 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     icon: const Icon(Icons.collections_bookmark_outlined),
                     label: Text(
                       choosingSeason
-                          ? context.zh('返回选集', '返回選集')
-                          : '第 ${season.seasonIdentity.number} 季 · 系列全季',
+                          ? context.tr('返回选集', '返回選集', 'Back to episodes')
+                          : '${_seasonLabel(context, season.seasonIdentity.number)} · $allSeasons',
                     ),
                   ),
                 ),
@@ -316,7 +353,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         title: Text(
                           next.seasonNumber == null
                               ? next.title
-                              : '第 ${next.seasonNumber} 季 · ${next.title}',
+                              : '${_seasonLabel(context, next.seasonNumber!)} · ${next.title}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -365,7 +402,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       child: Semantics(
                         container: true,
                         child: Text(
-                          context.zh('暂无片源', '暫無片源'),
+                          context.tr('暂无片源', '暫無片源', 'No video available'),
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodyLarge?.copyWith(
                             color: colors.onSurfaceVariant,
@@ -390,15 +427,20 @@ class _EpisodePickerState extends State<EpisodePicker> {
                           !episodes[index].replacesShorterCut(progress) &&
                           !episodes[index].hasLongerHistory(progress);
                       final details = [
-                        if (index == null) context.zh('本集暂不可播', '本集暫不可播'),
-                        if (preview) '播放片段',
+                        if (index == null)
+                          context.tr(
+                            '本集暂不可播',
+                            '本集暫不可播',
+                            'This episode is unavailable',
+                          ),
+                        if (preview) context.tr('播放片段', '播放片段', 'Preview'),
                         if (index != null &&
                             episodes[index].needsHongguoAppStream)
-                          '按需播放',
+                          context.tr('按需播放', '隨選播放', 'On demand'),
                         if (hasProgress)
                           progress.completed
-                              ? '已看完'
-                              : '${context.zh('续播', '續播')} ${playbackClock(progress.positionMs)}',
+                              ? context.tr('已看完', '已看完', 'Watched')
+                              : '${context.tr('续播', '續播', 'Resume')} ${playbackClock(progress.positionMs)}',
                       ];
                       return ListTile(
                         enabled: index != null,
@@ -413,9 +455,12 @@ class _EpisodePickerState extends State<EpisodePicker> {
                                     : Icons.play_circle_outline,
                               ),
                         title: Text(
-                          index == null
-                              ? '第${start + row + 1}集'
-                              : episodes[index].title,
+                          episodeDisplayTitle(
+                            context,
+                            index == null
+                                ? '第${start + row + 1}集'
+                                : episodes[index].title,
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -436,4 +481,17 @@ class _EpisodePickerState extends State<EpisodePicker> {
       ),
     );
   }
+}
+
+String _seasonLabel(BuildContext context, int number) =>
+    context.tr('第 $number 季', '第 $number 季', 'Season $number');
+
+String _editionLabel(
+  BuildContext context,
+  Drama edition, {
+  required bool primary,
+}) {
+  final name = primary ? context.tr('红果', '紅果', 'Hongguo') : 'FlickReels';
+  final count = edition.episodeCount ?? edition.episodes.length;
+  return context.tr('$name $count 集', '$name $count 集', '$name ($count)');
 }

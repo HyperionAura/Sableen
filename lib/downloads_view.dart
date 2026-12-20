@@ -5,6 +5,7 @@ import 'episode_media.dart';
 import 'download_web_queue.dart' if (dart.library.io) 'download_queue.dart';
 import 'download_status.dart';
 import 'expressive_activity.dart';
+import 'playback_labels.dart';
 import 'player_sheet.dart';
 import 'src/rust/api/library.dart';
 export 'download_web_queue.dart'
@@ -74,13 +75,13 @@ Widget downloadButton(
     if (dense) {
       return playerActionButton(
         context,
-        tooltip: context.zh('离线下载', '離線下載'),
+        tooltip: context.tr('离线下载', '離線下載', 'Offline downloads'),
         icon: const Icon(Icons.download_outlined),
         onPressed: open,
       );
     }
     return IconButton.filledTonal(
-      tooltip: context.zh('离线下载', '離線下載'),
+      tooltip: context.tr('离线下载', '離線下載', 'Offline downloads'),
       icon: const Icon(Icons.download_outlined),
       onPressed: open,
     );
@@ -128,10 +129,10 @@ class _DownloadSheetState extends State<_DownloadSheet> {
           ListTile(
             title: Semantics(
               header: true,
-              child: Text(context.zh('离线下载', '離線下載')),
+              child: Text(context.tr('离线下载', '離線下載', 'Offline downloads')),
             ),
             trailing: IconButton(
-              tooltip: context.zh('关闭下载', '關閉下載'),
+              tooltip: context.tr('关闭下载', '關閉下載', 'Close downloads'),
               icon: const Icon(Icons.close_rounded),
               onPressed: () => Navigator.pop(context),
             ),
@@ -143,8 +144,8 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                 onPressed: () => _downloads.setPaused(!canResume),
                 child: Text(
                   canResume
-                      ? context.zh('全部继续', '全部繼續')
-                      : context.zh('全部暂停', '全部暫停'),
+                      ? context.tr('全部继续', '全部繼續', 'Resume all')
+                      : context.tr('全部暂停', '全部暫停', 'Pause all'),
                 ),
               ),
             ),
@@ -155,7 +156,9 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                 FilledButton.tonalIcon(
                   onPressed: () => _downloads.add(drama.title, episode),
                   icon: const Icon(Icons.download),
-                  label: Text('${context.zh('下载', '下載')} ${episode!.title}'),
+                  label: Text(
+                    '${context.tr('下载', '下載', 'Download')} ${episodeDisplayTitle(context, episode!.title)}',
+                  ),
                 ),
                 if (drama.fullEpisodes.length > 1)
                   TextButton(
@@ -165,9 +168,10 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                       }
                     },
                     child: Text(
-                      context.zh(
+                      context.tr(
                         '下载已收录的 ${drama.fullEpisodes.length} 集正片',
                         '下載已收錄的 ${drama.fullEpisodes.length} 集正片',
+                        'Download all available episodes (${drama.fullEpisodes.length})',
                       ),
                     ),
                   ),
@@ -179,19 +183,31 @@ class _DownloadSheetState extends State<_DownloadSheet> {
               builder: (context, snapshot) {
                 if (snapshot.hasError && jobs.isEmpty) {
                   return Center(
-                    child: Text(context.zh('无法读取下载目录', '無法讀取下載目錄')),
+                    child: Text(
+                      context.tr(
+                        '无法读取下载目录',
+                        '無法讀取下載目錄',
+                        'Could not read the download folder',
+                      ),
+                    ),
                   );
                 }
                 if (snapshot.connectionState != ConnectionState.done &&
                     jobs.isEmpty) {
                   return Center(
                     child: ExpressiveActivity(
-                      label: context.zh('正在加载下载', '正在載入下載'),
+                      label: context.tr(
+                        '正在加载下载',
+                        '正在載入下載',
+                        'Loading downloads',
+                      ),
                     ),
                   );
                 }
                 if (jobs.isEmpty) {
-                  return Center(child: Text(context.zh('暂无下载', '暫無下載')));
+                  return Center(
+                    child: Text(context.tr('暂无下载', '暫無下載', 'No downloads yet')),
+                  );
                 }
                 return ListView.builder(
                   itemCount: jobs.length,
@@ -201,14 +217,26 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                         ? null
                         : _titlesByHash[job.episode.sha256];
                     final label = switch (job.state) {
-                      DownloadState.queued => context.zh('排队中', '排隊中'),
+                      DownloadState.queued => context.tr(
+                        '排队中',
+                        '排隊中',
+                        'Queued',
+                      ),
                       DownloadState.fetching =>
-                        '${context.zh('下载中', '下載中')} ${(100 * job.received ~/ job.episode.bytes!).clamp(0, 99)}%',
-                      DownloadState.verifying => context.zh('正在校验', '正在校驗'),
-                      DownloadState.saved => context.zh('已保存', '已儲存'),
-                      DownloadState.paused => context.zh('已暂停', '已暫停'),
+                        '${context.tr('下载中', '下載中', 'Downloading')} ${(100 * job.received ~/ job.episode.bytes!).clamp(0, 99)}%',
+                      DownloadState.verifying => context.tr(
+                        '正在校验',
+                        '正在校驗',
+                        'Verifying',
+                      ),
+                      DownloadState.saved => context.tr('已保存', '已儲存', 'Saved'),
+                      DownloadState.paused => context.tr(
+                        '已暂停',
+                        '已暫停',
+                        'Paused',
+                      ),
                       DownloadState.failed =>
-                        '${context.zh('下载失败', '下載失敗')} · ${job.error}',
+                        '${context.tr('下载失败', '下載失敗', 'Download failed')} · ${job.error}',
                     };
                     return ListTile(
                       onTap: job.state == DownloadState.saved && saved != null
@@ -217,7 +245,7 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                       title: Text(
                         [
                           job.title,
-                          job.episode.title,
+                          episodeDisplayTitle(context, job.episode.title),
                           if (job.episode.encodings
                                   ?.where((f) => f.sha256 == job.episode.sha256)
                                   .firstOrNull
@@ -228,7 +256,7 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                       subtitle: Text(label),
                       trailing: job.state == DownloadState.failed
                           ? IconButton(
-                              tooltip: context.zh('重试', '重試'),
+                              tooltip: context.tr('重试', '重試', 'Retry'),
                               icon: const Icon(Icons.refresh),
                               onPressed: () =>
                                   _downloads.add(job.title, job.episode),
@@ -239,7 +267,11 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                                 ].contains(job.state) &&
                                 !job.busy
                           ? IconButton(
-                              tooltip: context.zh('移除下载', '移除下載'),
+                              tooltip: context.tr(
+                                '移除下载',
+                                '移除下載',
+                                'Remove download',
+                              ),
                               icon: const Icon(Icons.delete_outline),
                               onPressed: () async {
                                 try {
@@ -249,9 +281,10 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text(
-                                          context.zh(
+                                          context.tr(
                                             '文件正在使用或无法移除',
                                             '檔案正在使用或無法移除',
+                                            'Could not remove the file. It may be in use.',
                                           ),
                                         ),
                                       ),

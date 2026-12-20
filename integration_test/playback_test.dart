@@ -121,6 +121,11 @@ Future<void> _tapDramaCard(WidgetTester tester, String id) async {
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
+  });
   setUpAll(() async {
     if (Platform.isWindows) {
       final policy = binding.framePolicy;
@@ -2104,7 +2109,7 @@ void main() {
       await tester.tap(catalog);
       await tester.pumpAndSettle();
       final filter = find.widgetWithText(
-        ChoiceChip,
+        TextButton,
         source.publishers[id] == Publisher.comic ? '红果漫剧' : '红果短剧',
       );
       await tester.ensureVisible(filter);

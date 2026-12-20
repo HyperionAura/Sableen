@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
@@ -57,7 +58,9 @@ class PlaybackStartup extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 20),
-              ExpressiveActivity(label: context.zh('正在准备播放', '正在準備播放')),
+              ExpressiveActivity(
+                label: context.tr('正在准备播放', '正在準備播放', 'Preparing playback'),
+              ),
             ],
           ),
         ),
@@ -170,7 +173,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _showCatalog();
       if (!startup) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.zh('暂无可播放的推荐', '暫無可播放的推薦'))),
+          SnackBar(
+            content: Text(
+              context.tr('暂无可播放的推荐', '暫無可播放的推薦', 'No playable recommendations'),
+            ),
+          ),
         );
       }
       return;
@@ -212,7 +219,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            context.zh('此设备暂时无法播放接力中的版本或剧集。', '此裝置暫時無法播放接力中的版本或劇集。'),
+            context.tr(
+              '此设备暂时无法播放接力中的版本或剧集。',
+              '此裝置暫時無法播放接力中的版本或劇集。',
+              'This device cannot currently play the shared edition or episode.',
+            ),
           ),
         ),
       );
@@ -319,7 +330,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(context.zh('搜索记录未能保存', '搜尋紀錄未能儲存'))),
+        SnackBar(
+          content: Text(
+            context.tr('搜索记录未能保存', '搜尋紀錄未能儲存', 'Could not save search history'),
+          ),
+        ),
       );
     }
   }
@@ -415,9 +430,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       builder: (context) => ValueListenableBuilder<List<String>>(
         valueListenable: library.recentSearches,
         builder: (context, items, _) => AlertDialog(
-          title: Text(context.zh('最近搜索', '最近搜尋')),
+          title: Text(context.tr('最近搜索', '最近搜尋', 'Recent searches')),
           content: items.isEmpty
-              ? Text(context.zh('还没有搜索记录', '還沒有搜尋紀錄'))
+              ? Text(context.tr('还没有搜索记录', '還沒有搜尋紀錄', 'No recent searches'))
               : SizedBox(
                   width: 360,
                   height: 320,
@@ -427,7 +442,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       title: Text(items[i]),
                       onTap: () => Navigator.pop(context, items[i]),
                       trailing: IconButton(
-                        tooltip: context.zh('删除 ${items[i]}', '刪除 ${items[i]}'),
+                        tooltip: context.tr(
+                          '删除 ${items[i]}',
+                          '刪除 ${items[i]}',
+                          'Remove ${items[i]}',
+                        ),
                         icon: const Icon(Icons.close_rounded),
                         onPressed: () => _changeSearches(
                           SearchHistoryAction.remove,
@@ -441,11 +460,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             if (items.isNotEmpty)
               TextButton(
                 onPressed: () => _changeSearches(SearchHistoryAction.clear),
-                child: Text(context.zh('清空', '清空')),
+                child: Text(context.tr('清空', '清空', 'Clear')),
               ),
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: Text(context.zh('关闭', '關閉')),
+              child: Text(context.tr('关闭', '關閉', 'Close')),
             ),
           ],
         ),
@@ -485,7 +504,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             16,
             TheaterNavigation.contentInset(context) + 8,
           ),
-          content: Text(context.zh('已用本机片库刷新', '已用本機片庫重新整理')),
+          content: Text(
+            context.tr(
+              '已用本机片库刷新',
+              '已用本機片庫重新整理',
+              'Refreshed from the local library',
+            ),
+          ),
         ),
       );
     }
@@ -534,14 +559,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           if (!cached) {
             messenger.showSnackBar(
               SnackBar(
-                content: Text(context.zh('暂时无法加载分集，请稍后重试', '暫時無法載入分集，請稍後重試')),
+                content: Text(
+                  context.tr(
+                    '暂时无法加载分集，请稍后重试',
+                    '暫時無法載入分集，請稍後重試',
+                    'Could not load episodes. Try again in a moment.',
+                  ),
+                ),
               ),
             );
             return;
           }
           messenger.showSnackBar(
             SnackBar(
-              content: Text(context.zh('分集刷新失败，使用已缓存版本', '分集重新整理失敗，使用已快取版本')),
+              content: Text(
+                context.tr(
+                  '分集刷新失败，使用已缓存版本',
+                  '分集重新整理失敗，使用已快取版本',
+                  'Could not refresh episodes. Using the saved edition.',
+                ),
+              ),
             ),
           );
         } finally {
@@ -682,15 +719,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       context: context,
       animationStyle: TheaterMotion.panel(context),
       builder: (ctx) => AlertDialog(
-        title: Text(ctx.zh('清空观看历史？', '清空觀看歷史？')),
+        title: Text(ctx.tr('清空观看历史？', '清空觀看歷史？', 'Clear watch history?')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text(ctx.zh('取消', '取消')),
+            child: Text(ctx.tr('取消', '取消', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(ctx.zh('清空', '清空')),
+            child: Text(ctx.tr('清空', '清空', 'Clear')),
           ),
         ],
       ),
@@ -712,11 +749,128 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       })
       .toList(growable: false);
 
+  Widget _channelControls(BuildContext context) {
+    final labels = [
+      context.tr('猜你喜欢', '猜你喜歡', 'For you'),
+      context.tr('红果短剧', '紅果短劇', 'Hongguo Dramas'),
+      context.tr('红果漫剧', '紅果漫劇', 'Hongguo Comics'),
+    ];
+    final playLabel = widget.autoPlayRecommendations && !onlyFavorites
+        ? context.tr('播放推荐', '播放推薦', 'Play picks')
+        : null;
+    const gap = 8.0;
+    const playIconSize = 16.0;
+    const playIconGap = 6.0;
+    final baseStyle = Theme.of(context).textTheme.labelLarge!;
+    final labelStyle = baseStyle.copyWith(fontWeight: FontWeight.w500);
+    final playStyle = baseStyle.copyWith(fontWeight: FontWeight.w600);
+    final measure = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.localeOf(context),
+      maxLines: 1,
+    );
+
+    double textWidth(String label, TextStyle style) {
+      measure.text = TextSpan(text: label, style: style);
+      measure.layout();
+      return measure.width.ceilToDouble() + 2;
+    }
+
+    final segmentContentWidth = labels
+        .map((label) => textWidth(label, labelStyle))
+        .reduce(math.max);
+    final playContentWidth = playLabel == null
+        ? 0.0
+        : textWidth(playLabel, playStyle) + playIconSize + playIconGap;
+    measure.dispose();
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final contentWidth =
+            segmentContentWidth * labels.length +
+            (playLabel == null ? 0 : playContentWidth + gap);
+        final controls = labels.length + (playLabel == null ? 0 : 1);
+        final padding = ((constraints.maxWidth - contentWidth) / (2 * controls))
+            .clamp(2.0, 8.0);
+        final segmentWidth = math.max(48.0, segmentContentWidth + 2 * padding);
+
+        // Keep a single row at larger text scales, with room to scroll when needed.
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          primary: false,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: gap,
+            children: [
+              if (playLabel != null)
+                SizedBox(
+                  width: math.max(64.0, playContentWidth + 2 * padding),
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(64, 40),
+                      padding: EdgeInsets.symmetric(horizontal: padding),
+                      tapTargetSize: MaterialTapTargetSize.padded,
+                      textStyle: playStyle,
+                    ),
+                    onPressed: () => unawaited(_playRecommendations()),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: playIconGap,
+                      children: [
+                        const Icon(
+                          Icons.play_arrow_rounded,
+                          size: playIconSize,
+                        ),
+                        Text(playLabel, maxLines: 1, softWrap: false),
+                      ],
+                    ),
+                  ),
+                ),
+              SizedBox(
+                width: segmentWidth * labels.length,
+                child: SegmentedButton<_Filter>(
+                  expandedInsets: EdgeInsets.zero,
+                  segments: [
+                    for (final item in _Filter.values)
+                      ButtonSegment(
+                        value: item,
+                        label: Text(
+                          labels[item.index],
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
+                  ],
+                  selected: {filter},
+                  showSelectedIcon: false,
+                  style: ButtonStyle(
+                    textStyle: WidgetStatePropertyAll(labelStyle),
+                    padding: WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: padding, vertical: 6),
+                    ),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+                    animationDuration: TheaterMotion.duration(
+                      context,
+                      Durations.short4,
+                    ),
+                  ),
+                  onSelectionChanged: (selected) {
+                    selectionFeedback();
+                    _setFilter(selected.single);
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _catalog(BuildContext context, {required bool history}) {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final wide = screenWidth >= 760;
-    final compact = screenWidth < 360;
-    final filterSize = compact ? 12.0 : 13.0;
     final insets = wide ? 36.0 : 16.0;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -726,19 +880,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final searchField = SearchBar(
       controller: search,
       leading: const Icon(Icons.search_rounded),
-      hintText: context.zh('搜索剧名或题材', '搜尋劇名或題材'),
+      hintText: context.tr('搜索剧名或题材', '搜尋劇名或題材', 'Search titles or genres'),
       onChanged: _searchChanged,
       onSubmitted: _submitSearch,
       textInputAction: TextInputAction.search,
       trailing: [
         if (query.isNotEmpty)
           IconButton(
-            tooltip: context.zh('清除搜索', '清除搜尋'),
+            tooltip: context.tr('清除搜索', '清除搜尋', 'Clear search'),
             icon: const Icon(Icons.close_rounded),
             onPressed: _clearSearch,
           ),
         IconButton(
-          tooltip: context.zh('最近搜索', '最近搜尋'),
+          tooltip: context.tr('最近搜索', '最近搜尋', 'Recent searches'),
           icon: const Icon(Icons.manage_search_rounded),
           onPressed: _showSearches,
         ),
@@ -762,18 +916,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               unawaited(_watch(drama, poster, episode));
             },
             emptyText: history
-                ? context.zh('还没有观看记录', '還沒有觀看紀錄')
+                ? context.tr('还没有观看记录', '還沒有觀看紀錄', 'No watch history yet')
                 : onlyFavorites
-                ? context.zh('没有匹配的收藏', '沒有符合的收藏')
+                ? context.tr('没有匹配的收藏', '沒有符合的收藏', 'No matching favorites')
                 : query.isNotEmpty
-                ? context.zh('没有找到相关剧目', '沒有找到相關劇目')
-                : context.zh('没有匹配的剧目', '沒有符合的劇目'),
+                ? context.tr('没有找到相关剧目', '沒有找到相關劇目', 'No results found')
+                : context.tr('没有匹配的剧目', '沒有符合的劇目', 'No matching series'),
           );
-    final labels = [
-      context.zh('猜你喜欢', '猜你喜歡'),
-      context.zh('红果短剧', '紅果短劇'),
-      context.zh('红果漫剧', '紅果漫劇'),
-    ];
     final scroll = CustomScrollView(
       key: PageStorageKey(
         history
@@ -806,33 +955,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (!history && !onlyFavorites) ...[
-                      DecoratedBox(
-                        decoration: ShapeDecoration(
-                          color: colors.primaryContainer,
-                          shape: MaterialShapeBorder(
-                            shape: MaterialShapes.cookie9Sided,
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Image.asset(
-                            'assets/brand/sableen.png',
-                            width: 30,
-                            height: 30,
-                            cacheWidth: kIsWeb ? null : 96,
-                            excludeFromSemantics: true,
-                          ),
-                        ),
+                      Image.asset(
+                        'assets/brand/sableen.png',
+                        width: 36,
+                        height: 36,
+                        excludeFromSemantics: true,
                       ),
                       const SizedBox(width: 12),
                     ],
                     Flexible(
                       child: Text(
                         history
-                            ? context.zh('历史纪录', '歷史紀錄')
+                            ? context.tr('历史纪录', '歷史紀錄', 'History')
                             : onlyFavorites
-                            ? context.zh('我的收藏', '我的收藏')
-                            : context.zh('剧场', '劇場'),
+                            ? context.tr('我的收藏', '我的收藏', 'Favorites')
+                            : context.tr('剧场', '劇場', 'Theater'),
                         style: theme.textTheme.headlineLarge?.copyWith(
                           fontWeight: FontWeight.w800,
                           letterSpacing: -.6,
@@ -848,20 +985,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       SizedBox(width: 300, child: searchField),
                     if (!history)
                       IconButton(
-                        tooltip: context.zh('接力续看', '接力續看'),
+                        tooltip: context.tr(
+                          '接力续看',
+                          '接力續看',
+                          'Continue on another device',
+                        ),
                         icon: const Icon(Icons.qr_code_scanner_rounded),
                         onPressed: _receiveHandoff,
                       ),
                     if (!history)
-                      IconButton.filledTonal(
-                        tooltip: context.zh('下载', '下載'),
+                      IconButton(
+                        tooltip: context.tr('下载', '下載', 'Download'),
                         icon: const Icon(Icons.download_rounded),
                         onPressed: _showDownloads,
                       ),
                     if (history &&
                         (library.history.isNotEmpty || library.historyDamaged))
                       IconButton(
-                        tooltip: context.zh('清空历史', '清空歷史'),
+                        tooltip: context.tr('清空历史', '清空歷史', 'Clear history'),
                         onPressed: _clear,
                         icon: const Icon(Icons.delete_outline),
                       ),
@@ -877,8 +1018,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               padding: EdgeInsets.all(insets),
               child: Text(
                 library.historyDamaged
-                    ? context.zh('记录无法读取，清空历史后可重新记录。', '紀錄無法讀取，清空歷史後可重新記錄。')
-                    : context.zh('记录未能保存到设备。', '紀錄未能儲存到裝置。'),
+                    ? context.tr(
+                        '记录无法读取，清空历史后可重新记录。',
+                        '紀錄無法讀取，清空歷史後可重新記錄。',
+                        'Could not read watch history. Clear it to start recording again.',
+                      )
+                    : context.tr(
+                        '记录未能保存到设备。',
+                        '紀錄未能儲存到裝置。',
+                        'Could not save watch history to this device.',
+                      ),
               ),
             ),
           ),
@@ -889,88 +1038,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (!wide) ...[searchField, const SizedBox(height: 10)],
-                  Wrap(
-                    spacing: compact ? 4 : 5,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (widget.autoPlayRecommendations && !onlyFavorites)
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(0, 36),
-                            padding: EdgeInsets.symmetric(
-                              horizontal: compact ? 6 : 9,
-                            ),
-                            tapTargetSize: MaterialTapTargetSize.padded,
-                            textStyle: theme.textTheme.labelLarge?.copyWith(
-                              fontSize: filterSize,
-                              fontWeight: FontWeight.w700,
-                            ),
-                            iconSize: 18,
-                          ),
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          label: Text(context.zh('播放推荐', '播放推薦')),
-                          onPressed: () => unawaited(_playRecommendations()),
-                        ),
-                      for (final item in _Filter.values)
-                        ChoiceChip(
-                          chipAnimationStyle: TheaterMotion.chip(context),
-                          shape: MaterialShapeBorder(
-                            shape: filter == item
-                                ? MaterialShapes.pill
-                                : MaterialShapes.square,
-                            squash: 1,
-                          ),
-                          materialTapTargetSize: MaterialTapTargetSize.padded,
-                          padding: EdgeInsets.symmetric(
-                            horizontal: compact
-                                ? 1
-                                : screenWidth < 380
-                                ? 4
-                                : 7,
-                            vertical: compact ? 8 : 7,
-                          ),
-                          labelPadding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                          ),
-                          labelStyle: theme.textTheme.labelLarge?.copyWith(
-                            fontSize: filterSize,
-                            fontWeight: filter == item
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: filter == item
-                                ? colors.onSecondaryContainer
-                                : colors.onSurfaceVariant,
-                          ),
-                          side: BorderSide(
-                            color: filter == item
-                                ? colors.secondaryContainer
-                                : colors.outlineVariant,
-                          ),
-                          label: Text(labels[item.index]),
-                          showCheckmark: false,
-                          selected: filter == item,
-                          onSelected: (_) {
-                            selectionFeedback();
-                            _setFilter(item);
-                          },
-                        ),
-                    ],
-                  ),
+                  if (!wide) ...[searchField, const SizedBox(height: 12)],
+                  _channelControls(context),
                   const SizedBox(height: 10),
                   SizedBox(
                     height: 4,
                     child: searchLoading && reduced
                         ? Semantics(
                             liveRegion: true,
-                            label: context.zh('正在搜索', '正在搜尋'),
+                            label: context.tr('正在搜索', '正在搜尋', 'Searching'),
                             child: ColoredBox(color: colors.secondaryContainer),
                           )
                         : searchLoading
                         ? LinearProgressIndicator(
                             minHeight: 3,
-                            semanticsLabel: context.zh('正在搜索', '正在搜尋'),
+                            semanticsLabel: context.tr(
+                              '正在搜索',
+                              '正在搜尋',
+                              'Searching',
+                            ),
                           )
                         : null,
                   ),
@@ -986,7 +1072,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 children: [
                   Expanded(
                     child: Text(
-                      context.zh('在线搜索暂不可用，显示本机结果', '線上搜尋暫不可用，顯示本機結果'),
+                      context.tr(
+                        '在线搜索暂不可用，显示本机结果',
+                        '線上搜尋暫不可用，顯示本機結果',
+                        'Online search is unavailable. Showing local results.',
+                      ),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -994,7 +1084,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                   TextButton(
                     onPressed: _retrySearch,
-                    child: Text(context.zh('重试', '重試')),
+                    child: Text(context.tr('重试', '重試', 'Retry')),
                   ),
                 ],
               ),
@@ -1040,7 +1130,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         child: Center(
                           child: TextButton(
                             onPressed: () => _setFilter(filter),
-                            child: Text(context.zh('重试推荐', '重試推薦')),
+                            child: Text(
+                              context.tr(
+                                '重试推荐',
+                                '重試推薦',
+                                'Reload recommendations',
+                              ),
+                            ),
                           ),
                         ),
                       );
@@ -1049,7 +1145,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       return SliverToBoxAdapter(
                         child: Center(
                           child: ExpressiveActivity(
-                            label: context.zh('正在加载剧目', '正在載入劇目'),
+                            label: context.tr(
+                              '正在加载剧目',
+                              '正在載入劇目',
+                              'Loading series',
+                            ),
                           ),
                         ),
                       );
@@ -1105,7 +1205,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       child: Padding(
                         padding: const EdgeInsets.all(9),
                         child: ExpressiveActivity(
-                          label: context.zh('正在刷新剧场', '正在重新整理劇場'),
+                          label: context.tr(
+                            '正在刷新剧场',
+                            '正在重新整理劇場',
+                            'Refreshing theater',
+                          ),
                         ),
                       ),
                     ),

@@ -28,7 +28,11 @@ class FavoriteButton extends StatelessWidget {
         } catch (_) {
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(context.zh('收藏未能保存', '收藏未能儲存'))),
+              SnackBar(
+                content: Text(
+                  context.tr('收藏未能保存', '收藏未能儲存', 'Could not save favorites'),
+                ),
+              ),
             );
           }
         }
@@ -38,8 +42,8 @@ class FavoriteButton extends StatelessWidget {
         return playerActionButton(
           context,
           tooltip: saved
-              ? context.zh('取消收藏', '取消收藏')
-              : context.zh('收藏剧目', '收藏劇目'),
+              ? context.tr('取消收藏', '取消收藏', 'Remove from favorites')
+              : context.tr('收藏剧目', '收藏劇目', 'Add to favorites'),
           selected: saved,
           icon: Icon(
             saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
@@ -65,8 +69,8 @@ class FavoriteButton extends StatelessWidget {
         icon: const Icon(Icons.bookmark_border_rounded),
         selectedIcon: const Icon(Icons.bookmark_rounded),
         tooltip: saved
-            ? context.zh('取消收藏', '取消收藏')
-            : context.zh('收藏剧目', '收藏劇目'),
+            ? context.tr('取消收藏', '取消收藏', 'Remove from favorites')
+            : context.tr('收藏剧目', '收藏劇目', 'Add to favorites'),
         onPressed: toggle,
       );
     },

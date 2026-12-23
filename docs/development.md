@@ -382,9 +382,9 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="E
 
 ## 稳定版发布
 
-发行目标为 Windows x64、Ubuntu 24.04 amd64、Apple 芯片及 Intel macOS、Android 和 Web。CI 在干净的 Ubuntu 24.04 容器中安装 DEB 并启动。macOS ZIP 解压后可将应用拖入「应用程序」文件夹。CI 核验两种架构，启动解压后的应用并在发布前验证公证。手动运行工作流并勾选 `Build and test iOS`（`build_apple`）可额外执行 iOS 构建和模拟器测试。[发布工作流](../.github/workflows/stable.yml)
+发行目标为 Windows x64、Ubuntu 24.04 amd64、Apple 芯片及 Intel macOS、Android 和 Web。CI 在干净的 Ubuntu 24.04 容器中安装 DEB，检查 EGL 和 GLES 运行库并等待窗口显示。macOS ZIP 解压后可将应用拖入「应用程序」文件夹。CI 核验两种架构，启动解压后的应用并在发布前验证公证。手动运行工作流并勾选 `Build and test iOS`（`build_apple`）可额外执行 iOS 构建和模拟器测试。[发布工作流](../.github/workflows/stable.yml)
 
-macOS 发布需要将 Developer ID Application 的 PKCS#12 和密码保存为 `MACOS_CERTIFICATE`（Base64）与 `MACOS_CERTIFICATE_PASSWORD`。将 App Store Connect 的 `.p8` 私钥以 Base64 保存为 `MACOS_NOTARY_KEY`，并配置 `MACOS_NOTARY_KEY_ID` 与 `MACOS_NOTARY_ISSUER_ID`。打包脚本签署应用及内置组件，提交 Apple 公证，附上公证凭据，再通过 Gatekeeper 核验解压后的应用。[macOS 打包](../tool/ci/macos-package.sh)
+macOS 发布需要将 Developer ID Application 的 PKCS#12 和密码保存为 `MACOS_CERTIFICATE`（Base64）与 `MACOS_CERTIFICATE_PASSWORD`。将 App Store Connect 的 `.p8` 私钥以 Base64 保存为 `MACOS_NOTARY_KEY`，并配置 `MACOS_NOTARY_KEY_ID` 与 `MACOS_NOTARY_ISSUER_ID`。凭据未配齐时，`main` 仍会验证各平台的构建与启动。发布须等 macOS 通过签名、公证、凭据装订和 Gatekeeper 检查。[macOS 打包](../tool/ci/macos-package.sh)
 
 拉取请求运行质量检查、平台构建和冒烟测试。`main` 的推送或手动触发通过这些检查、APK 签名与安装包摘要验证后，按 `pubspec.yaml` 的版本发布。将 `ANDROID_RELEASE_KEYSTORE` 和 `ANDROID_RELEASE_PASSWORD` 配置为仓库 Secrets，将 `ANDROID_RELEASE_CERT_SHA256` 配置为仓库变量。密钥库别名为 `sableen`。发布工具核对草稿附件的摘要，发布 `SHA256SUMS` 并附带构建来源证明。[发布工作流](../.github/workflows/stable.yml) · [Rust 发布工具](../tool/ci-rs/src/release.rs)
 

@@ -99,6 +99,7 @@ class DramaShelf extends StatelessWidget {
             (constraints.crossAxisExtent - gap * (columns - 1)) / columns;
         final horizontal = columns == 1 || width >= 340;
         final narrow = !horizontal && width < 150;
+        final posterHeight = width * 1.45;
         final colors = theme.colorScheme;
         final cardShape = RoundedRectangleBorder(
           borderRadius: const BorderRadiusDirectional.only(
@@ -113,7 +114,7 @@ class DramaShelf extends StatelessWidget {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [colors.scrim.withValues(alpha: 0), colors.mediaControl],
+            colors: [Colors.transparent, colors.scrim.withValues(alpha: .56)],
           ),
         );
         final titleStyle =
@@ -143,7 +144,7 @@ class DramaShelf extends StatelessWidget {
                 width >= 340 ? (width * .42).clamp(148.0, 218.0) : 140.0,
                 32 + textHeight + lineHeight(categoryStyle),
               )
-            : width * 1.34 + textHeight + 24;
+            : posterHeight + textHeight + 24;
         final posterWidth = horizontal
             ? math.min(width * .38, extent * .76)
             : width;
@@ -216,7 +217,9 @@ class DramaShelf extends StatelessWidget {
             final remote = asset == null && drama.cover != null;
             final cover = Image(
               image: image,
-              fit: BoxFit.cover,
+              fit: asset == null && drama.cover == null
+                  ? BoxFit.scaleDown
+                  : BoxFit.cover,
               excludeFromSemantics: true,
               frameBuilder: remote
                   ? (_, child, frame, _) =>
@@ -347,7 +350,7 @@ class DramaShelf extends StatelessWidget {
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      SizedBox(height: width * 1.34, child: poster),
+                      SizedBox(height: posterHeight, child: poster),
                       Expanded(
                         child: Align(
                           alignment: Alignment.topLeft,

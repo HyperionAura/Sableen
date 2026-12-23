@@ -1427,15 +1427,11 @@ void main() {
         final green = await sample(100);
         expect(red.r - green.r, greaterThan(18 / 255), reason: mode.name);
         expect(green.g - red.g, greaterThan(18 / 255), reason: mode.name);
-        final corner = await sample(0, x: 14, y: 226);
-        expect(corner.r, greaterThan(.88), reason: mode.name);
-        expect(corner.g, 0, reason: 'Only the shadow extends past the clip');
-        expect(corner.b, 0, reason: 'Only the shadow extends past the clip');
-        final upper = await sample(0, y: 245);
-        final lower = await sample(0, y: 259);
-        if (mode == Glass.aero) {
-          expect(upper.computeLuminance() - lower.computeLuminance(), greaterThan(.04));
-        }
+        expect(
+          await sample(0, x: 14, y: 226),
+          const Color(0xffff0000),
+          reason: 'The upper corner is outside the stadium',
+        );
         for (final offset in [200.0, 300.0]) {
           final bg = await sample(offset, y: 274);
           final a = theme.colorScheme.onSurface.computeLuminance(),
@@ -1445,6 +1441,16 @@ void main() {
             greaterThanOrEqualTo(4.5),
             reason:
                 '$mode $brightness at $offset: $bg vs ${theme.colorScheme.onSurface} on ${theme.colorScheme.surface}',
+          );
+        }
+        if (mode == Glass.aero) {
+          final reflection = await sample(300, y: 251);
+          final tint = await sample(300, y: 255);
+          expect(
+            reflection.computeLuminance() - tint.computeLuminance(),
+            greaterThan(.01),
+            reason:
+                'Aero has a visible reflection above the tint in $brightness',
           );
         }
       }

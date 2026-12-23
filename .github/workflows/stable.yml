@@ -6,8 +6,16 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      build_macos:
+        description: Build and test the macOS universal ZIP
+        type: boolean
+        default: false
       build_apple:
         description: Also build and test iOS
+        type: boolean
+        default: false
+      publish_release:
+        description: Publish a stable release with signed Android and notarized macOS packages
         type: boolean
         default: false
 
@@ -211,9 +219,7 @@ jobs:
           docker run --rm -i -e DEBIAN_FRONTEND=noninteractive -e LIBGL_ALWAYS_SOFTWARE=1 \
             -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -se <<'SMOKE'
           apt-get update
-          apt-get install -y /dist/Sableen-ubuntu24-amd64.deb xvfb xauth xdotool
-          ldd -r /opt/sableen/sableen > /tmp/sableen-libs 2>&1 || { cat /tmp/sableen-libs; exit 1; }
-          if grep -E 'not found|undefined symbol' /tmp/sableen-libs; then exit 1; fi
+          apt-get install -y --no-install-recommends /dist/Sableen-ubuntu24-amd64.deb
           ldconfig -p > /tmp/sableen-runtime-libs
           for library in libEGL.so.1 libGLESv2.so.2; do
             if ! awk -v "library=$library" '$1 == library { found = 1 } END { exit !found }' /tmp/sableen-runtime-libs; then
@@ -221,6 +227,9 @@ jobs:
               exit 1
             fi
           done
+          ldd -r /opt/sableen/sableen > /tmp/sableen-libs 2>&1 || { cat /tmp/sableen-libs; exit 1; }
+          if grep -E 'not found|undefined symbol' /tmp/sableen-libs; then exit 1; fi
+          apt-get install -y --no-install-recommends xvfb xauth xdotool libgl1-mesa-dri
           xvfb-run -a bash -euc '
             sableen > /tmp/sableen-launch.log 2>&1 & pid=$!
             trap "kill $pid 2>/dev/null || true" EXIT
@@ -248,69 +257,42 @@ jobs:
       - uses: ./.github/actions/artifact
         with: { file: Sableen-ubuntu24-amd64.deb }
 
-  apple:
+  macos:
     needs: [quality, sources]
-    if: ${{ !cancelled() && needs.quality.result == 'success' }}
-    outputs:
-      macos_notarized: ${{ steps.macos-sign.outputs.notarized }}
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.quality.result == 'success' &&
+          (inputs.build_macos || (inputs.publish_release && github.ref == 'refs/heads/main' && needs.sources.result == 'success')) }}
     env:
       SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ inputs.build_apple && fromJSON('["macos", "ios"]') || fromJSON('["macos"]') }}
-    runs-on: ${{ matrix.platform == 'macos' && 'macos-15-intel' || 'macos-15' }}
+      MACOS_NOTARIZE: ${{ inputs.publish_release && github.ref == 'refs/heads/main' && needs.sources.result == 'success' }}
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
       - name: Build macOS release and verify bundled assets
-        if: matrix.platform == 'macos'
         run: |
           flutter build macos --release --no-pub
           assets=$(find build/macos/Build/Products/Release -name flutter_assets -type d -print -quit)
           test -n "$assets"
           sableen-ci verify-assets "$assets"
-      - name: Check macOS distribution credentials
-        id: macos-credentials
-        if: matrix.platform == 'macos' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.sources.result == 'success'
-        env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
-          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
-          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: |
-          if [[ -n "$MACOS_CERTIFICATE" && -n "$MACOS_CERTIFICATE_PASSWORD" &&
-                -n "$MACOS_NOTARY_KEY" && -n "$MACOS_NOTARY_KEY_ID" &&
-                -n "$MACOS_NOTARY_ISSUER_ID" ]]; then
-            echo 'available=true' >> "$GITHUB_OUTPUT"
-          else
-            echo '::notice::macOS signing credentials are incomplete. This run can verify builds but cannot publish a release.'
-          fi
-      - name: Sign, notarize and launch the macOS distribution
-        id: macos-sign
-        if: steps.macos-credentials.outputs.available == 'true'
-        env:
-          MACOS_NOTARIZE: 'true'
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
-          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
-          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
-        run: |
-          bash tool/ci/macos-package.sh
-          echo 'notarized=true' >> "$GITHUB_OUTPUT"
       - name: Package and launch macOS for CI
-        if: matrix.platform == 'macos' && steps.macos-credentials.outputs.available != 'true'
+        if: env.MACOS_NOTARIZE != 'true'
+        run: bash tool/ci/macos-package.sh
+      - name: Sign, notarize and launch the macOS distribution
+        if: env.MACOS_NOTARIZE == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: bash tool/ci/macos-package.sh
       - uses: ./.github/actions/artifact
-        if: matrix.platform == 'macos'
         with: { file: Sableen-macos-universal.zip }
       - name: Test macOS catalog and verified playback
         id: macos-playback
-        if: matrix.platform == 'macos'
         run: flutter test --no-pub --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=base64:$(base64 < rust/tests/data/cenc-av.mp4 | tr -d '\n')" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
       - name: Print macOS playback crash reports
         if: failure() && steps.macos-playback.outcome == 'failure'
@@ -319,8 +301,19 @@ jobs:
           if [[ -d "$reports" ]]; then
             find "$reports" -maxdepth 1 -name 'sableen*.ips' -mmin -30 -exec cat {} +
           fi
+
+  ios:
+    needs: [quality, sources]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.build_apple && needs.quality.result == 'success' }}
+    env:
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
       - name: Build unsigned iOS release and verify bundled assets
-        if: matrix.platform == 'ios'
         run: |
           flutter build ios --release --no-pub --no-codesign
           assets=$(find build/ios/iphoneos/Runner.app -name flutter_assets -type d -print -quit)
@@ -328,7 +321,6 @@ jobs:
           sableen-ci verify-assets "$assets"
       - name: Boot the iOS simulator
         id: simulator
-        if: matrix.platform == 'ios'
         timeout-minutes: 8
         run: |
           set -euo pipefail
@@ -337,20 +329,19 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           printf 'udid=%s\n' "$id" >> "$GITHUB_OUTPUT"
       - name: Test iOS simulator catalog and verified playback
-        if: matrix.platform == 'ios'
         timeout-minutes: 22
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: sableen-ci ios-test
       - name: Preserve iOS simulator diagnostics
-        if: matrix.platform == 'ios' && failure() && steps.simulator.outputs.udid != ''
+        if: failure() && steps.simulator.outputs.udid != ''
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: |
           mkdir -p "$RUNNER_TEMP/ios-test-logs"
           xcrun simctl spawn "$SIMULATOR_UDID" log show --last 5m --style compact --predicate 'process == "Runner"' > "$RUNNER_TEMP/ios-test-logs/runner.log"
       - name: Upload iOS simulator diagnostics
-        if: matrix.platform == 'ios' && failure()
+        if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ios-simulator-diagnostics
@@ -396,7 +387,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk dist/Sableen-android-universal.apk
           sableen-ci verify-assets dist/Sableen-android-universal.apk
       - name: Sign and verify the distribution APK
-        if: needs.sources.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main' && needs.sources.result == 'success'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
           KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_PASSWORD }}
@@ -600,13 +591,12 @@ jobs:
         with: { file: Sableen-web.zip }
 
   packages:
-    needs: [sources, windows, linux, android, web, apple]
+    needs: [sources, windows, linux, android, web, macos]
     if: >-
-      ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
-          needs.sources.result == 'success' && needs.windows.result == 'success' &&
-          needs.linux.result == 'success' && needs.android.result == 'success' &&
-          needs.web.result == 'success' && needs.apple.result == 'success' &&
-          needs.apple.outputs.macos_notarized == 'true' }}
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_release &&
+          github.ref == 'refs/heads/main' && needs.sources.result == 'success' && needs.windows.result == 'success' &&
+          needs.linux.result == 'success' && needs.android.result == 'success' && needs.web.result == 'success' &&
+          needs.macos.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -625,7 +615,7 @@ jobs:
   publish:
     needs: [quality, sources, packages]
     if: >-
-      ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main' &&
           needs.quality.result == 'success' && needs.sources.result == 'success' &&
           needs.packages.result == 'success' }}
     runs-on: ubuntu-24.04

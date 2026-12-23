@@ -51,7 +51,7 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$package"
 ditto -x -k "$package" "$scratch/Applications"
 installed="$scratch/Applications/$(basename "$app")"
 binary=$(/usr/bin/plutil -extract CFBundleExecutable raw "$installed/Contents/Info.plist")
-lipo -verify_arch arm64 x86_64 "$installed/Contents/MacOS/$binary"
+xcrun lipo "$installed/Contents/MacOS/$binary" -verify_arch arm64 x86_64
 codesign --verify --deep --strict "$installed"
 if [[ ${MACOS_NOTARIZE:-false} == true ]]; then
   xcrun stapler validate "$installed"

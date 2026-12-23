@@ -24,8 +24,12 @@ android {
         applicationId = "com.blue.sableen"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Flutter's +build can restart for each release. Android upgrades need
+        // an increasing code even when the build number restarts at 1.
+        val (major, minor, patch) = flutter.versionName.split('.').map(String::toInt)
+        require(major in 0..20 && minor in 0..99 && patch in 0..99 && flutter.versionCode in 1..99)
+        versionCode = major * 1_000_000 + minor * 10_000 + patch * 100 + flutter.versionCode
     }
 
     signingConfigs {

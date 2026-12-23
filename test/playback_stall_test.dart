@@ -4,23 +4,37 @@ import 'package:sableen/playback_stall.dart';
 void main() {
   test('buffer growth and playhead movement restart the stall deadline', () {
     final stall = PlaybackStall();
-    StallAction tick(int time, int position, int buffer) => stall.observe(
+    StallAction tick(
+      int time,
+      int position,
+      int buffer, {
+      bool waiting = true,
+    }) => stall.observe(
       Duration(seconds: time),
       Duration(seconds: position),
       Duration(seconds: buffer),
+      waitingForData: waiting,
     );
 
     expect(tick(0, 0, 0), StallAction.wait);
-    expect(tick(7, 0, 2), StallAction.wait);
-    expect(tick(14, 1, 2), StallAction.wait);
-    expect(tick(21, 1, 1), StallAction.wait);
-    expect(tick(22, 1, 2), StallAction.reopen);
+    expect(tick(12, 0, 2), StallAction.wait);
+    expect(tick(23, 1, 2), StallAction.wait);
+    expect(tick(37, 1, 1), StallAction.wait);
+    expect(tick(39, 1, 2), StallAction.reopen);
+
+    stall.suspend();
+    expect(tick(40, 1, 2, waiting: false), StallAction.wait);
+    expect(tick(48, 1, 8, waiting: false), StallAction.reopen);
   });
 
   test('pause and seek reset the deadline and retries are bounded', () {
     final stall = PlaybackStall();
-    StallAction tick(int time) =>
-        stall.observe(Duration(seconds: time), Duration.zero, Duration.zero);
+    StallAction tick(int time) => stall.observe(
+      Duration(seconds: time),
+      Duration.zero,
+      Duration.zero,
+      waitingForData: false,
+    );
 
     expect(tick(0), StallAction.wait);
     stall.suspend();

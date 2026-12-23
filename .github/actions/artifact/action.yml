@@ -11,7 +11,12 @@ runs:
       working-directory: dist
       env:
         PACKAGE: ${{ inputs.file }}
-      run: sha256sum "$PACKAGE" > "$PACKAGE.sha256"
+      run: |
+        if command -v sha256sum >/dev/null; then
+          sha256sum "$PACKAGE" > "$PACKAGE.sha256"
+        else
+          shasum -a 256 "$PACKAGE" > "$PACKAGE.sha256"
+        fi
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: tested-${{ inputs.file }}

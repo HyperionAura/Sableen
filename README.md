@@ -72,9 +72,10 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端，支持游客浏览
 | --- | --- | --- |
 | Windows x64 | Inno Setup 安装程序 | 安装、资源核验和应用启动 |
 | Android 7.0 及以上 | 通用 APK | ARM64、ARMv7、x86-64，支持 ADB 安装 |
-| Ubuntu 24.04 x64 | DEB | 安装、资源核验和应用启动 |
+| Ubuntu 24.04 x64 | DEB | 在干净的 Ubuntu 环境中安装并启动 |
+| macOS（Apple 芯片与 Intel） | 经公证的通用应用 ZIP | 解压后将应用移到「应用程序」文件夹 |
 | Web | ZIP | Flutter 前端、Rust Wasm 和离线应用外壳 |
-| macOS、iOS | 手动启用 CI 构建，默认关闭 | macOS 应用、iOS 模拟器测试和 iOS 无签名构建 |
+| iOS | 手动启用 CI 构建 | 模拟器测试和无签名构建 |
 
 本地构建使用 Flutter `3.50.2`、Dart `3.14.2` 和 Rust `1.99.1`。Windows 需要 Visual Studio C++ 桌面开发工具、x64 Visual C++ 运行库及 Inno Setup 6。Android 需要 JDK 17、项目指定的 Android SDK 和 NDK，以及用于部署的 Platform Tools。[本地构建](docs/development.md#本地构建) · [依赖配置](.github/actions/setup/action.yml)
 

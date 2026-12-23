@@ -1,5 +1,15 @@
 import 'src/rust/api/hongguo.dart';
 
+class PlaybackSourceUnavailable implements Exception {
+  const PlaybackSourceUnavailable();
+}
+
+bool isPlaybackSourceUnavailable(Object error) =>
+    error is PlaybackSourceUnavailable ||
+    error is String &&
+        (error == 'empty playback URL' ||
+            error.startsWith('NO_COMPATIBLE_RENDITION:'));
+
 /// A manual switch must resolve exactly. A new episode can use a lower tier.
 class PlaybackRequest {
   const PlaybackRequest(

@@ -43,15 +43,21 @@ pub fn version() -> Result<()> {
         valid_version(&version),
         "Expected an app version with three numeric components"
     );
-    let cargo: toml::Table = fs::read_to_string("rust/Cargo.toml")?.parse()?;
-    ensure!(
-        cargo
-            .get("package")
-            .and_then(|p| p.get("version"))
-            .and_then(toml::Value::as_str)
-            == Some(&version),
-        "App and Rust versions differ"
-    );
+    for path in [
+        "rust/Cargo.toml",
+        "rust/media-core/Cargo.toml",
+        "tool/ci-rs/Cargo.toml",
+    ] {
+        let cargo: toml::Table = fs::read_to_string(path)?.parse()?;
+        ensure!(
+            cargo
+                .get("package")
+                .and_then(|p| p.get("version"))
+                .and_then(toml::Value::as_str)
+                == Some(&version),
+            "{path} must declare {version}"
+        );
+    }
     for (path, pattern) in [
         ("rust_builder/pubspec.yaml", r"(?m)^version: ([0-9.]+)\r?$"),
         (

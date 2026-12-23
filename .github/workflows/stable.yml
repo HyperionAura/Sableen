@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       build_apple:
-        description: Build and test iOS and macOS
+        description: Also build and test iOS
         type: boolean
         default: false
 
@@ -74,17 +74,22 @@ jobs:
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (!$crt -or !(Test-Path "$($crt.FullName)/vcruntime140_1.dll")) { throw 'Visual C++ x64 redistributable missing' }
+          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
+            Where-Object { $_.Parent.Parent.Name -match '^\d+\.\d+\.\d+$' -and (Test-Path "$($_.FullName)/vcruntime140_1.dll") } |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
+          if (!$crt) { throw 'Visual C++ x64 redistributable missing' }
           $env:SABLEEN_VC_REDIST = $crt.FullName
           & $compiler tool/ci/windows.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $dir = "$env:RUNNER_TEMP\InstalledSableen"
           $installer = Start-Process dist/Sableen-windows-x64-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"" -Wait -PassThru
           if ($installer.ExitCode) { exit $installer.ExitCode }
-           sableen-ci verify-assets "$dir/data/flutter_assets"
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'libmpv-2.dll', 'rust_lib_sableen.dll') {
+            if (!(Test-Path "$dir/$dll" -PathType Leaf)) { throw "Missing installed runtime $dll" }
+          }
+          sableen-ci verify-assets "$dir/data/flutter_assets"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $app = Start-Process "$dir/sableen.exe" -PassThru
+          $app = Start-Process "$dir/sableen.exe" -WorkingDirectory $dir -PassThru
           try {
             for ($i=0; $i -lt 60; $i++) {
               $app.Refresh()
@@ -201,6 +206,41 @@ jobs:
       - uses: ./.github/actions/setup
       - run: flutter build linux --release --no-pub
       - run: bash tool/ci/linux-package.sh
+      - name: Install and launch the DEB on a clean Ubuntu system
+        run: |
+          docker run --rm -i -e DEBIAN_FRONTEND=noninteractive -e LIBGL_ALWAYS_SOFTWARE=1 \
+            -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -se <<'SMOKE'
+          apt-get update
+          apt-get install -y /dist/Sableen-ubuntu24-amd64.deb xvfb xauth xdotool
+          ldd -r /opt/sableen/sableen > /tmp/sableen-libs 2>&1 || { cat /tmp/sableen-libs; exit 1; }
+          if grep -E 'not found|undefined symbol' /tmp/sableen-libs; then exit 1; fi
+          ldconfig -p > /tmp/sableen-runtime-libs
+          for library in libEGL.so.1 libGLESv2.so.2; do
+            if ! awk -v "library=$library" '$1 == library { found = 1 } END { exit !found }' /tmp/sableen-runtime-libs; then
+              echo "The DEB did not install $library" >&2
+              exit 1
+            fi
+          done
+          xvfb-run -a bash -euc '
+            sableen > /tmp/sableen-launch.log 2>&1 & pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            for ((second = 0; second < 60; second++)); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Sableen exited before opening a window" >&2
+                cat /tmp/sableen-launch.log >&2
+                exit 1
+              fi
+              if xdotool search --onlyvisible --pid "$pid" >/dev/null; then
+                sleep 1
+                if kill -0 "$pid" 2>/dev/null; then exit 0; fi
+              fi
+              sleep 1
+            done
+            echo "Sableen did not open a visible window within 60 seconds" >&2
+            cat /tmp/sableen-launch.log >&2
+            exit 1
+          '
+          SMOKE
       - name: Test catalog and verified playback
         run: |
           pulseaudio --start --exit-idle-time=-1
@@ -210,14 +250,16 @@ jobs:
 
   apple:
     needs: [quality, sources]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apple && !cancelled() && needs.quality.result == 'success' }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
+    outputs:
+      macos_notarized: ${{ steps.macos-sign.outputs.notarized }}
     env:
       SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        platform: [ios, macos]
-    runs-on: macos-15
+        platform: ${{ inputs.build_apple && fromJSON('["macos", "ios"]') || fromJSON('["macos"]') }}
+    runs-on: ${{ matrix.platform == 'macos' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -230,9 +272,53 @@ jobs:
           assets=$(find build/macos/Build/Products/Release -name flutter_assets -type d -print -quit)
           test -n "$assets"
           sableen-ci verify-assets "$assets"
-      - name: Test macOS catalog and verified playback
+      - name: Check macOS distribution credentials
+        id: macos-credentials
+        if: matrix.platform == 'macos' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.sources.result == 'success'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          if [[ -n "$MACOS_CERTIFICATE" && -n "$MACOS_CERTIFICATE_PASSWORD" &&
+                -n "$MACOS_NOTARY_KEY" && -n "$MACOS_NOTARY_KEY_ID" &&
+                -n "$MACOS_NOTARY_ISSUER_ID" ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::macOS signing credentials are incomplete. This run can verify builds but cannot publish a release.'
+          fi
+      - name: Sign, notarize and launch the macOS distribution
+        id: macos-sign
+        if: steps.macos-credentials.outputs.available == 'true'
+        env:
+          MACOS_NOTARIZE: 'true'
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          bash tool/ci/macos-package.sh
+          echo 'notarized=true' >> "$GITHUB_OUTPUT"
+      - name: Package and launch macOS for CI
+        if: matrix.platform == 'macos' && steps.macos-credentials.outputs.available != 'true'
+        run: bash tool/ci/macos-package.sh
+      - uses: ./.github/actions/artifact
         if: matrix.platform == 'macos'
-        run: flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=base64:$(base64 < rust/tests/data/cenc-av.mp4 | tr -d '\n')" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
+        with: { file: Sableen-macos-universal.zip }
+      - name: Test macOS catalog and verified playback
+        id: macos-playback
+        if: matrix.platform == 'macos'
+        run: flutter test --no-pub --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=base64:$(base64 < rust/tests/data/cenc-av.mp4 | tr -d '\n')" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
+      - name: Print macOS playback crash reports
+        if: failure() && steps.macos-playback.outcome == 'failure'
+        run: |
+          reports=~/Library/Logs/DiagnosticReports
+          if [[ -d "$reports" ]]; then
+            find "$reports" -maxdepth 1 -name 'sableen*.ips' -mmin -30 -exec cat {} +
+          fi
       - name: Build unsigned iOS release and verify bundled assets
         if: matrix.platform == 'ios'
         run: |
@@ -514,8 +600,13 @@ jobs:
         with: { file: Sableen-web.zip }
 
   packages:
-    needs: [sources, windows, linux, android, web]
-    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.sources.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' && needs.web.result == 'success' }}
+    needs: [sources, windows, linux, android, web, apple]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+          needs.sources.result == 'success' && needs.windows.result == 'success' &&
+          needs.linux.result == 'success' && needs.android.result == 'success' &&
+          needs.web.result == 'success' && needs.apple.result == 'success' &&
+          needs.apple.outputs.macos_notarized == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -526,18 +617,17 @@ jobs:
         with:
           pattern: tested-*
           path: incoming
-      - name: Check all four CI packages against their build-runner digests
+      - name: Check all five CI packages against their build-runner digests
         run: |
           sableen-ci verify-release
           (cd dist && sha256sum --check SHA256SUMS)
 
   publish:
-    needs: [quality, sources, packages, apple]
+    needs: [quality, sources, packages]
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
           needs.quality.result == 'success' && needs.sources.result == 'success' &&
-          needs.packages.result == 'success' &&
-          (needs.apple.result == 'success' || (!inputs.build_apple && needs.apple.result == 'skipped')) }}
+          needs.packages.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

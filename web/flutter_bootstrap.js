@@ -40,5 +40,9 @@ async function prepareMediaRequests() {
   });
 }
 
-window.sableenMediaReady = () => prepareMediaRequests().catch(() => false);
+let mediaPreparation;
+window.sableenMediaReady = () => mediaPreparation ??= prepareMediaRequests()
+  .catch(() => false)
+  .finally(() => { mediaPreparation = undefined; });
+void window.sableenMediaReady();
 _flutter.loader.load();

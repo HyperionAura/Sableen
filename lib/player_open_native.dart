@@ -27,6 +27,7 @@ Future<void> openPlayerMedia(
     if (!active()) return;
     if (_boundedDemux[native] != true) {
       await native.setProperty('cache-on-disk', 'no');
+      await native.setProperty('network-timeout', '12');
       if (await native.getProperty('cache-on-disk') != 'no') {
         throw StateError('The decoder could not disable its disk cache');
       }

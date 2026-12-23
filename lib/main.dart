@@ -22,7 +22,7 @@ void main() {
       defaultTargetPlatform == TargetPlatform.iOS;
   PaintingBinding.instance.imageCache
     ..maximumSize = mobile ? 32 : 64
-    ..maximumSizeBytes = (mobile ? 12 : 24) << 20;
+    ..maximumSizeBytes = (mobile ? 8 : 16) << 20;
   runApp(const Sableen());
 }
 

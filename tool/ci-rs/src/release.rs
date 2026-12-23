@@ -8,8 +8,9 @@ use std::{
     process::Command,
 };
 
-const PACKAGES: [&str; 4] = [
+const PACKAGES: [&str; 5] = [
     "Sableen-android-universal.apk",
+    "Sableen-macos-universal.zip",
     "Sableen-ubuntu24-amd64.deb",
     "Sableen-web.zip",
     "Sableen-windows-x64-setup.exe",
@@ -175,7 +176,7 @@ pub fn publish() -> Result<()> {
             );
             let run_id = env::var("GITHUB_RUN_ID")?;
             let notes = format!(
-                "由 [GitHub Actions](https://github.com/{repo}/actions/runs/{run_id}) 编译并测试。提交 `{sha}`。\n\nAndroid 使用通用 APK，Windows x64 使用安装程序，Ubuntu 24.04 x64 使用 DEB。Web ZIP 可自行部署。各附件的 SHA-256 见 `SHA256SUMS`。\n\n验证构建来源可运行 `gh attestation verify <file> --repo {repo}`。"
+                "由 [GitHub Actions](https://github.com/{repo}/actions/runs/{run_id}) 编译并测试。提交 `{sha}`。\n\nAndroid 使用通用 APK，Windows x64 使用安装程序，Ubuntu 24.04 x64 使用 DEB。macOS 使用已公证的通用应用 ZIP。Web ZIP 可自行部署。各附件的 SHA-256 见 `SHA256SUMS`。\n\n验证构建来源可运行 `gh attestation verify <file> --repo {repo}`。"
             );
             serde_json::from_str(&gh(&[
                 "api",
@@ -285,7 +286,7 @@ mod tests {
             fs::read_to_string(verified.join(CHECKSUMS))?
                 .lines()
                 .count(),
-            4
+            PACKAGES.len()
         );
         let name = PACKAGES[0];
         let artifact = incoming.join(format!("tested-{name}"));

@@ -22,7 +22,6 @@ class DramaShelf extends StatelessWidget {
     required this.onOpen,
     required this.emptyText,
     this.history = false,
-    this.loadingSeries,
   });
 
   final Library library;
@@ -31,7 +30,6 @@ class DramaShelf extends StatelessWidget {
   final void Function(Drama, ImageProvider, Episode?) onOpen;
   final String emptyText;
   final bool history;
-  final String? loadingSeries;
 
   @override
   Widget build(BuildContext context) {
@@ -180,15 +178,12 @@ class DramaShelf extends StatelessWidget {
                     progress.durationMs > 0
                 ? (progress.positionMs / progress.durationMs).clamp(0.0, 1.0)
                 : null;
-            final loading = loadingSeries == drama.id;
-            final coverage = loading
-                ? context.tr('正在加载分集…', '正在載入分集…', 'Loading episodes…')
-                : episodeCoverageLabel(
-                    context,
-                    drama,
-                    canLoadEpisodes: library.canLoadEpisodes(drama),
-                    compact: narrow,
-                  );
+            final coverage = episodeCoverageLabel(
+              context,
+              drama,
+              canLoadEpisodes: library.canLoadEpisodes(drama),
+              compact: narrow,
+            );
             final category = library.catalogId(drama.id) != drama.id
                 ? 'FlickReels'
                 : origin == Publisher.comic
@@ -328,16 +323,11 @@ class DramaShelf extends StatelessWidget {
                   style: titleStyle,
                 ),
                 const SizedBox(height: 4),
-                Semantics(
-                  liveRegion: loading,
-                  child: Text(
-                    coverage,
-                    maxLines: statusLines,
-                    overflow: TextOverflow.ellipsis,
-                    style: statusStyle.copyWith(
-                      color: loading ? colors.primary : colors.onSurfaceVariant,
-                    ),
-                  ),
+                Text(
+                  coverage,
+                  maxLines: statusLines,
+                  overflow: TextOverflow.ellipsis,
+                  style: statusStyle.copyWith(color: colors.onSurfaceVariant),
                 ),
               ],
             );
@@ -388,7 +378,7 @@ class DramaShelf extends StatelessWidget {
                 drama: drama,
                 poster: image,
                 category: category,
-                canPlay: !loading,
+                canPlay: true,
               );
               if (context.mounted && play == true) open();
             }
@@ -417,7 +407,7 @@ class DramaShelf extends StatelessWidget {
                       child: Semantics(
                         button: true,
                         child: InkWell(
-                          onTap: loading ? null : open,
+                          onTap: open,
                           onLongPress: openDetails,
                           onSecondaryTap: openDetails,
                         ),

@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "rust_lib_sableen"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "aes",
  "base64",
@@ -1144,7 +1144,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sableen-ci"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "base64",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "sableen-media-core"
-version = "1.0.5"
+version = "1.0.6"
 
 [[package]]
 name = "scopeguard"

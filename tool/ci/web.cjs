@@ -114,15 +114,21 @@ async function selectColumns(page, name) {
 async function openCatalog(page) {
   await page.locator('flt-semantics-placeholder').dispatchEvent('click');
   const input = page.getByRole('searchbox');
-  const playback = page.getByRole('button', { name: /^(播放|暂停)$/ }).first();
-  await input.or(playback).first().waitFor();
-  if (await input.isVisible()) return;
-  // Mouse movement reveals the header if the startup player hid its controls.
-  await page.mouse.move(100, 80);
   const catalog = page.getByRole('button', { name: '剧场', exact: true });
-  await catalog.or(input).first().waitFor();
-  if (await catalog.isVisible()) await catalog.dispatchEvent('click');
-  await input.waitFor();
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    if (await input.isVisible()) return;
+    if (await catalog.isVisible()) {
+      await catalog.dispatchEvent('click');
+      await input.waitFor();
+      return;
+    }
+    assert(Date.now() < deadline, 'The startup player never exposed the catalog');
+    // Keep moving until Flutter attaches the player and its hover region.
+    await page.mouse.move(80, 70);
+    await page.mouse.move(100, 80);
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
 }
 
 async function searchTitles(page, title, previous) {

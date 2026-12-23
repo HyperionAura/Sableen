@@ -20,6 +20,7 @@ import 'playback.dart';
 import 'playback_handoff.dart';
 import 'playback_window.dart';
 import 'player_sheet.dart';
+import 'playback_feedback.dart';
 import 'preferences.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
@@ -107,7 +108,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Timer? searchTimer;
   Future<List<Drama>>? ranked;
   bool enteringTheater = false;
-  String? loadingSeries;
   final _refreshing = ValueNotifier(false);
   final _pull = ValueNotifier<RefreshIndicatorStatus?>(null);
   late final _refreshVisuals = Listenable.merge([_refreshing, _pull]);
@@ -533,82 +533,36 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _startupPending = false;
     enteringTheater = true;
     try {
-      if (!preferOffline &&
-          library.canLoadEpisodes(drama) &&
-          drama.fullEpisodes.isEmpty &&
-          library.shouldRefreshSeries(drama.id)) {
-        final messenger = ScaffoldMessenger.of(context);
-        setState(() => loadingSeries = drama.id);
-        final keep = selected?.id;
-        try {
-          drama = await library.loadSeries(drama);
-          if (!mounted) return;
-          selected = keep == null
-              ? null
-              : drama.episodes
-                    .where((episode) => episode.id == keep)
-                    .firstOrNull;
-        } catch (_) {
-          if (!mounted) return;
-          final cached = drama.episodes.any(
-            (episode) =>
-                episode.isFullLength ||
-                episode.isPreview ||
-                episode.playsHongguoApp,
-          );
-          if (!cached) {
-            messenger.showSnackBar(
-              SnackBar(
-                content: Text(
-                  context.tr(
-                    '暂时无法加载分集，请稍后重试',
-                    '暫時無法載入分集，請稍後重試',
-                    'Could not load episodes. Try again in a moment.',
-                  ),
-                ),
-              ),
-            );
-            return;
-          }
-          messenger.showSnackBar(
-            SnackBar(
-              content: Text(
-                context.tr(
-                  '分集刷新失败，使用已缓存版本',
-                  '分集重新整理失敗，使用已快取版本',
-                  'Could not refresh episodes. Using the saved edition.',
-                ),
-              ),
-            ),
-          );
-        } finally {
-          if (mounted) setState(() => loadingSeries = null);
-        }
-      }
-      if (selected == null && !preferOffline) {
-        final continuation = await library.resumeSeason(drama);
-        if (!mounted) return;
-        if (continuation.id != drama.id) poster = null;
-        drama = continuation;
-      }
-      var episode = drama.startingIndex(
-        selectedId: selected?.id,
-        last: library.latestPlayable(drama),
-      );
-      if (episode == null) {
-        final choice = await showPlayerSheet<EpisodeChoice>(
-          context: context,
-          rotated: false,
-          sidePanel: true,
-          builder: (_) => EpisodePicker(
-            drama: drama,
-            seasons: library.seasonsFor(drama),
-            editionsFor: library.editionsFor,
-            history: library.history,
-            descriptionFor: library.descriptionFor,
-            castFor: library.castFor,
-          ),
+      if (!preferOffline) drama = library.byId[drama.id] ?? drama;
+      final last = library.latestPlayable(drama);
+      var episode = drama.startingIndex(selectedId: selected?.id, last: last);
+      final requested = drama;
+      final refreshEpisodes =
+          !preferOffline &&
+          library.canLoadEpisodes(requested) &&
+          library.shouldRefreshSeries(requested.id);
+      final needsEpisodes = episode == null && refreshEpisodes;
+      final needsContinuation =
+          selected == null &&
+          episode != null &&
+          last?.completed == true &&
+          drama.endsSeasonAt(episode) &&
+          drama.episodes[episode].id == last?.episode &&
+          !drama.episodes[episode].replacesShorterCut(last!);
+      if (!preferOffline && (needsEpisodes || needsContinuation)) {
+        await _pushTheater(
+          drama,
+          null,
+          file: selected,
+          poster: poster,
+          resolveDrama: () => needsEpisodes
+              ? library.loadSeries(drama)
+              : library.resumeSeason(drama),
         );
+        return;
+      }
+      if (episode == null) {
+        final choice = await _pickEpisode(context, drama);
         if (!mounted || choice == null) return;
         if (drama.id != choice.season.id) poster = null;
         drama = choice.season;
@@ -618,14 +572,41 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       await _pushTheater(
         drama,
         episode,
-        file: selected,
+        file: preferOffline ? selected : null,
         poster: poster,
         preferOffline: preferOffline,
       );
+      if (mounted &&
+          refreshEpisodes &&
+          requested.fullEpisodes.isEmpty &&
+          library.shouldRefreshSeries(requested.id)) {
+        library.loadSeries(requested).ignore();
+      }
     } finally {
       _finishedWatching();
     }
   }
+
+  Future<EpisodeChoice?> _pickEpisode(BuildContext context, Drama drama) =>
+      showPlayerSheet<EpisodeChoice>(
+        context: context,
+        rotated: false,
+        sidePanel: true,
+        builder: (_) => _episodePicker(drama),
+      );
+
+  EpisodePicker _episodePicker(
+    Drama drama, {
+    ValueChanged<EpisodeChoice>? onSelected,
+  }) => EpisodePicker(
+    drama: drama,
+    seasons: library.seasonsFor(drama),
+    editionsFor: library.editionsFor,
+    history: library.history,
+    descriptionFor: library.descriptionFor,
+    castFor: library.castFor,
+    onSelected: onSelected,
+  );
 
   void _finishedWatching() {
     enteringTheater = false;
@@ -640,23 +621,39 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _pushTheater(
     Drama drama,
-    int index, {
+    int? index, {
     Episode? file,
     ImageProvider? poster,
     bool preferOffline = false,
     int? resumeMs,
     StartupRecommendations? recommendations,
+    Future<Drama> Function()? resolveDrama,
   }) async {
     if (_pendingHandoff != null) return;
     final direct = _showStartup;
     final enteringFullscreen = kIsWeb ? null : _nativeFullscreen(true);
     try {
       if (kIsWeb && resumeMs == null) setTheaterFullscreen(true).ignore();
-      if (!direct && enteringFullscreen != null) await enteringFullscreen;
       if (!mounted || _pendingHandoff != null) return;
+      Future<Drama>? lookup;
+      EpisodeChoice? chosen;
 
       Widget buildTheater(BuildContext context) {
         final theme = Theme.of(context);
+        Widget playback(Drama title, int episode, {Episode? override}) =>
+            Theater(
+              library: library,
+              drama: title,
+              initial: episode,
+              initialFile: override,
+              initialPositionMs: resumeMs,
+              recommendations: recommendations,
+              onReceiveHandoff: _prepareHandoff,
+              preferOffline: preferOffline,
+              poster: drama.id == title.id ? poster : null,
+              allowSmallWindow: widget.preferences.allowSmallWindow,
+              preferences: widget.preferences,
+            );
         return Theme(
           data: theme.brightness == Brightness.dark
               ? theme
@@ -666,19 +663,77 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   Palette.monet,
                   seed: theme.colorScheme.primary,
                 ),
-          child: Theater(
-            library: library,
-            drama: drama,
-            initial: index,
-            initialFile: file,
-            initialPositionMs: resumeMs,
-            recommendations: recommendations,
-            onReceiveHandoff: _prepareHandoff,
-            preferOffline: preferOffline,
-            poster: poster,
-            allowSmallWindow: widget.preferences.allowSmallWindow,
-            preferences: widget.preferences,
-          ),
+          child: index != null
+              ? playback(drama, index, override: file)
+              : StatefulBuilder(
+                  builder: (context, setRouteState) => FutureBuilder<Drama>(
+                    future: lookup ??= resolveDrama!(),
+                    builder: (context, snapshot) {
+                      final title = snapshot.data ?? drama;
+                      if (snapshot.connectionState == ConnectionState.done) {
+                        final next =
+                            chosen?.index ??
+                            title.startingIndex(
+                              selectedId: file?.id,
+                              last: library.latestPlayable(title),
+                            );
+                        if (next != null) {
+                          return playback(chosen?.season ?? title, next);
+                        }
+                      }
+                      final loading =
+                          snapshot.connectionState != ConnectionState.done;
+                      final hasEpisodes =
+                          title.episodes.isNotEmpty ||
+                          title.publishedIds?.isNotEmpty == true;
+                      void retry() =>
+                          setRouteState(() => lookup = resolveDrama!());
+                      return Scaffold(
+                        appBar: AppBar(
+                          title: loading || !hasEpisodes
+                              ? Text(title.title)
+                              : null,
+                          actions: [
+                            if (!loading && hasEpisodes && snapshot.hasError)
+                              IconButton(
+                                onPressed: retry,
+                                icon: const Icon(Icons.refresh_rounded),
+                                tooltip: context.tr('重试', '重試', 'Retry'),
+                              ),
+                          ],
+                        ),
+                        body: loading
+                            ? PlaybackWait(
+                                label: context.tr(
+                                  '正在加载分集',
+                                  '正在載入分集',
+                                  'Loading episodes',
+                                ),
+                                poster: poster,
+                                showPosterImmediately: true,
+                              )
+                            : hasEpisodes
+                            ? _episodePicker(
+                                title,
+                                onSelected: (choice) =>
+                                    setRouteState(() => chosen = choice),
+                              )
+                            : Center(
+                                child: FilledButton.tonal(
+                                  onPressed: retry,
+                                  child: Text(
+                                    context.tr(
+                                      '分集加载失败，重试',
+                                      '分集載入失敗，重試',
+                                      'Could not load episodes. Retry.',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                      );
+                    },
+                  ),
+                ),
         );
       }
 
@@ -906,7 +961,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             columns: widget.preferences.columns,
             titles: items,
             history: history,
-            loadingSeries: loadingSeries,
             onOpen: (drama, poster, episode) {
               if (!history && query.isNotEmpty) {
                 unawaited(

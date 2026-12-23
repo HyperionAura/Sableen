@@ -9,7 +9,7 @@ bool get _mobilePlayback =>
     defaultTargetPlatform == TargetPlatform.iOS;
 
 int get playbackDemuxAheadBytes => (_mobilePlayback ? 8 : 16) << 20;
-int get playbackDemuxBackBytes => (_mobilePlayback ? 1 : 4) << 20;
+int get playbackDemuxBackBytes => (_mobilePlayback ? 1 : 4) << 19;
 
 class StreamingWorkerUnavailable implements Exception {
   const StreamingWorkerUnavailable();

@@ -42,7 +42,7 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
-仅构建 ARM64 时，运行 `flutter build apk --release --target-platform android-arm64 --split-per-abi`，输出为 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`。Flutter 为分架构包添加版本号偏移。以 `1.0.4+6` 为例，ARM64 包的 `versionCode` 为 2006，通用包为 6。覆盖安装还需确保新包的 `versionCode` 不低于已安装版本。`verify-assets` 直接检查 APK 时要求通用包包含上述三种架构。
+仅构建 ARM64 时，运行 `flutter build apk --release --target-platform android-arm64`，默认输出为 `build/app/outputs/flutter-apk/app-release.apk`。从 `1.0.6+1` 起，Android 以发行版本和构建号生成 `versionCode`。通用包编号为 `1000601`，可覆盖使用同一证书的旧版。使用 `--split-per-abi` 时，Flutter 会按架构添加偏移。`verify-assets` 检查 APK 时要求通用包包含上述三种架构。
 
 `sableen-ci android-catalog` 在应用冷启动后核对「猜你喜欢」及两个红果频道的选中状态和可见剧目。通过片方正片审计后，CI 在独立模拟器上运行 `android-offline`，按剧名定位作品并下载指定分集。模拟器断网后，测试冷启动应用，从「下载」页打开同一集，在回放前后确认系统均无默认网络。
 
@@ -123,13 +123,15 @@ Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显
 
 手机端设置的「权限与功能」可打开系统应用权限页。支持画中画的 Android 设备还可单独控制播放器是否显示小窗入口，并在同一页查看和管理系统授权。系统授权状态在返回应用后刷新。[权限设置](../lib/device_access_settings.dart)
 
-常规切集与切档复用播放器和视频组件。libmpv 关闭磁盘缓存，移动端前向与回看缓存分别为 8 MiB 和 1 MiB，桌面端为 16 MiB 和 4 MiB。移动端 Flutter 图片缓存上限为 32 项和 12 MiB，桌面端为 64 项和 24 MiB，海报按显示宽度和最高 2.5 倍像素密度估算解码尺寸。系统报告内存压力时，Flutter 回收闲置图片并保留仍在显示的图片索引。应用清理演职员、搜索和分季列表等可重建缓存，保留剧目目录、收藏、观看历史和已加载分集。解码帧、纹理和平台资源另计。弹幕最多复用 64 份文字排版，在有弹幕显示或即将出现时按屏幕刷新节奏插值。插值窗口最长 400 ms，暂停、缓冲和减少动态效果模式下停止滚动。[播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
+常规切集与切档复用播放器和视频组件。libmpv 关闭磁盘缓存，移动端前向与回看缓存分别为 8 MiB 和 0.5 MiB，桌面端为 16 MiB 和 2 MiB。移动端 Flutter 图片缓存上限为 32 项和 8 MiB，桌面端为 64 项和 16 MiB，海报按显示宽度和最高 2.5 倍像素密度估算解码尺寸。系统报告内存压力时，Flutter 回收闲置图片并保留仍在显示的图片索引。应用清理演职员、搜索和分季列表等可重建缓存，保留剧目目录、收藏、观看历史和已加载分集。解码帧、纹理和平台资源另计。弹幕最多复用 64 份文字排版，在有弹幕显示或即将出现时按屏幕刷新节奏插值。插值窗口最长 400 ms，暂停、缓冲和减少动态效果模式下停止滚动。[播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
 
 在线正片的[预缓冲队列](../lib/playback_prefetch.dart)按实际接播顺序保留至多三集，依次考虑同季、下一季和相关作品。当前进度达到 50% 时，三集的片头目标分别为各自时长的 30%、20%、10%，达到 80% 时增至 50%、40%、30%。队列可在读取一批媒体数据时解析下一片源。每批完成后重新检查进度，优先补齐最近一集缺少的部分。切集时播放器接管已准备的会话，后续条目按新顺序复用。若片源仍在解析，最多等待 2 秒再按常规流程打开。
 
 在上述阶段开始前，原生端最多预热一个上滑目标。推荐开场满 800 ms 后可准备下一部首集，常规播放满 3 秒后可准备同季下一集。预热仅尝试一个 256 KiB 的 MP4 块或一个不超过 4 MiB 的 HLS 分段，片源解析和索引另计。预热不会触发访客设备轮换。目标与接播顺序一致时复用原会话，换剧候选不参与自动接播。
 
 滑动时显示目标剧名或集数，松手时核对作品和分集 ID，避免推荐窗口结束后误切。首次取址、连续切集或自动重试时，新的选择会中止对上一次取址的等待。整部作品播完后，一旦选定下一部作品，即可在首集加载时继续切集。迟到的会话会被释放，未播放的分集不会写入观看历史。切集时优先显示已有海报，加载提示延迟 200 ms 显示。续播时先显示已知进度，取得总时长后再启用时间轴并显示缓冲范围。[播放反馈](../lib/playback_feedback.dart)
+
+点击剧目时优先使用已有分集。需要查询分集时，直接进入播放页显示进度，并可返回取消打开。播放器区分查找片源、打开视频、缓冲和重试。网络等待连续 16 秒无进展才恢复，解码停滞则等待 8 秒。缓冲范围明显增长会延长网络等待。临时故障最多自动从原进度重开两次。片源为空且没有可用公开预览时，显示手动重试入口。[播放器](../lib/playback.dart) · [停滞检测](../lib/playback_stall.dart)
 
 预缓冲不创建额外的解码器。播放器提供缓冲范围时，优先为当前视频保留约 2 秒实际播放时间，已缓冲至片尾时除外。暂停、拖动或当前播放缓冲时停止发起新块请求。待播条目超过 5 分钟后不再复用，进入后台、切换片源清晰度或退出时释放待播缓存。系统报告内存压力时释放待播会话，切到其他分集后再恢复预取。从下载页进入离线播放和单独播放预览片段时不发起预缓冲。
 
@@ -380,7 +382,9 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="E
 
 ## 稳定版发布
 
-默认构建 Windows、Linux、Android 和 Web。仅在 GitHub Actions 中手动运行 `Stable build and release` 并勾选 `Build and test iOS and macOS`（`build_apple`）时，才会启动两个 Apple 平台的构建与测试。启用后，两项检查均须通过才能发布。
+发行目标为 Windows x64、Ubuntu 24.04 amd64、Apple 芯片及 Intel macOS、Android 和 Web。CI 在干净的 Ubuntu 24.04 容器中安装 DEB 并启动。macOS ZIP 解压后可将应用拖入「应用程序」文件夹。CI 核验两种架构，启动解压后的应用并在发布前验证公证。手动运行工作流并勾选 `Build and test iOS`（`build_apple`）可额外执行 iOS 构建和模拟器测试。[发布工作流](../.github/workflows/stable.yml)
+
+macOS 发布需要将 Developer ID Application 的 PKCS#12 和密码保存为 `MACOS_CERTIFICATE`（Base64）与 `MACOS_CERTIFICATE_PASSWORD`。将 App Store Connect 的 `.p8` 私钥以 Base64 保存为 `MACOS_NOTARY_KEY`，并配置 `MACOS_NOTARY_KEY_ID` 与 `MACOS_NOTARY_ISSUER_ID`。打包脚本签署应用及内置组件，提交 Apple 公证，附上公证凭据，再通过 Gatekeeper 核验解压后的应用。[macOS 打包](../tool/ci/macos-package.sh)
 
 拉取请求运行质量检查、平台构建和冒烟测试。`main` 的推送或手动触发通过这些检查、APK 签名与安装包摘要验证后，按 `pubspec.yaml` 的版本发布。将 `ANDROID_RELEASE_KEYSTORE` 和 `ANDROID_RELEASE_PASSWORD` 配置为仓库 Secrets，将 `ANDROID_RELEASE_CERT_SHA256` 配置为仓库变量。密钥库别名为 `sableen`。发布工具核对草稿附件的摘要，发布 `SHA256SUMS` 并附带构建来源证明。[发布工作流](../.github/workflows/stable.yml) · [Rust 发布工具](../tool/ci-rs/src/release.rs)
 

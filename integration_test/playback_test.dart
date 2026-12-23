@@ -1535,6 +1535,45 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
   }
+  testWidgets('An empty playback source does not schedule a reload', (
+    tester,
+  ) async {
+    var opens = 0;
+    final library = Library(_TestPreferences());
+    addTearDown(library.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Theater(
+          library: library,
+          drama: const Drama(
+            id: 'empty-source',
+            title: '空片源',
+            tags: [],
+            episodes: [Episode(id: '11111', title: '第一集', url: '')],
+          ),
+          initial: 0,
+          openCenc: (_, _, _) async {
+            opens++;
+            return const PlaybackSource('');
+          },
+        ),
+      ),
+    );
+    final clock = Stopwatch()..start();
+    final unavailable = find.text('本集暂无可用片源');
+    while (unavailable.evaluate().isEmpty) {
+      if (clock.elapsed > const Duration(seconds: 5)) {
+        fail('Missing empty-source status after $opens opens');
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(seconds: 2));
+    expect(opens, 1);
+    final player = tester.widget<Video>(find.byType(Video)).controller.player;
+    expect(player.state.playlist.medias, isEmpty);
+    await _unmountPlayer(tester, player);
+  });
+
   Future<void> swipeDuringResume(
     WidgetTester tester, {
     required bool retry,

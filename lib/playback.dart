@@ -102,6 +102,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool mediaOpened = false;
   bool awaitingNetworkStart = false;
   bool needsStreamingWorker = false;
+  bool _sourceUnavailable = false;
+  bool _openingVideo = false;
   bool background = false, seeking = false;
   bool choosingNext = false;
   bool advancePending = false;
@@ -253,6 +255,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       player.stream.width.listen((_) => _update()),
       player.stream.height.listen((_) => _update()),
       player.stream.buffering.listen((_) {
+        _watchPlayback();
         _resetEvidence();
         _scheduleControls();
         _update();
@@ -305,19 +308,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         if (!background) unawaited(_advance());
         _update();
       }),
-      player.stream.error.listen((error) {
-        // A stopped track can report a late error. Loading a new resource
-        // clears HTMLMediaElement.error, so a current browser failure is
-        // actionable even before the first position update.
-        if (!closed &&
-            !opening &&
-            mediaOpened &&
-            !completed &&
-            ((!awaitingNetworkStart && error.isNotEmpty) ||
-                (kIsWeb && _browserVideo.hasError))) {
-          _recover();
-        }
-      }),
+      if (kIsWeb)
+        player.stream.error.listen((_) {
+          // Native error events come from mpv logs. Native recovery uses the
+          // playhead and end-of-file state so a recoverable read error can pass.
+          if (!closed && !opening && mediaOpened && _browserVideo.hasError) {
+            _recover();
+          }
+        }),
     ]);
   }
 
@@ -365,7 +363,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         !completed &&
         !pausedByUser &&
         mediaOpened &&
-        (player.state.playing || awaitingNetworkStart);
+        (!kIsWeb ||
+            player.state.playing ||
+            player.state.buffering ||
+            awaitingNetworkStart);
     if (!active()) {
       stallTimer?.cancel();
       stall.suspend();
@@ -396,14 +397,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         elapsed.elapsed,
         player.state.position,
         player.state.buffer,
+        waitingForData: awaitingNetworkStart || player.state.buffering,
       );
       if (action != StallAction.wait) {
         _recover(action: action);
       }
     }
 
-    check();
     stallTimer = Timer.periodic(const Duration(seconds: 1), (_) => check());
+    check();
   }
 
   @override
@@ -707,9 +709,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final existing = (drama.id, episode.id);
     if (series != null) _recommendationIntro = recommendation;
     opening = true;
+    _openingVideo = false;
     mediaOpened = false;
     awaitingNetworkStart = false;
     needsStreamingWorker = false;
+    _sourceUnavailable = false;
     completed = false;
     advancePending = false;
     dragging = null;
@@ -868,11 +872,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       final source =
           cenc?.url ?? local ?? buffered?.url ?? await playbackUrl(episode);
       if (!current()) return;
+      if (source.trim().isEmpty) throw const PlaybackSourceUnavailable();
       final http =
           source.startsWith('https://') || source.startsWith('http://');
       // libmpv can go idle after an HTTP read timeout before emitting any
       // metadata. Keep the bounded startup watchdog alive in that state.
       awaitingNetworkStart = http && play && !background;
+      _openingVideo = true;
+      _update();
       if (kIsWeb) _browserVideo.prepare(prefetched: buffered != null);
       await openPlayerMedia(
         player,
@@ -917,9 +924,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }
       if (!current()) return;
       needsStreamingWorker = error is StreamingWorkerUnavailable;
+      _sourceUnavailable = isPlaybackSourceUnavailable(error);
       _recover(
         retryable:
             !needsStreamingWorker &&
+            !_sourceUnavailable &&
             error is! FormatException &&
             error is! UnsupportedError &&
             !isHongguoIdentityLimited(error),
@@ -1573,6 +1582,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         ? context.tr('正在准备续播', '正在準備續播', 'Preparing to resume')
         : failed
         ? null
+        : opening && !_openingVideo
+        ? context.tr('正在查找片源', '正在尋找片源', 'Finding a playback source')
         : opening || awaitingNetworkStart
         ? context.tr('正在打开视频', '正在開啟影片', 'Opening video')
         : player.state.buffering && (playing || seeking)
@@ -1721,6 +1732,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                 '在线播放需要浏览器启用 Service Worker',
                                 '線上播放需要瀏覽器啟用 Service Worker',
                                 'Online playback requires service workers in your browser',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: colors.onMedia),
+                            ),
+                          if (_sourceUnavailable)
+                            Text(
+                              context.tr(
+                                '本集暂无可用片源',
+                                '本集暫無可用片源',
+                                'No playback source is available for this episode.',
                               ),
                               textAlign: TextAlign.center,
                               style: TextStyle(color: colors.onMedia),

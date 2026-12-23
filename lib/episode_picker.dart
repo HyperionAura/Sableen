@@ -23,6 +23,7 @@ class EpisodePicker extends StatefulWidget {
     this.history = const [],
     this.descriptionFor,
     this.castFor,
+    this.onSelected,
     this.selectSeasonFirst = false,
     this.rotated = false,
   });
@@ -34,6 +35,7 @@ class EpisodePicker extends StatefulWidget {
   final List<Progress> history;
   final String? Function(Drama)? descriptionFor;
   final Future<List<PublicCastMember>> Function(Drama)? castFor;
+  final ValueChanged<EpisodeChoice>? onSelected;
   final bool selectSeasonFirst;
   final bool rotated;
 
@@ -469,10 +471,15 @@ class _EpisodePickerState extends State<EpisodePicker> {
                             : Text(details.join(' · ')),
                         onTap: index == null
                             ? null
-                            : () => Navigator.pop(context, (
-                                season: season,
-                                index: index,
-                              )),
+                            : () {
+                                final choice = (season: season, index: index);
+                                final onSelected = widget.onSelected;
+                                if (onSelected == null) {
+                                  Navigator.pop(context, choice);
+                                } else {
+                                  onSelected(choice);
+                                }
+                              },
                       );
                     },
                   ),

@@ -387,7 +387,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk dist/Sableen-android-universal.apk
           sableen-ci verify-assets dist/Sableen-android-universal.apk
       - name: Sign and verify the distribution APK
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main' && needs.sources.result == 'success'
+        if: needs.sources.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
           KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_PASSWORD }}
@@ -591,12 +591,12 @@ jobs:
         with: { file: Sableen-web.zip }
 
   packages:
-    needs: [sources, windows, linux, android, web, macos]
+    needs: [sources, windows, linux, android, web, macos, ios]
     if: >-
       ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_release &&
           github.ref == 'refs/heads/main' && needs.sources.result == 'success' && needs.windows.result == 'success' &&
           needs.linux.result == 'success' && needs.android.result == 'success' && needs.web.result == 'success' &&
-          needs.macos.result == 'success' }}
+          needs.macos.result == 'success' && (!inputs.build_apple || needs.ios.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

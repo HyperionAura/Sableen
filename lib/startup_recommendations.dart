@@ -16,14 +16,13 @@ class StartupRecommendations {
     required Drama? Function(String) titleById,
     required Iterable<Progress> history,
     required Set<String> favorites,
-    required Iterable<String> popular,
+    required Map<String, int> popularRank,
     required int now,
     Random? random,
     String? previousSeries,
     Map<String, int> skips = const {},
   }) {
     final rng = random ?? Random();
-    final popularRank = {for (final (rank, id) in popular.indexed) id: rank};
     final bySeries = <String, ({Drama title, EpisodeChoice choice})>{};
     for (final title in catalog) {
       final choice = _preferredPremiere(editions(title));
@@ -71,17 +70,22 @@ class StartupRecommendations {
 
   EpisodeChoice? get first => _choices.firstOrNull;
 
+  // The player usually traverses this list sequentially. Resolve the exact
+  // edition first, falling back to series identity for a changed edition.
+  late final _indices = {
+    for (final (i, choice) in _choices.indexed) choice.season.id: i,
+  };
+  int _indexOf(Drama current) =>
+      _indices[current.id] ??
+      _choices.indexWhere((choice) => current.sharesSeries(choice.season));
+
   EpisodeChoice? after(Drama current) {
-    final index = _choices.indexWhere(
-      (choice) => current.sharesSeries(choice.season),
-    );
-    return _choices.skip(index + 1).firstOrNull;
+    final next = _indexOf(current) + 1;
+    return next < _choices.length ? _choices[next] : null;
   }
 
   EpisodeChoice? before(Drama current) {
-    final index = _choices.indexWhere(
-      (choice) => current.sharesSeries(choice.season),
-    );
+    final index = _indexOf(current);
     return index <= 0 ? null : _choices[index - 1];
   }
 

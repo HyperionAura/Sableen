@@ -13,6 +13,22 @@ class _PlayingVideo extends Fake implements Player {
 }
 
 void main() {
+  test(
+    'fixture sizes and exact quality requests share the fallback policy',
+    () {
+      int edge((int, int) size) => size.$1 < size.$2 ? size.$1 : size.$2;
+      const clip = (48, 32);
+      const high = (720, 1280), low = (360, 640);
+      const target = defaultPlaybackShortEdge;
+      expect(selectRendition([clip], target, edge), clip);
+      expect(selectRendition([high], target, edge), high);
+      expect(selectRendition([high, low], target, edge), low);
+      expect(selectRendition([low, high], target, edge, exact: true), isNull);
+      expect(selectRendition([high, low], 720, edge, exact: true), high);
+      expect(selectRendition([(0, 0)], target, edge), isNull);
+    },
+  );
+
   const file = VideoEncoding(
     width: 640,
     height: 360,

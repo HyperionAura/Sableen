@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/brand/sableen.png" width="76" alt="Sableen"></p>
 <h1 align="center">Sableen 红果剧场</h1>
 <p align="center">短剧与漫剧播放器 · Flutter + Rust · 1.0.7</p>
-<p align="center"><a href="README_EN.md">English</a> · <a href="https://github.com/blueokanna/Sableen/releases">下载安装</a> · <a href="docs/development.md">开发指南</a> · <a href="docs/development.md#android-预缓冲测量">真机实测</a></p>
+<p align="center"><a href="README_EN.md">English</a> · <a href="https://github.com/HyperionAura/Sableen/releases">下载安装</a> · <a href="docs/development.md">开发指南</a> · <a href="docs/development.md#android-预缓冲测量">真机实测</a></p>
 
 Sableen 支持以访客身份浏览红果短剧和漫剧。打开应用即可看一部推荐作品，也可以按剧名或题材搜索，从上次看到的那一集继续。收藏、观看进度、推荐偏好和搜索记录保存在本机。
 
@@ -62,14 +62,14 @@ Sableen 支持以访客身份浏览红果短剧和漫剧。打开应用即可看
 
 ## 安装与构建
 
-从[发行页](https://github.com/blueokanna/Sableen/releases)选择对应平台的安装包，核对同一版本的 SHA-256 校验文件。实际提供的文件以该次发布的附件为准。
+从[发行页](https://github.com/HyperionAura/Sableen/releases)下载对应平台的安装包，并用同一版本的 `SHA256SUMS` 核对文件。`main` 通过构建和验收后自动发布。标签保留 Flutter 构建号，例如 `v1.0.7+1` 和 `v1.0.7+2` 对应两次独立发布。[发布规则](docs/development.md#稳定版发布)
 
 | 平台 | 安装或运行方式 |
 | --- | --- |
 | Android 7.0 及以上 | 通用 APK 支持 ARM64、ARMv7 和 x86-64。覆盖安装要使用同一签名。 |
 | Windows x64 | 运行安装程序，按提示完成安装。 |
 | Ubuntu 24.04 x64 | 使用系统软件安装器打开 DEB。 |
-| macOS | 解压通用应用，移入「应用程序」。支持 Apple 芯片和 Intel。 |
+| macOS | 若该版本提供已公证的通用 ZIP，解压后将应用移入「应用程序」。支持 Apple 芯片和 Intel。 |
 | Web | 将静态文件部署到 HTTPS 站点，离线功能需要 Service Worker。 |
 | iOS | 可选的模拟器测试和无签名构建，真机安装前需要自行签名。 |
 
@@ -95,7 +95,7 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 
 `flutter analyze --no-pub` 检查静态问题，`flutter test --no-pub test` 覆盖清晰度选择、预取队列、重试和进度恢复。真机测试分别核对官网入口、播放会话、实际画面尺寸、进度与退出回收。复现故障时请附上机型、系统版本、剧名、集号、画质及卡住的时间点。请遮挡通知、二维码和带参数的媒体地址。
 
-[构建与验收命令](docs/development.md#本地构建) · [Android 测量记录](docs/development.md#android-预缓冲测量) · [自动构建](.github/workflows/stable.yml) · [提交问题](https://github.com/blueokanna/Sableen/issues)
+[构建与验收命令](docs/development.md#本地构建) · [Android 测量记录](docs/development.md#android-预缓冲测量) · [自动构建](.github/workflows/stable.yml) · [提交问题](https://github.com/HyperionAura/Sableen/issues)
 
 ## 许可
 

@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       publish_release:
-        description: Publish a stable release with signed Android and notarized macOS packages
+        description: Publish from main (requires Android signing and, if selected, macOS notarization)
         type: boolean
         default: false
 
@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 35
     outputs:
       version: ${{ steps.version.outputs.version }}
+      publish: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)) }}
+      macos: ${{ (github.event_name == 'push' && vars.SABLEEN_RELEASE_MACOS == 'true') || (github.event_name == 'workflow_dispatch' && inputs.build_macos) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
@@ -260,11 +262,10 @@ jobs:
   macos:
     needs: [quality, sources]
     if: >-
-      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.quality.result == 'success' &&
-          (inputs.build_macos || (inputs.publish_release && github.ref == 'refs/heads/main' && needs.sources.result == 'success')) }}
+      ${{ !cancelled() && needs.quality.result == 'success' && needs.quality.outputs.macos == 'true' }}
     env:
       SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
-      MACOS_NOTARIZE: ${{ inputs.publish_release && github.ref == 'refs/heads/main' && needs.sources.result == 'success' }}
+      MACOS_NOTARIZE: ${{ needs.quality.outputs.publish == 'true' && needs.sources.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -289,11 +290,11 @@ jobs:
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: bash tool/ci/macos-package.sh
-      - uses: ./.github/actions/artifact
-        with: { file: Sableen-macos-universal.zip }
       - name: Test macOS catalog and verified playback
         id: macos-playback
         run: flutter test --no-pub --reporter expanded "--dart-define=SABLEEN_CENC_TEST_FILE=base64:$(base64 < rust/tests/data/cenc-av.mp4 | tr -d '\n')" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
+      - uses: ./.github/actions/artifact
+        with: { file: Sableen-macos-universal.zip }
       - name: Print macOS playback crash reports
         if: failure() && steps.macos-playback.outcome == 'failure'
         run: |
@@ -531,7 +532,17 @@ jobs:
           script: bash tool/ci/android-smoke.sh
       - name: Require a successful Android smoke test
         if: ${{ !cancelled() && steps.android_smoke.outcome != 'success' && steps.android_retry.outcome != 'success' }}
-        run: exit 1
+        env:
+          PRIMARY: ${{ steps.android_smoke.outcome }}
+          RETRY: ${{ steps.android_retry.outcome }}
+        run: |
+          echo "::error::Android smoke test failed (primary=$PRIMARY, retry=$RETRY). Only emulator startup or transport failures are retried."
+          for log in "$RUNNER_TEMP"/android-playback-*.log; do
+            if [[ -f "$log" ]]; then
+              grep -A 10 -m 3 -E 'Failure in method:|TestFailure|timed out|^Error:' "$log" || tail -n 20 "$log"
+            fi
+          done
+          exit 1
       - name: Record fallback emulator host diagnostics
         if: ${{ !cancelled() && steps.android_retry.outcome == 'failure' }}
         continue-on-error: true
@@ -591,12 +602,15 @@ jobs:
         with: { file: Sableen-web.zip }
 
   packages:
-    needs: [sources, windows, linux, android, web, macos, ios]
+    needs: [quality, sources, windows, linux, android, web, macos, ios]
     if: >-
-      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_release &&
-          github.ref == 'refs/heads/main' && needs.sources.result == 'success' && needs.windows.result == 'success' &&
+      ${{ !cancelled() && needs.quality.result == 'success' && needs.quality.outputs.publish == 'true' &&
+          needs.sources.result == 'success' && needs.windows.result == 'success' &&
           needs.linux.result == 'success' && needs.android.result == 'success' && needs.web.result == 'success' &&
-          needs.macos.result == 'success' && (!inputs.build_apple || needs.ios.result == 'success') }}
+          (needs.quality.outputs.macos == 'false' || needs.macos.result == 'success') &&
+          (!inputs.build_apple || needs.ios.result == 'success') }}
+    env:
+      SABLEEN_RELEASE_MACOS: ${{ needs.quality.outputs.macos }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -607,7 +621,7 @@ jobs:
         with:
           pattern: tested-*
           path: incoming
-      - name: Check all five CI packages against their build-runner digests
+      - name: Check all selected packages against their build-runner digests
         run: |
           sableen-ci verify-release
           (cd dist && sha256sum --check SHA256SUMS)
@@ -615,9 +629,11 @@ jobs:
   publish:
     needs: [quality, sources, packages]
     if: >-
-      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main' &&
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.quality.outputs.publish == 'true' &&
           needs.quality.result == 'success' && needs.sources.result == 'success' &&
           needs.packages.result == 'success' }}
+    env:
+      SABLEEN_RELEASE_MACOS: ${{ needs.quality.outputs.macos }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

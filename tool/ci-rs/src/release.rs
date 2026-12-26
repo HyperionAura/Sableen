@@ -1,4 +1,7 @@
-use crate::{file_digest, metadata::valid_version};
+use crate::{
+    file_digest,
+    metadata::{checked_version, flutter_version},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
@@ -8,14 +11,31 @@ use std::{
     process::Command,
 };
 
+const MACOS: &str = "Sableen-macos-universal.zip";
 const PACKAGES: [&str; 5] = [
     "Sableen-android-universal.apk",
-    "Sableen-macos-universal.zip",
+    MACOS,
     "Sableen-ubuntu24-amd64.deb",
     "Sableen-web.zip",
     "Sableen-windows-x64-setup.exe",
 ];
 const CHECKSUMS: &str = "SHA256SUMS";
+
+pub fn include_macos() -> Result<bool> {
+    match env::var("SABLEEN_RELEASE_MACOS") {
+        Ok(value) => value
+            .parse()
+            .context("Expected SABLEEN_RELEASE_MACOS=true or false"),
+        Err(env::VarError::NotPresent) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn packages(macos: bool) -> impl Iterator<Item = &'static str> + Clone {
+    PACKAGES
+        .into_iter()
+        .filter(move |&name| macos || name != MACOS)
+}
 
 fn require_names(folder: &Path, expected: impl IntoIterator<Item = String>) -> Result<()> {
     ensure!(
@@ -39,8 +59,11 @@ fn require_names(folder: &Path, expected: impl IntoIterator<Item = String>) -> R
     Ok(())
 }
 
-pub fn verify(incoming: &Path, output: &Path) -> Result<()> {
-    require_names(incoming, PACKAGES.map(|name| format!("tested-{name}")))?;
+pub fn verify(incoming: &Path, output: &Path, macos: bool) -> Result<()> {
+    require_names(
+        incoming,
+        packages(macos).map(|name| format!("tested-{name}")),
+    )?;
     ensure!(
         !output.try_exists()?,
         "Output directory already exists: {}",
@@ -52,7 +75,7 @@ pub fn verify(incoming: &Path, output: &Path) -> Result<()> {
         .unwrap_or(Path::new("."));
     let staging = tempfile::tempdir_in(parent)?;
     let mut sums = String::new();
-    for name in PACKAGES {
+    for name in packages(macos) {
         let folder = incoming.join(format!("tested-{name}"));
         let check_name = format!("{name}.sha256");
         require_names(&folder, [name.into(), check_name.clone()])?;
@@ -104,11 +127,75 @@ fn pages(endpoint: &str) -> Result<Vec<Value>> {
     Ok(pages.into_iter().flatten().collect())
 }
 
+fn verify_tag(api: &str, tag: &str, sha: &str) -> Result<()> {
+    // matching-refs also returns +10 when looking up +1. Only the exact ref
+    // can conflict. Resolve annotated tags to the commit they point to.
+    let reference = format!("refs/tags/{tag}");
+    let refs: Vec<Value> = serde_json::from_str(&gh(&[
+        "api",
+        &format!("{api}/git/matching-refs/tags/{tag}"),
+    ])?)?;
+    if let Some(found) = refs.iter().find(|r| r["ref"] == reference) {
+        let commit = if found["object"]["type"] == "commit" {
+            found["object"]["sha"]
+                .as_str()
+                .context("Missing tag commit")?
+                .to_owned()
+        } else {
+            gh(&["api", &format!("{api}/commits/{reference}"), "--jq", ".sha"])?
+        };
+        ensure!(
+            commit == sha,
+            "{tag} points to another commit. Increment the Flutter build number in pubspec.yaml."
+        );
+    }
+    Ok(())
+}
+
+fn validate_draft(release: &Value, tag: &str, sha: &str) -> Result<u64> {
+    ensure!(
+        release["tag_name"] == tag
+            && release["draft"] == true
+            && release["target_commitish"] == sha
+            && release["author"]["login"] == "github-actions[bot]",
+        "Release draft for {tag} belongs to a different build or author"
+    );
+    release["id"].as_u64().context("Missing draft ID")
+}
+
+fn release_plan<'a>(releases: &'a [Value], tag: &str) -> Result<(Option<&'a Value>, bool)> {
+    let current = flutter_version(tag.strip_prefix('v').context("Invalid release tag")?)?.1;
+    let mut matching = releases.iter().filter(|r| r["tag_name"] == tag);
+    let existing = matching.next();
+    ensure!(
+        matching.next().is_none(),
+        "Multiple releases or drafts for {tag}"
+    );
+    let latest = !releases.iter().any(|r| {
+        r["draft"] == false
+            && r["prerelease"] == false
+            && r["tag_name"]
+                .as_str()
+                .and_then(|s| s.strip_prefix('v'))
+                .and_then(|s| flutter_version(s).ok())
+                .is_some_and(|(_, version)| version > current)
+    });
+    Ok((existing, latest))
+}
+
 pub fn publish() -> Result<()> {
     let repo = env::var("GITHUB_REPOSITORY")?;
     let sha = env::var("GITHUB_SHA")?;
     let version = env::var("APP_VERSION")?;
-    ensure!(valid_version(&version), "Invalid app version");
+    ensure!(
+        version == checked_version()?,
+        "APP_VERSION differs from pubspec.yaml"
+    );
+    ensure!(
+        env::var("GITHUB_REF")? == "refs/heads/main",
+        "Only main can publish"
+    );
+    let macos = include_macos()?;
     ensure!(
         sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid release commit"
@@ -128,19 +215,21 @@ pub fn publish() -> Result<()> {
         );
         Ok(())
     };
-    let existing = pages(&release_list)?
-        .into_iter()
-        .find(|r| r["tag_name"] == tag);
-    if let Some(release) = &existing
+    let releases = pages(&release_list)?;
+    let (existing, latest) = release_plan(&releases, &tag)?;
+    if let Some(release) = existing
         && release["draft"] == false
     {
-        println!("{tag} is already published. Increment the app version for another release.");
+        println!(
+            "::notice::{tag} is already published and will stay unchanged. Increment the Flutter build number in pubspec.yaml for another release."
+        );
         return Ok(());
     }
     check_main()?;
+    verify_tag(&api, &tag, &sha)?;
 
     let dist = Path::new("dist");
-    let names = PACKAGES.into_iter().chain([CHECKSUMS]);
+    let names = packages(macos).chain([CHECKSUMS]);
     require_names(dist, names.clone().map(str::to_owned))?;
     let mut local = BTreeMap::new();
     let mut sums = String::new();
@@ -161,24 +250,19 @@ pub fn publish() -> Result<()> {
         "Distribution has changed since verification"
     );
 
-    let release = match existing {
-        Some(release) => release,
+    let run_id = env::var("GITHUB_RUN_ID")?;
+    let apple = if macos {
+        "macOS 使用已公证的通用应用 ZIP。"
+    } else {
+        ""
+    };
+    let notes = format!(
+        "由 [GitHub Actions](https://github.com/{repo}/actions/runs/{run_id}) 编译并测试。提交 `{sha}`。\n\nAndroid 使用通用 APK，Windows x64 使用安装程序，Ubuntu 24.04 x64 使用 DEB。{apple}Web ZIP 可自行部署。各附件的 SHA-256 见 `SHA256SUMS`。\n\n验证构建来源可运行 `gh attestation verify <file> --repo {repo}`。"
+    );
+    let id = match existing {
+        Some(release) => validate_draft(release, &tag, &sha)?,
         None => {
-            let refs: Vec<Value> = serde_json::from_str(&gh(&[
-                "api",
-                &format!("{api}/git/matching-refs/tags/{tag}"),
-            ])?)?;
-            ensure!(
-                !refs
-                    .iter()
-                    .any(|reference| reference["ref"] == format!("refs/tags/{tag}")),
-                "Release tag already exists without a release"
-            );
-            let run_id = env::var("GITHUB_RUN_ID")?;
-            let notes = format!(
-                "由 [GitHub Actions](https://github.com/{repo}/actions/runs/{run_id}) 编译并测试。提交 `{sha}`。\n\nAndroid 使用通用 APK，Windows x64 使用安装程序，Ubuntu 24.04 x64 使用 DEB。macOS 使用已公证的通用应用 ZIP。Web ZIP 可自行部署。各附件的 SHA-256 见 `SHA256SUMS`。\n\n验证构建来源可运行 `gh attestation verify <file> --repo {repo}`。"
-            );
-            serde_json::from_str(&gh(&[
+            let draft = serde_json::from_str(&gh(&[
                 "api",
                 "--method",
                 "POST",
@@ -193,16 +277,10 @@ pub fn publish() -> Result<()> {
                 &format!("body={notes}"),
                 "-F",
                 "draft=true",
-            ])?)?
+            ])?)?;
+            validate_draft(&draft, &tag, &sha)?
         }
     };
-    ensure!(
-        release["draft"] == true
-            && release["target_commitish"] == sha
-            && release["author"]["login"] == "github-actions[bot]",
-        "Release draft belongs to a different build"
-    );
-    let id = release["id"].as_u64().context("Missing draft ID")?;
     let endpoint = format!("{api}/releases/{id}");
     let assets = || -> Result<BTreeMap<String, String>> {
         let mut assets = BTreeMap::new();
@@ -240,6 +318,12 @@ pub fn publish() -> Result<()> {
         assets()? == local,
         "GitHub draft asset hashes differ from the verified packages"
     );
+    let draft = serde_json::from_str(&gh(&["api", &endpoint])?)?;
+    ensure!(
+        validate_draft(&draft, &tag, &sha)? == id,
+        "Draft changed during upload"
+    );
+    verify_tag(&api, &tag, &sha)?;
     check_main()?;
     println!(
         "{}",
@@ -251,7 +335,9 @@ pub fn publish() -> Result<()> {
             "-F",
             "draft=false",
             "-f",
-            "make_latest=true",
+            &format!("make_latest={latest}"),
+            "-f",
+            &format!("body={notes}"),
             "--jq",
             ".html_url"
         ])?
@@ -278,7 +364,8 @@ mod tests {
             )?;
         }
         let verified = folder.path().join("verified");
-        verify(&incoming, &verified)?;
+        assert!(verify(&incoming, &verified, false).is_err());
+        verify(&incoming, &verified, true)?;
         for name in PACKAGES {
             assert_eq!(fs::read_to_string(verified.join(name))?, name);
         }
@@ -288,19 +375,63 @@ mod tests {
                 .count(),
             PACKAGES.len()
         );
+        fs::remove_dir_all(incoming.join(format!("tested-{MACOS}")))?;
+        let standard = folder.path().join("standard");
+        assert!(verify(&incoming, &standard, true).is_err());
+        verify(&incoming, &standard, false)?;
+        assert_eq!(
+            fs::read_to_string(standard.join(CHECKSUMS))?
+                .lines()
+                .count(),
+            4
+        );
+        assert!(!standard.join(MACOS).exists());
         let name = PACKAGES[0];
         let artifact = incoming.join(format!("tested-{name}"));
         fs::write(artifact.join(name), "tampered")?;
         let failed = folder.path().join("failed");
         assert!(
-            verify(&incoming, &failed)
+            verify(&incoming, &failed, false)
                 .unwrap_err()
                 .to_string()
                 .contains("Checksum mismatch")
         );
         assert!(!failed.exists());
         fs::rename(artifact, folder.path().join("missing"))?;
-        assert!(verify(&incoming, &failed).is_err());
+        assert!(verify(&incoming, &failed, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_builds_are_distinct_and_replays_keep_their_release() -> Result<()> {
+        let releases = ["v1.0.7", "v1.0.7+1"].map(|tag| {
+            serde_json::json!({
+                "tag_name": tag, "draft": false, "prerelease": false
+            })
+        });
+        assert_eq!(release_plan(&releases, "v1.0.7+2")?, (None, true));
+        assert_eq!(release_plan(&releases, "v1.0.7+1")?.0, Some(&releases[1]));
+        let newer =
+            [serde_json::json!({"tag_name":"v1.0.7+10", "draft":false, "prerelease":false})];
+        assert_eq!(release_plan(&newer, "v1.0.7+1")?, (None, false));
+        Ok(())
+    }
+
+    #[test]
+    fn only_resume_an_unambiguous_actions_draft_for_this_build() -> Result<()> {
+        let tag = "v1.0.7+2";
+        let draft = serde_json::json!({"tag_name": tag, "draft": true, "target_commitish":"abc",
+            "author":{"login":"github-actions[bot]"}, "id": 42});
+        assert_eq!(validate_draft(&draft, tag, "abc")?, 42);
+        assert!(validate_draft(&draft, tag, "def").is_err());
+        assert!(validate_draft(&draft, "v1.0.7+1", "abc").is_err());
+        assert!(release_plan(&[draft.clone(), draft.clone()], tag).is_err());
+        let mut other = draft.clone();
+        other["author"]["login"] = "maintainer".into();
+        assert!(validate_draft(&other, tag, "abc").is_err());
+        other = draft;
+        other["draft"] = false.into();
+        assert!(validate_draft(&other, tag, "abc").is_err());
         Ok(())
     }
 }

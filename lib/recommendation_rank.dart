@@ -37,8 +37,11 @@ class _Scored<T> {
     final start = max(0, output.length - _history);
     for (var i = max(start, _compared); i < output.length; i++) {
       final recent = output[i].title;
-      if (series == ViewingInterests.seriesKey(recent)) _lastSameSeries = i;
-      _similarities[i % _history] = interests.overlap(candidate.title, recent);
+      final same = series == ViewingInterests.seriesKey(recent);
+      if (same) _lastSameSeries = i;
+      _similarities[i % _history] = same
+          ? 1
+          : interests.contentOverlap(candidate.title, recent);
     }
     _compared = output.length;
     var peak = 0.0, sum = 0.0;

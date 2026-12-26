@@ -16,11 +16,12 @@ trap cleanup EXIT
 package=dist/Sableen-macos-universal.zip
 mkdir -p dist
 if [[ ${MACOS_NOTARIZE:-false} == true ]]; then
-  : "${MACOS_CERTIFICATE:?Set MACOS_CERTIFICATE to the base64 Developer ID Application PKCS#12}"
-  : "${MACOS_CERTIFICATE_PASSWORD:?Set MACOS_CERTIFICATE_PASSWORD}"
-  : "${MACOS_NOTARY_KEY:?Set MACOS_NOTARY_KEY to the base64 App Store Connect private key}"
-  : "${MACOS_NOTARY_KEY_ID:?Set MACOS_NOTARY_KEY_ID}"
-  : "${MACOS_NOTARY_ISSUER_ID:?Set MACOS_NOTARY_ISSUER_ID}"
+  for key in MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD MACOS_NOTARY_KEY MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID; do
+    if [[ -z ${!key:-} ]]; then
+      printf '::error::Missing %s for macOS signing and notarization.\n' "$key" >&2
+      exit 1
+    fi
+  done
   printf '%s' "$MACOS_CERTIFICATE" | base64 -D > "$scratch/distribution.p12"
   printf '%s' "$MACOS_NOTARY_KEY" | base64 -D > "$scratch/notary.p8"
   keychain_password=$(uuidgen)
@@ -48,6 +49,7 @@ fi
 
 # Archive Finder metadata, executable permissions and framework symlinks.
 ditto -c -k --sequesterRsrc --keepParent "$app" "$package"
+test -s "$package"
 ditto -x -k "$package" "$scratch/Applications"
 installed="$scratch/Applications/$(basename "$app")"
 binary=$(/usr/bin/plutil -extract CFBundleExecutable raw "$installed/Contents/Info.plist")

@@ -562,10 +562,16 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="E
 
 ## 稳定版发布
 
-默认 CI 检查代码并构建 Windows、Ubuntu、Android 和 Web。Ubuntu 作业先在干净的 24.04 容器里只安装 DEB 及其依赖，检查 `libEGL.so.1` 和 `libGLESv2.so.2`，再安装 Xvfb 以验证应用窗口。手动运行工作流时可以用 `build_macos` 构建和验证通用 ZIP，也可以用 `build_apple` 单独启用 iOS 编译和模拟器测试。[发布工作流](../.github/workflows/stable.yml)
+推送到 `main` 后，[GitHub Actions](../.github/workflows/stable.yml) 会检查代码和片源配置，构建并验收 Android、Windows、Ubuntu 和 Web。全部通过后，工作流核对每个构建节点提供的 SHA-256，生成 `SHA256SUMS` 和构建来源证明，核对草稿上的全部附件，再公开发布。PR 仅运行检查。手动运行时需在 `main` 上选中 `publish_release` 才会发布。
+
+标签使用 [pubspec.yaml](../pubspec.yaml) 的完整 Flutter 版本。将 `1.0.7+1` 改为 `1.0.7+2` 即可发布 `v1.0.7+2`，Android `versionCode` 从 `1000701` 递增至 `1000702`。构建号范围为 1–99。只改构建号时，Cargo 和 Podspec 保持 `1.0.7`。基础版本升级后可从 `+1` 重新计数。
+
+已公开的同名版本会跳过，原有标签和附件保持不变。发布中断时，可重跑对应提交，继续上传同一提交下由 Actions 创建的草稿。已有标签必须指向该提交。发布前会再次确认 `main` 仍指向本次构建。旧构建不会取代较新完整版本的 Latest 标记。[Rust 发布工具](../tool/ci-rs/src/release.rs)
+
+Android 发布需要仓库 Secrets `ANDROID_RELEASE_KEYSTORE` 和 `ANDROID_RELEASE_PASSWORD`，以及仓库变量 `ANDROID_RELEASE_CERT_SHA256`。密钥库别名为 `sableen`。模拟器用 48×32 样片逐集检查 101 集连播、解码和完成记录，再安装独立签名的通用 APK 检查目录。只有模拟器启动或通信失败会换机重试。Ubuntu 作业在干净的 24.04 容器中安装 DEB 及其依赖，检查 `libEGL.so.1` 和 `libGLESv2.so.2`，再安装 Xvfb 验证窗口。
 
 macOS 发布需要将 Developer ID Application 的 PKCS#12 和密码保存为 `MACOS_CERTIFICATE`（Base64）与 `MACOS_CERTIFICATE_PASSWORD`。将 App Store Connect 的 `.p8` 私钥以 Base64 保存为 `MACOS_NOTARY_KEY`，并配置 `MACOS_NOTARY_KEY_ID` 与 `MACOS_NOTARY_ISSUER_ID`。打包脚本签署应用及内置组件，提交 Apple 公证，附上公证凭据，再通过 Gatekeeper 核验解压后的应用。[macOS 打包](../tool/ci/macos-package.sh)
 
-正式发布时在 `main` 上手动启用 `publish_release`。该选项同时构建并公证 macOS 通用包，并用发布证书签署 Android APK。将 `ANDROID_RELEASE_KEYSTORE` 和 `ANDROID_RELEASE_PASSWORD` 配置为仓库 Secrets，将 `ANDROID_RELEASE_CERT_SHA256` 配置为仓库变量。密钥库别名为 `sableen`。五个平台验证通过后，发布工具按 `pubspec.yaml` 的版本核对草稿附件、生成 `SHA256SUMS` 并附上构建来源证明。[发布工作流](../.github/workflows/stable.yml) · [Rust 发布工具](../tool/ci-rs/src/release.rs)
+配置好上述凭据后，将仓库变量 `SABLEEN_RELEASE_MACOS` 设为 `true`，即可在自动发布中加入 macOS。手动运行时用 `build_macos` 选择该平台。选中后，签名、公证和测试均为发布条件。`build_apple` 可独立启用 iOS 编译和模拟器测试，未签名的 iOS 构建不会上传到发行页。
 
 设置仓库变量 `SABLEEN_REQUIRE_FULL_SOURCE_AUDIT=true` 或 `SABLEEN_PUBLISHER_FEED` 后，完整片源审计成为发布门槛。审计先检查全季覆盖，再按每批最多 200 集核验同一份授权清单。预检和分批报告分别见 `source-plan` 和 `source-measurements-*`。默认工作流使用 CENC 样片验证播放链路，启用片源审计后同时验证授权正片、各档清晰度及相应的在线和离线播放。[片源审计](../tool/ci/check_streams.py)

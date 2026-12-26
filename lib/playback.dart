@@ -1621,7 +1621,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (opening ||
         !mediaOpened ||
         !_matchesDuration(duration) ||
-        (watched <= 0 && !userSeek)) {
+        // Short clips can reach EOF before two advancing position events.
+        // Save the verified completion without inventing watch time.
+        (watched <= 0 && !userSeek && !completed)) {
       return;
     }
     final prior = widget.library.latest(drama.id, episode.id);

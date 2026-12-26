@@ -13,6 +13,31 @@ import 'src/rust/api/library.dart';
 String? videoQualityLabel(int width, int height) =>
     width > 0 && height > 0 ? '${math.min(width, height)}P' : null;
 
+/// Prefer the largest usable short edge at or below the target. A manual
+/// switch must match exactly, even when only a single rendition exists.
+T? selectRendition<T extends Object>(
+  Iterable<T> options,
+  int target,
+  int Function(T) shortEdge, {
+  bool exact = false,
+  bool Function(T)? isCurrent,
+}) {
+  T? best;
+  var bestEdge = 0;
+  for (final option in options) {
+    final edge = shortEdge(option);
+    if (edge <= 0 || exact && edge != target) continue;
+    if (best == null ||
+        (bestEdge > target && edge < bestEdge) ||
+        (edge <= target && edge > bestEdge) ||
+        (edge == bestEdge && isCurrent?.call(option) == true)) {
+      best = option;
+      bestEdge = edge;
+    }
+  }
+  return best;
+}
+
 /// Apply the same short-edge policy as the on-demand resolver. Only switch
 /// between known encodings of the complete cut, never from a preview.
 Episode preferredEncoding(Episode episode, int preferred) {
@@ -20,19 +45,12 @@ Episode preferredEncoding(Episode episode, int preferred) {
   if (files == null || files.length < 2 || !episode.isFullLength) {
     return episode;
   }
-  VideoEncoding? best;
-  var bestEdge = 0;
-  for (final file in files) {
-    final edge = math.min(file.width, file.height);
-    if (edge <= 0) continue;
-    if (best == null ||
-        (bestEdge > preferred && edge < bestEdge) ||
-        (edge <= preferred && edge > bestEdge) ||
-        (edge == bestEdge && file.sha256 == episode.sha256)) {
-      best = file;
-      bestEdge = edge;
-    }
-  }
+  final best = selectRendition(
+    files,
+    preferred,
+    (file) => math.min(file.width, file.height),
+    isCurrent: (file) => file.sha256 == episode.sha256,
+  );
   return best == null || best.sha256 == episode.sha256
       ? episode
       : episode.withEncoding(best);

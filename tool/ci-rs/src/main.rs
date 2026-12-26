@@ -36,9 +36,11 @@ fn main() -> Result<()> {
         [cmd, plan] if cmd == "source-outputs" => metadata::source_outputs(Path::new(plan)),
         [cmd, target] if cmd == "verify-assets" => assets::verify(Path::new(target)),
         [cmd, root] if cmd == "stage-web" => web::stage(Path::new(root)),
-        [cmd] if cmd == "verify-release" => {
-            release::verify(Path::new("incoming"), Path::new("dist"))
-        }
+        [cmd] if cmd == "verify-release" => release::verify(
+            Path::new("incoming"),
+            Path::new("dist"),
+            release::include_macos()?,
+        ),
         [cmd] if cmd == "publish-release" => release::publish(),
         [cmd] if cmd == "android-catalog" => android::catalog(),
         #[cfg(feature = "android-offline")]

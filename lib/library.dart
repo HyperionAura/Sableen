@@ -181,7 +181,7 @@ class Library extends ChangeNotifier {
   List<Progress> _history = const [];
   Map<String, Progress>? _latestByDrama;
   List<Progress> get history => _history;
-  set history(List<Progress> entries) {
+  set history(Iterable<Progress> entries) {
     _history = List.unmodifiable(entries);
     _latestByDrama = null;
   }
@@ -1135,7 +1135,7 @@ class Library extends ChangeNotifier {
       titleById: (id) => byId[catalogId(id)],
       history: history,
       favorites: favorites.value,
-      popular: _popular.keys,
+      popularRank: _popular,
       now: _clock().millisecondsSinceEpoch ~/ 1000,
       random: _random,
       previousSeries: _lastStartupSeries,
@@ -1366,12 +1366,13 @@ class Library extends ChangeNotifier {
         _recommendationSkips.remove(catalogId(entry.drama)) != null) {
       unawaited(_persistRecommendationSkips());
     }
-    history = [
-      entry,
-      ...history
-          .where((p) => p.drama != entry.drama || p.episode != entry.episode)
-          .take(_historyLimit - 1),
-    ];
+    history = [entry]
+        .followedBy(
+          history.where(
+            (p) => p.drama != entry.drama || p.episode != entry.episode,
+          ),
+        )
+        .take(_historyLimit);
     scheduleMicrotask(notifyListeners);
     unawaited(_persist());
   }

@@ -122,8 +122,7 @@ class ViewingInterests {
   _Terms _terms(Drama title) =>
       _cache.putIfAbsent(title.id, () => _Terms(title));
 
-  double overlap(Drama left, Drama right) {
-    if (seriesKey(left) == seriesKey(right)) return 1;
+  double contentOverlap(Drama left, Drama right) {
     final a = _terms(left), b = _terms(right);
     final tags = _common(a.tags, b.tags);
     final genre = tags == 0

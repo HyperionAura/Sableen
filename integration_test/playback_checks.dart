@@ -211,13 +211,14 @@ void _registerPlaybackChecks() {
   if (high.isNotEmpty && low.isNotEmpty) {
     testWidgets('Portrait CENC keyboard, quality and resume', (tester) async {
       final files = {
-        720: [await _materializeFixture(high)],
-        360: [await _materializeFixture(low)],
+        (720, 1280): [await _materializeFixture(high)],
+        (360, 640): [await _materializeFixture(low)],
       };
       final run = _FixtureRun(tester, files, 2, 25000);
       await _enterMobileTheater();
       await run.start();
       final player = run.player;
+      expect(player.state.width, 360);
       await tester.pump();
       final viewport = tester.getSize(find.byType(Video));
       expect(viewport.width / viewport.height, closeTo(9 / 16, .001));
@@ -241,7 +242,7 @@ void _registerPlaybackChecks() {
         );
       }
       final paused = player.state.position;
-      for (final edge in [360, 720]) {
+      for (final edge in [720, 360]) {
         final old = run.url;
         await tester.tap(
           find.byKey(const ValueKey('playback-quality')).hitTestable(),
@@ -297,10 +298,10 @@ void _registerPlaybackChecks() {
       // the native player switches between independently encoded episodes.
       final files = series.isEmpty
           ? {
-              48: [await _materializeFixture(clip)],
+              (48, 32): [await _materializeFixture(clip)],
             }
           : {
-              720: [
+              (720, 1280): [
                 for (var i = 1; i <= count; i++)
                   await _materializeFixture('$series/$i.mp4'),
               ],
@@ -550,7 +551,12 @@ class _FixtureRun {
   }
 
   final WidgetTester tester;
-  final Map<int, List<String>> files;
+  final Map<(int, int), List<String>> files;
+  late final initialSize = selectRendition(
+    files.keys,
+    defaultPlaybackShortEdge,
+    (size) => min(size.$1, size.$2),
+  )!;
   final disk = _TestPreferences();
   final sessions = <Uri, String>{};
   final observations = <String, ({Uri uri, int? height, String decoder})>{};
@@ -574,10 +580,16 @@ class _FixtureRun {
           initial: 0,
           openCenc: (episode, _, request) async {
             await observerReady?.future;
-            final edge = request.shortEdge == 0
-                ? files.keys.first
-                : request.shortEdge;
-            final tracks = files[edge]!;
+            final selected = selectRendition(
+              files.entries,
+              request.shortEdge,
+              (entry) => min(entry.key.$1, entry.key.$2),
+              exact: request.exact,
+            );
+            if (selected == null) {
+              throw const PlaybackSourceUnavailable();
+            }
+            final tracks = selected.value;
             final path = tracks.length == 1
                 ? tracks.single
                 : tracks[int.parse(episode.id) - 1];
@@ -590,11 +602,11 @@ class _FixtureRun {
             sessions[Uri.parse(url)] = episode.id;
             return PlaybackSource(
               url,
-              selected: edge,
+              selected: min(selected.key.$1, selected.key.$2),
               qualities: [
                 if (files.length > 1)
-                  for (final w in files.keys)
-                    HongguoQuality(width: w, height: w * 16 ~/ 9),
+                  for (final (w, h) in files.keys)
+                    HongguoQuality(width: w, height: h),
               ],
             );
           },
@@ -622,7 +634,7 @@ class _FixtureRun {
     final height = first?.height ?? player.state.height;
     final decoder = first?.decoder ?? await native.getProperty('hwdec-current');
     debugPrint(
-      'CENC ${files.keys.first}x$height advancing at ${elapsed}ms, hwdec=$decoder',
+      'CENC ${initialSize.$1}x$height advancing at ${elapsed}ms, hwdec=$decoder',
     );
   }
 
@@ -631,7 +643,7 @@ class _FixtureRun {
     final address = state.playlist.medias.singleOrNull?.uri;
     if (address == null ||
         position <= Duration.zero ||
-        state.width != files.keys.first ||
+        (state.width, state.height) != initialSize ||
         !state.playing ||
         state.buffering) {
       return;
@@ -665,7 +677,7 @@ class _FixtureRun {
     () =>
         player.state.playlist.medias.length == 1 &&
         sessions[url] == id &&
-        player.state.width == files.keys.first &&
+        (player.state.width, player.state.height) == initialSize &&
         player.state.position > Duration.zero &&
         player.state.playing &&
         !player.state.buffering,

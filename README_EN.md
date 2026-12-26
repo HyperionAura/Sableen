@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/brand/sableen.png" width="76" alt="Sableen"></p>
 <h1 align="center">Sableen</h1>
 <p align="center">Short dramas and animated series · Flutter + Rust · 1.0.7</p>
-<p align="center"><a href="README.md">简体中文</a> · <a href="https://github.com/blueokanna/Sableen/releases">Downloads</a> · <a href="docs/development.en.md">Developer guide</a> · <a href="docs/development.en.md#android-prefetch-measurements">Device results</a></p>
+<p align="center"><a href="README.md">简体中文</a> · <a href="https://github.com/HyperionAura/Sableen/releases">Downloads</a> · <a href="docs/development.en.md">Developer guide</a> · <a href="docs/development.en.md#android-prefetch-measurements">Device results</a></p>
 
 Sableen lets you browse Hongguo short dramas and animated series as a guest. Start with a recommendation, search by title or genre, or resume the episode you last watched. Favorites, watch progress, recommendation preferences and recent searches stay on your device.
 
@@ -62,14 +62,14 @@ The bundled catalogs index [1,596 episodes across 20 live-action titles](assets/
 
 ## Install or build
 
-Find your platform on the [Releases page](https://github.com/blueokanna/Sableen/releases) and compare the download against the SHA-256 checksum for that release. Available files vary by version.
+Download the package for your platform from [Releases](https://github.com/HyperionAura/Sableen/releases) and check it against `SHA256SUMS` from the same release. Successful builds on `main` publish automatically after verification. Tags include the Flutter build number, so `v1.0.7+1` and `v1.0.7+2` identify separate releases. [Release policy](docs/development.en.md#stable-releases)
 
 | Platform | Installation |
 | --- | --- |
 | Android 7.0 or later | The universal APK supports ARM64, ARMv7 and x86-64. In-place updates require the same signing certificate. |
 | Windows x64 | Run the installer and follow the prompts. |
 | Ubuntu 24.04 x64 | Open the DEB with the system software installer. |
-| macOS | Unzip the universal app and move it to Applications. Supports Apple silicon and Intel. |
+| macOS | When a notarized universal ZIP is available, unzip it and move the app to Applications. Supports Apple silicon and Intel. |
 | Web | Serve the static files over HTTPS. Offline features require a service worker. |
 | iOS | Optional jobs run simulator tests and produce unsigned builds. Sign the app before installing it on hardware. |
 
@@ -95,7 +95,7 @@ The following measurements cover two builds from before adaptive buffering and s
 
 Run `flutter analyze --no-pub` for static checks and `flutter test --no-pub test` for quality selection, prefetch, retry and resume tests. Device tests verify website links, playback sessions, decoded dimensions, playhead movement and resource release separately. When reporting an interruption, include the device, OS, title, episode, resolution and timestamp. Hide notifications, QR codes and signed media URLs in screenshots and logs.
 
-[Build and test commands](docs/development.en.md#local-builds) · [Android results](docs/development.en.md#android-prefetch-measurements) · [CI workflow](.github/workflows/stable.yml) · [Report an issue](https://github.com/blueokanna/Sableen/issues)
+[Build and test commands](docs/development.en.md#local-builds) · [Android results](docs/development.en.md#android-prefetch-measurements) · [CI workflow](.github/workflows/stable.yml) · [Report an issue](https://github.com/HyperionAura/Sableen/issues)
 
 ## License
 

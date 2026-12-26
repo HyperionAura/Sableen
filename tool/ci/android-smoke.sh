@@ -62,7 +62,8 @@ playback_transport_failed() {
     local incomplete=' - did not complete \[E\][[:space:]]*$'
     local vm_startup='Failed to start Dart Development Service|The VM Service is not available on the test device\.|Connecting to the VM Service timed out\.'
     local disconnect='(adb(\.exe)?: |error: )(device offline|device .+ not found|no devices/emulators found)'
-    if grep -E '\[E\][[:space:]]*$' "$playback_log" | grep -Ev "$loading|$incomplete" > /dev/null; then
+    if grep -Eq 'Failure in method:|EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK|The following TestFailure' "$playback_log" ||
+        grep -E '\[E\][[:space:]]*$' "$playback_log" | grep -Ev "$loading|$incomplete" > /dev/null; then
         return 1
     fi
     if grep -Eq "Failed to load .+: .*($vm_startup)|^($vm_startup)" "$playback_log"; then

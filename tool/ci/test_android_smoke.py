@@ -114,6 +114,12 @@ exit "$MOCK_DISTRIBUTION_STATUS"
     def test_incomplete_suite_on_connected_device_is_fatal(self):
         self.assertEqual(self.run_smoke(INCOMPLETE, connected=True), '')
 
+    def test_drive_test_failure_takes_priority_over_later_transport_errors(self):
+        log = ('Failure in method: CENC automatic run of 101 episodes\n'
+               'first decoded episode timed out, sessions=0\n'
+               'Connecting to the VM Service timed out.')
+        self.assertEqual(self.run_smoke(log, connected=False, prebuilt=True), '')
+
     def test_gradle_failure_is_fatal_even_if_device_is_offline(self):
         log = f'{LOADING}\n  Failed to load "playback_test.dart": Gradle task assembleDebug failed with exit code 1'
         self.assertEqual(self.run_smoke(log, connected=False, status=1), '')

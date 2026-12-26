@@ -47,8 +47,6 @@ class _EpisodePickerState extends State<EpisodePicker> {
   static const pageSize = 15;
   late Drama season = widget.drama;
   List<Episode> get episodes => season.episodes;
-  List<String> get published =>
-      season.publishedIds ?? [for (final episode in episodes) episode.id];
   int? get current => season.id == widget.drama.id ? widget.current : null;
   late int group = _currentGroup();
   late bool choosingSeason =
@@ -149,7 +147,8 @@ class _EpisodePickerState extends State<EpisodePicker> {
 
   @override
   Widget build(BuildContext context) {
-    final order = published;
+    final order = season.publishedIds;
+    final count = order?.length ?? episodes.length;
     final editions = widget.editionsFor?.call(season) ?? const <Drama>[];
     final progressById = {
       for (final p in widget.history)
@@ -181,7 +180,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
         ),
     ].join(' · ');
     String range(int i) =>
-        '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
+        '${i * pageSize + 1}–${math.min((i + 1) * pageSize, count)}';
     return MotionIn(
       key: ValueKey((season.id, group, choosingSeason)),
       from: const Offset(0, 8),
@@ -231,7 +230,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (order.length > pageSize)
+                        if (count > pageSize)
                           FilledButton.tonal(
                             style: FilledButton.styleFrom(
                               padding: const EdgeInsets.symmetric(
@@ -374,7 +373,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       crossAxisSpacing: 4,
                       mainAxisSpacing: 4,
                     ),
-                    itemCount: (order.length + pageSize - 1) ~/ pageSize,
+                    itemCount: (count + pageSize - 1) ~/ pageSize,
                     itemBuilder: (context, i) => OutlinedButton(
                       onPressed: () => setState(() {
                         group = i;
@@ -390,7 +389,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       ),
                     ),
                   )
-                : order.isEmpty
+                : count == 0
                 ? SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
@@ -407,23 +406,20 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     ),
                   )
                 : SliverList.builder(
-                    itemCount: math.min(pageSize, order.length - start),
+                    itemCount: math.min(pageSize, count - start),
                     itemBuilder: (context, row) {
-                      final id = order[start + row];
-                      final index = season.selectableIndex(
-                        id,
-                        hint: start + row,
-                      );
-                      final preview =
-                          index != null &&
-                          episodes[index].isPreview &&
-                          !episodes[index].needsHongguoAppStream;
+                      final position = start + row;
+                      final id = order?[position] ?? episodes[position].id;
+                      final index = season.selectableIndex(id, hint: position);
+                      final file = index == null ? null : episodes[index];
+                      final onDemand = file?.needsHongguoAppStream == true;
+                      final preview = !onDemand && file?.isPreview == true;
                       final progress = progressById[id];
                       final hasProgress =
                           progress != null &&
-                          index != null &&
-                          !episodes[index].replacesShorterCut(progress) &&
-                          !episodes[index].hasLongerHistory(progress);
+                          file != null &&
+                          !file.replacesShorterCut(progress) &&
+                          !file.hasLongerHistory(progress);
                       final details = [
                         if (index == null)
                           context.tr(
@@ -432,9 +428,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                             'This episode is unavailable',
                           ),
                         if (preview) context.tr('播放片段', '播放片段', 'Preview'),
-                        if (index != null &&
-                            episodes[index].needsHongguoAppStream)
-                          context.tr('按需播放', '隨選播放', 'On demand'),
+                        if (onDemand) context.tr('按需播放', '隨選播放', 'On demand'),
                         if (hasProgress)
                           progress.completed
                               ? context.tr('已看完', '已看完', 'Watched')
@@ -455,9 +449,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         title: Text(
                           episodeDisplayTitle(
                             context,
-                            index == null
-                                ? '第${start + row + 1}集'
-                                : episodes[index].title,
+                            file?.title ?? '第${position + 1}集',
                           ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,

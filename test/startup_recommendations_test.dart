@@ -59,7 +59,7 @@ StartupRecommendations _rank(
     titleById: (id) => titles[id],
     history: history,
     favorites: favorites,
-    popular: popular,
+    popularRank: {for (final (rank, id) in popular.indexed) id: rank},
     now: _now,
     random: Random(seed),
     previousSeries: previousSeries,

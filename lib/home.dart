@@ -14,6 +14,7 @@ import 'episode_media.dart';
 import 'episode_picker.dart';
 import 'expressive_activity.dart';
 import 'handoff_sheet.dart';
+import 'hongguo_session.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
@@ -22,6 +23,7 @@ import 'playback_window.dart';
 import 'player_sheet.dart';
 import 'playback_feedback.dart';
 import 'preferences.dart';
+import 'recommendation_rank.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
 import 'startup_recommendations.dart';
@@ -106,6 +108,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool searchFailed = false;
   int _searchGeneration = 0;
   Timer? searchTimer;
+  Timer? _dailyTimer;
+  late int _recommendationDay;
   Future<List<Drama>>? ranked;
   bool enteringTheater = false;
   final _refreshing = ValueNotifier(false);
@@ -116,6 +120,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     library.catalogChanges,
   ]);
   Future<void>? _refreshTask;
+  late int _cacheGeneration;
   bool _manualRefresh = false;
   final _catalogScroll = ScrollController();
   late bool _startupPending = widget.autoPlayRecommendations;
@@ -128,6 +133,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _cacheGeneration = library.cacheGeneration;
+    final now = DateTime.now();
+    _recommendationDay = recommendationDay(now);
+    _scheduleDailyRecommendations(now);
+    library.catalogChanges.addListener(_onCacheCleared);
     if (!_showStartup) ranked = library.ranked();
     unawaited(_refreshCharts());
     widget.handoffs?.addListener(_incomingHandoff);
@@ -141,12 +151,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  void _scheduleDailyRecommendations(DateTime now) {
+    _dailyTimer?.cancel();
+    final midnight = DateTime(now.year, now.month, now.day + 1);
+    _dailyTimer = Timer(midnight.difference(now), _refreshDailyRecommendations);
+  }
+
+  void _refreshDailyRecommendations() {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final day = recommendationDay(now);
+    if (day != _recommendationDay) {
+      _recommendationDay = day;
+      if (!_showStartup) {
+        setState(() {
+          ranked = library.ranked(publisher: filter.publisher);
+        });
+      }
+    }
+    _scheduleDailyRecommendations(now);
+  }
+
+  void _onCacheCleared() {
+    if (_cacheGeneration == library.cacheGeneration) return;
+    _cacheGeneration = library.cacheGeneration;
+    _searchGeneration++;
+    searchTimer?.cancel();
+    setState(() {
+      ranked = library.ranked(publisher: filter.publisher);
+      searchResults = query.isEmpty ? null : library.localSearch(query);
+      searchLoading = searchFailed = false;
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed &&
         state != AppLifecycleState.inactive) {
       return;
     }
+    if (state == AppLifecycleState.resumed) _refreshDailyRecommendations();
     unawaited(_playPendingHandoff());
     unawaited(_openStartup());
   }
@@ -156,7 +200,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return !enteringTheater &&
         tab == 0 &&
         ModalRoute.isCurrentOf(context) != false &&
-        (lifecycle == AppLifecycleState.resumed ||
+        (lifecycle == null ||
+            lifecycle == AppLifecycleState.resumed ||
             lifecycle == AppLifecycleState.inactive);
   }
 
@@ -306,6 +351,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _dailyTimer?.cancel();
+    library.catalogChanges.removeListener(_onCacheCleared);
     searchTimer?.cancel();
     _catalogScroll.dispose();
     _refreshing.dispose();
@@ -535,7 +582,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try {
       if (!preferOffline) drama = library.byId[drama.id] ?? drama;
       final last = library.latestPlayable(drama);
-      var episode = drama.startingIndex(selectedId: selected?.id, last: last);
+      var episode =
+          drama.startingIndex(selectedId: selected?.id, last: last) ??
+          (selected == null ? drama.firstHongguoPublicVideo : null);
       final requested = drama;
       final refreshEpisodes =
           !preferOffline &&
@@ -556,7 +605,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           file: selected,
           poster: poster,
           resolveDrama: () => needsEpisodes
-              ? library.loadSeries(drama)
+              ? library.loadForPlayback(drama, selectedId: selected?.id)
               : library.resumeSeason(drama),
         );
         return;
@@ -579,6 +628,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted &&
           refreshEpisodes &&
           requested.fullEpisodes.isEmpty &&
+          requested.firstHongguoPublicVideo == null &&
           library.shouldRefreshSeries(requested.id)) {
         library.loadSeries(requested).ignore();
       }
@@ -676,18 +726,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             title.startingIndex(
                               selectedId: file?.id,
                               last: library.latestPlayable(title),
-                            );
+                            ) ??
+                            (file == null
+                                ? title.firstHongguoPublicVideo
+                                : null);
                         if (next != null) {
                           return playback(chosen?.season ?? title, next);
                         }
                       }
                       final loading =
                           snapshot.connectionState != ConnectionState.done;
-                      final hasEpisodes =
-                          title.episodes.isNotEmpty ||
-                          title.publishedIds?.isNotEmpty == true;
-                      void retry() =>
-                          setRouteState(() => lookup = resolveDrama!());
+                      // A history-only title can retain one ID without having
+                      // a list of episodes that can actually be selected.
+                      final hasEpisodes = title.episodes.isNotEmpty;
+                      final limit = snapshot.hasError
+                          ? hongguoBackoff(snapshot.error!)?.cause
+                          : null;
+                      // Create the new Future when the builder can subscribe to
+                      // it, including when the retry immediately fails again.
+                      void retry() => setRouteState(() => lookup = null);
                       return Scaffold(
                         appBar: AppBar(
                           title: loading || !hasEpisodes
@@ -718,17 +775,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                 onSelected: (choice) =>
                                     setRouteState(() => chosen = choice),
                               )
-                            : Center(
-                                child: FilledButton.tonal(
-                                  onPressed: retry,
-                                  child: Text(
-                                    context.tr(
-                                      '分集加载失败，重试',
-                                      '分集載入失敗，重試',
-                                      'Could not load episodes. Retry.',
-                                    ),
-                                  ),
+                            : PlaybackFailure(
+                                issue: limit == HongguoBackoff.rateLimited
+                                    ? PlaybackIssue.limited
+                                    : null,
+                                retry: retry,
+                                retryLabel: context.tr(
+                                  '分集加载失败，重试',
+                                  '分集載入失敗，重試',
+                                  'Could not load episodes. Retry.',
                                 ),
+                                details: library.canLoadEpisodes(title)
+                                    ? title.hongguoDetails
+                                    : null,
                               ),
                       );
                     },
@@ -1302,6 +1361,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               _ => Settings(
                 widget.preferences,
                 bottomInset: TheaterNavigation.contentInset(context),
+                onClearCache: library.clearCache,
               ),
             };
             return Scaffold(

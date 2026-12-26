@@ -13,6 +13,31 @@ import 'src/rust/api/library.dart';
 String? videoQualityLabel(int width, int height) =>
     width > 0 && height > 0 ? '${math.min(width, height)}P' : null;
 
+/// Apply the same short-edge policy as the on-demand resolver. Only switch
+/// between known encodings of the complete cut, never from a preview.
+Episode preferredEncoding(Episode episode, int preferred) {
+  final files = episode.encodings;
+  if (files == null || files.length < 2 || !episode.isFullLength) {
+    return episode;
+  }
+  VideoEncoding? best;
+  var bestEdge = 0;
+  for (final file in files) {
+    final edge = math.min(file.width, file.height);
+    if (edge <= 0) continue;
+    if (best == null ||
+        (bestEdge > preferred && edge < bestEdge) ||
+        (edge <= preferred && edge > bestEdge) ||
+        (edge == bestEdge && file.sha256 == episode.sha256)) {
+      best = file;
+      bestEdge = edge;
+    }
+  }
+  return best == null || best.sha256 == episode.sha256
+      ? episode
+      : episode.withEncoding(best);
+}
+
 class QualityChoice {
   const QualityChoice(
     this.width,

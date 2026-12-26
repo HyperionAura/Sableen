@@ -22,10 +22,10 @@ impl Default for Device {
         Self {
             brand: "Xiaomi".into(),
             model: "23127PN0CC".into(),
-            os_version: "16".into(),
-            os_api: 36,
+            os_version: "14".into(),
+            os_api: 34,
             build: "UKQ1.230804.001".into(),
-            resolution: "1272*2772".into(),
+            resolution: "1200*2670".into(),
             dpi: 460,
             channel: "xiaomi_8662_64".into(),
         }

@@ -12,12 +12,14 @@ bool isPublisherEpisode(Episode episode) =>
 
 // Use the same system proxy and trust store as the HLS segment reader. Keep
 // transport failures separate from invalid playlists so playback can retry.
-Future<String> _publisherText(
+Future<String> readPublisherText(
   Uri uri,
   String proxy,
   String accept,
-  int limit,
-) async {
+  int limit, {
+  Duration timeout = const Duration(seconds: 25),
+  bool retry = true,
+}) async {
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
     ..findProxy = (_) => proxy;
@@ -30,7 +32,8 @@ Future<String> _publisherText(
       final response = await request.close();
       if (response.statusCode != HttpStatus.ok) {
         await response.listen(null).cancel();
-        if (attempt == 0 &&
+        if (retry &&
+            attempt == 0 &&
             const {404, 502, 503, 504}.contains(response.statusCode) &&
             response.headers[HttpHeaders.retryAfterHeader] == null) {
           await Future<void>.delayed(const Duration(seconds: 1));
@@ -58,7 +61,7 @@ Future<String> _publisherText(
   }
 
   try {
-    return await read().timeout(const Duration(seconds: 25));
+    return await read().timeout(timeout);
   } finally {
     client.close(force: true);
   }
@@ -82,7 +85,7 @@ Future<Uri> publisherPlaylist(String proxy, Episode episode) async {
     throw const FormatException('Missing publisher episode duration');
   }
   try {
-    final html = await _publisherText(
+    final html = await readPublisherText(
       Uri.parse(episode.url),
       proxy,
       'text/html',
@@ -120,7 +123,7 @@ Future<List<PublisherSegment>> publisherSegments(
       throw const FormatException('Invalid publisher playlist URL');
     }
     return await parsePublisherSegments(
-      text: await _publisherText(playlist, proxy, '*/*', 256 << 10),
+      text: await readPublisherText(playlist, proxy, '*/*', 256 << 10),
       playlist: playlist.toString(),
       durationMs: durationMs,
     );

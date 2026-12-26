@@ -59,7 +59,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final index = current;
     return index == null || index < 0 || index >= episodes.length
         ? 0
-        : math.max(0, published.indexOf(episodes[index].id)) ~/ pageSize;
+        : math.max(0, season.releaseIndex(index)) ~/ pageSize;
   }
 
   Future<void> _copyTitle() async {
@@ -151,13 +151,6 @@ class _EpisodePickerState extends State<EpisodePicker> {
   Widget build(BuildContext context) {
     final order = published;
     final editions = widget.editionsFor?.call(season) ?? const <Drama>[];
-    final files = {
-      for (final (i, episode) in episodes.indexed)
-        if (episode.needsHongguoAppStream ||
-            episode.url.isNotEmpty &&
-                (episode.isFullLength || episode.isPreview))
-          episode.id: i,
-    };
     final progressById = {
       for (final p in widget.history)
         if (p.drama == season.id) p.episode: p,
@@ -166,7 +159,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final selected = current;
     final description = widget.descriptionFor?.call(season);
     final onDemand = season.onDemandCount;
-    final fullCount = season.fullEpisodes.length;
+    final fullCount = season.coverage.full;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final allSeasons = context.tr('系列全季', '系列全季', 'All seasons');
@@ -417,7 +410,10 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     itemCount: math.min(pageSize, order.length - start),
                     itemBuilder: (context, row) {
                       final id = order[start + row];
-                      final index = files[id];
+                      final index = season.selectableIndex(
+                        id,
+                        hint: start + row,
+                      );
                       final preview =
                           index != null &&
                           episodes[index].isPreview &&

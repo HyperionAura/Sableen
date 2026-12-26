@@ -1,7 +1,7 @@
 name: sableen
 description: 简繁中文 Sableen 短剧播放器
 publish_to: none
-version: 1.0.6+1
+version: 1.0.7+1
 
 environment:
   sdk: ^3.13.7

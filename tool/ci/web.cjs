@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { randomInt } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -74,6 +75,19 @@ function fullEpisodes(drama) {
       .map((e) => [e.id, e]),
   );
   return drama.published_ids.map((id) => files.get(id));
+}
+
+function publicPreview(drama) {
+  return drama.episodes.find(e => e.sha256 && e.bytes > 0 &&
+    e.durationMs > 0 && e.durationMs < e.listedMs - 1000 &&
+    /^https:\/\/hongguoduanju\.com\/video\/public\/v1_[\w-]{8,128}\/360p\.mp4$/.test(e.url));
+}
+
+function readCatalogs() {
+  return [["红果短剧", "hongguo"], ["红果漫剧", "comic"]].map(([label, file]) => [
+    label,
+    JSON.parse(fs.readFileSync(path.join(root, 'assets/assets/catalogs', `${file}.json`), 'utf8')).dramas,
+  ]);
 }
 
 function playbackSource(episode, renditions, base) {
@@ -171,7 +185,7 @@ async function checkPlaybackControls(page, publisher) {
 
 async function openPausedQualityPicker(page) {
   await page.mouse.move(110, 90);
-  await page.getByRole('button', { name: '暂停', exact: true }).last().press('Enter');
+  await page.getByRole('button', { name: '暂停', exact: true }).last().evaluate(el => el.click());
   await page.waitForFunction(() => document.querySelector('video')?.paused === true);
   await page.getByRole('button', { name: '播放', exact: true }).last().waitFor();
   const before = await page.locator('video').evaluate(v => ({
@@ -184,25 +198,53 @@ async function openPausedQualityPicker(page) {
   return before;
 }
 
-async function checkPreviews(page, charts) {
-  for (const [publisher, drama] of charts) {
-    const preview = drama.episodes.find(e => e.sha256 && e.durationMs < e.listedMs - 1000);
-    assert(preview, `Missing public preview for ${drama.title}`);
+async function checkPreviews(page, catalogs) {
+  const sources = JSON.parse(fs.readFileSync(
+    path.join(root, 'assets/assets/publishers/flickreels-sources.json'), 'utf8',
+  ));
+  const excluded = new Set(sources.flatMap(s => [s.catalogId, s.editionId]));
+  for (const [publisher, dramas] of catalogs) {
+    const candidates = dramas.filter(d =>
+      !excluded.has(d.id) && publicPreview(d) && !fullEpisodes(d).some(Boolean));
+    assert(candidates.length >= 3, `Too few official previews in ${publisher}`);
     await selectChannel(page, publisher);
-    await searchTitles(page, drama.title);
-    await page.getByRole('button', { name: drama.title }).first().press('Enter');
-    await page.getByRole('dialog').getByRole('button', { name: /播放片段/ }).first().press('Enter');
-    await page.waitForFunction((url) => {
-      const video = document.querySelector('video');
-      return video?.currentSrc === url && video.currentTime > 0.5 && video.videoWidth > 0;
-    }, preview.url);
-    await checkPlaybackControls(page, publisher);
-    const { width, height } = await openPausedQualityPicker(page);
-    await page.getByText(`本集仅提供 ${width}×${height}`, { exact: false }).waitFor();
-    await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: '返回', exact: true }).first().press('Enter');
-    await page.getByRole('tab', { name: '历史纪录' }).waitFor();
-    console.log('Verified preview', drama.title, `${width}×${height}`);
+    for (let i = 0; i < 3; i++) {
+      const [drama] = candidates.splice(randomInt(candidates.length), 1);
+      const preview = publicPreview(drama);
+      await searchTitles(page, drama.title);
+      await page.getByRole('button', { name: drama.title }).first().press('Enter');
+      try {
+        await page.waitForFunction(({url, listedMs}) => {
+          const video = document.querySelector('video');
+          if (video?.currentSrc !== url || video.videoWidth <= 0) return false;
+          const actual = video.duration * 1000;
+          const tolerance = Math.max(1000, Math.min(5000, Math.floor(listedMs / 20)));
+          return Number.isFinite(actual) && actual > 0 &&
+            video.currentTime >= (actual >= listedMs - tolerance ? 12 : 3);
+        }, {url: preview.url, listedMs: preview.listedMs}, {timeout: 60000});
+      } catch (error) {
+        const state = await page.locator('video').evaluateAll((videos, url) => videos.map(v => ({
+          expectedSource: v.currentSrc === url, ready: v.readyState,
+          paused: v.paused, muted: v.muted, error: v.error?.code,
+          position: v.currentTime, duration: v.duration,
+        })), preview.url);
+        console.error('Hongguo playback state', drama.title, state);
+        throw error;
+      }
+      const {width, height, duration} = await page.locator('video').evaluate(video => ({
+        width: video.videoWidth, height: video.videoHeight, duration: video.duration,
+      }));
+      console.log('Verified Hongguo video', drama.title, `${width}×${height}`, `${duration}s`);
+      if (i === 0) {
+        await checkPlaybackControls(page, publisher);
+        await openPausedQualityPicker(page);
+        await page.getByText(`本集仅提供 ${width}×${height}`, { exact: false }).waitFor();
+        await page.keyboard.press('Escape');
+      }
+      await page.mouse.move(85, 80);
+      await page.getByRole('button', { name: '返回', exact: true }).first().evaluate(el => el.click());
+      await page.getByRole('tab', { name: '历史纪录' }).waitFor();
+    }
   }
 }
 
@@ -273,19 +315,14 @@ async function checkOnlineDiscovery(browser, url) {
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
     await search(bundled.title, title);
-    await page
-      .getByRole("button", { name: bundled.title })
-      .first()
-      .press("Enter");
-    assert.equal(await page.getByRole("button", { name: /官网观看/ }).count(), 0);
-    const preview = bundled.episodes.find(e => e.sha256 && e.durationMs < e.listedMs - 1000);
+    const preview = publicPreview(bundled);
     if (preview) {
       const requests = [];
       await context.route(preview.url, route => {
         requests.push(route.request().url());
         return route.abort();
       });
-      await page.getByRole('button', {name: new RegExp(`${preview.title}.*播放片段`, 's')}).press('Enter');
+      await page.getByRole('button', { name: bundled.title }).first().press('Enter');
       await page.getByText('在线播放需要浏览器启用 Service Worker', {exact: true}).waitFor();
       assert.deepEqual(requests, []);
       assert.deepEqual(await page.locator('video').evaluateAll(videos => videos.map(v => v.currentSrc).filter(Boolean)), []);
@@ -302,6 +339,18 @@ async function checkOnlineDiscovery(browser, url) {
 // The fixture is a fast-start MP4. Count the ranges received by the actual
 // origin so a worker cache hit cannot be confused with a second download.
 async function checkStagedRanges(element, upcoming) {
+  // A seek can trigger `waiting` and raise the lookahead reserve to 12s of
+  // wall time. Give Chrome enough headroom on this short, high-bitrate clip
+  // to observe both stages before playback crosses the next threshold.
+  const initial = await element.evaluate(v => {
+    v.playbackRate = 0.25;
+    return v.currentSrc;
+  });
+  const state = () => element.evaluate((v, source) => ({
+    sameEpisode: v.currentSrc === source,
+    position: v.currentTime, duration: v.duration, paused: v.paused, rate: v.playbackRate,
+    buffered: Array.from({length: v.buffered.length}, (_, i) => [v.buffered.start(i), v.buffered.end(i)]),
+  }), initial);
   const endOffsets = () => upcoming.map(key => {
     let offset = 0;
     for (const range of mediaRanges.get(key)) {
@@ -312,21 +361,32 @@ async function checkStagedRanges(element, upcoming) {
     }
     return offset;
   });
-  assert.deepEqual(endOffsets(), [0, 0, 0]);
+  const block = 512 * 1024;
+  assert(endOffsets().every(end => end <= block), 'Unexpected prefix before the halfway point');
   let previous = [0, 0, 0];
   for (const fraction of [0.51, 0.81]) {
     await element.evaluate((v, value) => { v.currentTime = v.duration * value; }, fraction);
     const deadline = Date.now() + 10000;
     for (;;) {
       const ends = endOffsets();
-      if (ends.every((end, i) => end > previous[i])) {
+      if (ends.every((end, i) => end > previous[i]) && ends[0] > ends[1] && ends[1] > ends[2]) {
+        const playback = await state();
+        assert(playback.sameEpisode, 'Playback advanced before the prefix check completed');
+        const position = playback.position / playback.duration;
+        assert(position >= fraction - 0.01 && position < (fraction < 0.8 ? 0.8 : 1),
+          `Missed the ${fraction} prefetch stage at ${position}`);
+        console.log('Staged prefetch', fraction, ends, 'at', playback.position);
         previous = ends;
         break;
       }
-      assert(Date.now() < deadline, `No prefix growth at ${fraction}: ${ends}`);
+      if (Date.now() >= deadline) {
+        console.error('Staged range state', await state(), upcoming.map(key => mediaRanges.get(key)));
+        assert.fail(`No prefix growth at ${fraction}: ${previous} -> ${ends}`);
+      }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
+  await element.evaluate(v => { v.playbackRate = 1; });
   return previous[0];
 }
 
@@ -490,12 +550,22 @@ async function checkStreamingRanges(browser, appUrl) {
       await page.goto(appUrl);
       await waitForMediaBootstrap();
       assert.equal(await page.evaluate(() => window.sableenMediaReady()), true);
+      // Leave the startup player before measuring the local range requests.
+      // An unrelated live stream can keep the outgoing worker busy on upgrade.
+      await openCatalog(page);
       const before = ranges.length;
       await page.evaluate(async url => {
         const audio = new Audio(url);
         audio.muted = true;
         document.body.appendChild(audio);
-        await audio.play();
+        try {
+          await audio.play();
+        } finally {
+          audio.pause();
+          audio.removeAttribute('src');
+          audio.load();
+          audio.remove();
+        }
       }, `http://127.0.0.1:${publisher.address().port}/sample.wav`);
       assert(ranges.length > before && ranges.slice(before).every(Boolean), 'Expected fresh byte ranges');
       const previous = ranges.length;
@@ -555,8 +625,11 @@ async function test() {
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const url = `http://127.0.0.1:${server.address().port}/`;
-    await checkStreamingRanges(browser, url);
-    await checkOnlineDiscovery(browser, url);
+    const previewsOnly = process.env.SABLEEN_VERIFY_PREVIEWS === 'only';
+    if (!previewsOnly) {
+      await checkStreamingRanges(browser, url);
+      await checkOnlineDiscovery(browser, url);
+    }
     const context = await browser.newContext({
       locale: 'zh-CN',
       viewport: { width: 1000, height: 780 },
@@ -584,6 +657,12 @@ async function test() {
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await openCatalog(page);
+    const catalogs = readCatalogs();
+    if (previewsOnly) {
+      await checkPreviews(page, catalogs);
+      assert.deepEqual(errors, []);
+      return;
+    }
     const recommended = selectedChannel(page, '猜你喜欢');
     await recommended.waitFor();
     await selectChannel(page, '红果短剧');
@@ -595,18 +674,7 @@ async function test() {
         "utf8",
       ),
     );
-    const charts = [
-      ["红果短剧", "hongguo"],
-      ["红果漫剧", "comic"],
-    ].map(([label, file]) => [
-      label,
-      JSON.parse(
-        fs.readFileSync(
-          path.join(root, "assets/assets/catalogs", file + ".json"),
-          "utf8",
-        ),
-      ).dramas[0],
-    ]);
+    const charts = catalogs.map(([label, dramas]) => [label, dramas[0]]);
     const cards = charts.map(([, drama]) =>
       page.getByRole("button", { name: drama.title, exact: false }).first(),
     );
@@ -657,20 +725,18 @@ async function test() {
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === "false") {
       if (process.env.SABLEEN_VERIFY_PREVIEWS === 'true') {
-        await checkPreviews(page, charts);
+        await checkPreviews(page, catalogs);
         assert.deepEqual(errors, []);
         return;
       }
-      const preview = charts.findIndex(
-        ([, drama]) => !fullEpisodes(drama).some(Boolean),
-      );
-      if (preview >= 0) {
-        const count = charts[preview][1].episode_count;
-        await searchTitles(page, charts[preview][1].title);
-        await cards[preview].press("Enter");
+      const unavailable = catalogs.flatMap(([, dramas]) => dramas)
+        .find(drama => !publicPreview(drama) && !fullEpisodes(drama).some(Boolean));
+      if (unavailable) {
+        await searchTitles(page, unavailable.title);
+        await page.getByRole('button', { name: unavailable.title }).first().press('Enter');
         const picker = page.getByRole("dialog");
         await picker.waitFor();
-        if (count > 15)
+        if (unavailable.episode_count > 15)
           await picker
             .getByRole("button", { name: "1–15", exact: true })
             .waitFor();

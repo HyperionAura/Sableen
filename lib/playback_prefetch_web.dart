@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:web/web.dart' as web;
 
 import 'download_web_queue.dart' show mediaUrl;
+import 'episode_media.dart';
 import 'playback_prefetch.dart';
 import 'playback_source.dart';
 import 'src/rust/api/library.dart';
@@ -22,7 +23,8 @@ Future<BufferedMedia?> prepareAhead(
   Future<PlaybackSource?> Function(Episode, String?, PlaybackRequest) open,
 ) async {
   final size = episode.bytes;
-  if (episode.clearKeyUrl != null ||
+  if (episode.hasHongguoPublicVideo ||
+      episode.clearKeyUrl != null ||
       size == null ||
       size < 16 ||
       size > 512 << 20 ||
@@ -41,7 +43,7 @@ Future<BufferedMedia?> prepareAhead(
 
 /// Keep bounded Blob slices in the page until handoff. A restarted worker can
 /// always serve the original URL using its usual anonymous request policy.
-class _WebMovie implements BufferedMedia {
+class _WebMovie implements RetainableMedia {
   _WebMovie(this._address, this._size);
   final String _address;
   final int _size;
@@ -51,6 +53,7 @@ class _WebMovie implements BufferedMedia {
   late final Uint32List _ends;
   String? _etag;
   bool _used = false;
+  bool _attached = false;
   final _controller = web.AbortController();
 
   Future<web.Blob> _range(int start, int end) async {
@@ -146,8 +149,12 @@ class _WebMovie implements BufferedMedia {
   PlaybackSource? get source => null;
 
   @override
+  bool get canRetain => _parts.isNotEmpty;
+
+  @override
   String get url {
-    if (!_used) {
+    if (!_attached && _parts.isNotEmpty) {
+      _attached = true;
       _used = true;
       // The worker starts its tail at the last complete block. Cancel a
       // speculative read of that same range and discard any late result.
@@ -161,19 +168,24 @@ class _WebMovie implements BufferedMedia {
           'data': web.Blob(_parts.toJS),
         }.jsify(),
       );
-      _parts.clear();
     }
     return _address;
   }
 
   @override
-  Future<void> close() async {
-    _controller.abort();
-    _parts.clear();
-    if (_used) {
+  void detach() {
+    if (_attached) {
+      _attached = false;
       web.window.navigator.serviceWorker.controller?.postMessage(
         {'type': 'sableen-release', 'url': _address}.jsify(),
       );
     }
+  }
+
+  @override
+  Future<void> close() async {
+    detach();
+    _controller.abort();
+    _parts.clear();
   }
 }

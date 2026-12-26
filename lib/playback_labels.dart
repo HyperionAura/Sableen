@@ -4,29 +4,13 @@ import 'design.dart';
 import 'episode_media.dart';
 import 'src/rust/api/library.dart';
 
-// Hydration replaces a Drama instance. Keep its derived counts only as long
-// as the instance lives, and localize the label for the current view.
-typedef _Coverage = ({int full, int demand, int? previewMs});
-final _coverage = Expando<_Coverage>();
-
-_Coverage _countEpisodes(Drama drama) {
-  var full = 0, demand = 0;
-  int? previewMs;
-  for (final episode in drama.episodes) {
-    if (episode.isFullLength) full++;
-    if (episode.needsHongguoAppStream) demand++;
-    if (previewMs == null && episode.isPreview) previewMs = episode.durationMs;
-  }
-  return (full: full, demand: demand, previewMs: previewMs);
-}
-
 String episodeCoverageLabel(
   BuildContext context,
   Drama drama, {
   bool canLoadEpisodes = false,
   bool compact = false,
 }) {
-  final counts = _coverage[drama] ??= _countEpisodes(drama);
+  final counts = drama.coverage;
   final full = counts.full;
   final onDemand = counts.demand;
   if (onDemand > 0) {

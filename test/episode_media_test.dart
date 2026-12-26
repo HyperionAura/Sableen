@@ -7,6 +7,96 @@ import 'package:sableen/player_sheet.dart';
 import 'package:sableen/src/rust/api/library.dart';
 
 void main() {
+  test(
+    'large published seasons retain files and a bounded on-demand window',
+    () {
+      final ids = List.generate(20000, (i) => '${100000 + i}');
+      final drama = Drama(
+        id: '456789',
+        title: '长篇',
+        tags: const [],
+        publishedIds: ids,
+        episodes: [
+          Episode(
+            id: ids[128],
+            title: '正片',
+            url: 'https://media.example/128',
+            listedMs: 50000,
+            durationMs: 50000,
+            sha256: 'fixture',
+            bytes: 1000,
+          ),
+        ],
+      ).forPlayback({}, hongguoSeries: true);
+      expect(drama.episodes.length, ids.length);
+      expect(drama.catalogFiles.single.id, ids[128]);
+      expect(drama.coverage, (
+        full: 1,
+        demand: 19999,
+        previewMs: null,
+        hasMedia: true,
+      ));
+      final first = drama.episodes[0];
+      expect(drama.nextEpisodeIndex(19998), 19999);
+      expect(drama.previousEpisodeIndex(19999), 19998);
+      expect(drama.episodes[0], same(first));
+      for (var i = 0; i < ids.length; i++) {
+        if (drama.episodes[i].id != ids[i]) fail('Wrong episode at $i');
+      }
+      expect(drama.episodes[0], isNot(same(first)));
+      expect(drama.episodes[0].title, '第1集');
+      expect(drama.episodes[128], same(drama.catalogFiles.single));
+      expect(drama.episodes.last.title, '第20000集');
+      expect(drama.publicationOf(drama.episodes.last, hint: 1)?.number, 20000);
+      expect(drama.publicationOf(drama.episodes[1], hint: 1)?.number, 2);
+      expect(drama.episodes.clear, throwsUnsupportedError);
+    },
+  );
+
+  test(
+    'history and release order stay independent when some files are missing',
+    () {
+      const drama = Drama(
+        id: '12345',
+        title: '分集',
+        tags: [],
+        publishedIds: ['1001', '1002', '1003', '1004'],
+        episodes: [
+          Episode(id: '1001', title: '甲', url: ''),
+          Episode(id: '1003', title: '丙', url: ''),
+          Episode(id: '1004', title: '丁', url: ''),
+        ],
+      );
+      Progress saved(String id, int at) => Progress(
+        drama: drama.id,
+        episode: id,
+        positionMs: at,
+        watchedMs: at,
+        durationMs: 50000,
+        updated: at,
+        completed: false,
+      );
+      final latest = saved('1004', 3000);
+      expect(
+        drama.latestPlayable([
+          saved('1002', 4000),
+          latest,
+          saved('1004', 2500),
+          saved('1001', 1000),
+        ]),
+        same(latest),
+      );
+      expect(drama.latestPlayable([saved('1002', 1000)]), isNull);
+      expect(drama.releaseIndex(1), 2);
+      expect(drama.publicationOf(drama.episodes[1], hint: 1)?.number, 3);
+      expect(drama.previousEpisodeIndex(1), isNull);
+      expect(drama.nextEpisodeIndex(0), isNull);
+      expect(drama.nextEpisodeIndex(1), 2);
+      expect(drama.selectableIndex('1002', hint: 1), isNull);
+      expect(drama.selectableIndex('1003', hint: 2), 1);
+    },
+  );
+
   test('Published IDs alone cannot create playable sources', () {
     const drama = Drama(
       id: '100',
@@ -20,6 +110,34 @@ void main() {
     expect(catalog.publishedIds, drama.publishedIds);
     expect(catalog.episodes, isEmpty);
     expect(catalog.startingIndex(selectedId: '2000'), isNull);
+  });
+
+  test('The Hongguo public URL can serve a different cut than the catalog', () {
+    const official = Episode(
+      id: '1000',
+      title: '第1集',
+      url: 'https://hongguoduanju.com/video/public/v1_test_video/360p.mp4',
+      page: 'https://hongguoduanju.com/player/100',
+      durationMs: 10000,
+      listedMs: 120000,
+      bytes: 1000,
+      sha256: 'fixture',
+    );
+    expect(official.hasHongguoPublicVideo, isTrue);
+    expect(official.isPublishedCut(10500), isFalse);
+    expect(official.isPublishedCut(114999), isFalse);
+    expect(official.isPublishedCut(118000), isTrue);
+    expect(official.isPublishedCut(122000), isTrue);
+    final otherHost = official.withEncoding(
+      const VideoEncoding(
+        width: 360,
+        height: 640,
+        bytes: 1000,
+        sha256: 'fixture',
+        url: 'https://hongguoduanju.com.example/video/public/v1_test_video/360p.mp4',
+      ),
+    );
+    expect(otherHost.hasHongguoPublicVideo, isFalse);
   });
 
   test('Hongguo catalogs expose every published episode to the app player', () {

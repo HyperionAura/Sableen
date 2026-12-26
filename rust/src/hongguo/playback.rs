@@ -9,7 +9,9 @@ use super::hash::sha512;
 use crate::api::library::valid_address;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flate2::{Compression, GzBuilder};
 use nextjson::Value;
+use std::io::Write;
 use zeroize::Zeroizing;
 
 const MAX_RESPONSE: usize = 8 << 20;
@@ -19,6 +21,38 @@ const URL_CONSTANT: &str = concat!(
     "f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58"
 );
 
+/// The 7.4.3.32 client sends one gzip-compressed V5 body that references the
+/// requested episode through `mixed_video_id_map`. Sign and send these exact
+/// bytes. `device_level` stays 1 so the service offers HEVC instead of ByteVC2.
+pub fn model_request_body(episode_id: &str) -> Result<Vec<u8>, String> {
+    if !(4..=30).contains(&episode_id.len())
+        || !episode_id.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("invalid Hongguo episode id".into());
+    }
+    let plaintext = format!(
+        concat!(
+            r#"{{"biz_param":{{"detail_page_version":0,"device_level":1,"#,
+            r#""disable_digg_stat":false,"disable_video_relate_book":false,"#,
+            r#""need_all_video_definition":true,"need_mp4_align":false,"#,
+            r#""use_os_player":false,"use_server_dns":false,"video_platform":1024}},"#,
+            r#""mixed_video_id_map":{{"1004":["{episode_id}"]}},"dr_scene":"player"}}"#
+        ),
+        episode_id = episode_id
+    );
+    let mut encoder = GzBuilder::new()
+        .mtime(0)
+        .operating_system(255)
+        .write(Vec::new(), Compression::default());
+    encoder
+        .write_all(plaintext.as_bytes())
+        .map_err(|_| "playback request compression failed")?;
+    encoder
+        .finish()
+        .map_err(|_| "playback request compression failed".into())
+}
+
+#[derive(Clone)]
 pub struct Stream {
     pub url: String,
     pub backup_url: Option<String>,
@@ -414,6 +448,22 @@ fn decode_base64(value: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read as _;
+
+    #[test]
+    fn v5_body_is_gzip_and_identifies_only_the_requested_episode() {
+        let body = model_request_body("7704592626271390745").unwrap();
+        let mut plain = String::new();
+        flate2::read::GzDecoder::new(body.as_slice())
+            .read_to_string(&mut plain)
+            .unwrap();
+        assert!(plain.contains(r#""mixed_video_id_map":{"1004":["7704592626271390745"]}"#));
+        assert!(plain.contains(r#""device_level":1"#));
+        assert!(plain.contains(r#""need_all_video_definition":true"#));
+        assert!(plain.contains(r#""dr_scene":"player""#));
+        assert!(model_request_body("123").is_err());
+        assert!(model_request_body("1234x").is_err());
+    }
 
     fn model(video_list: &str) -> Vec<u8> {
         format!(
@@ -508,6 +558,8 @@ mod tests {
         assert_eq!(select(&streams, 0), Some(0));
         assert_eq!(select(&streams, 720), Some(1));
         assert_eq!(select(&streams, 600), Some(2));
+        assert_eq!(select(&streams, 540), Some(2));
+        assert_eq!(select(&streams[..2], 540), Some(1));
         assert_eq!(select(&streams, 360), Some(2));
         assert_eq!(select(&streams[3..], 720), Some(0));
         assert_eq!(select(&[], 720), None);

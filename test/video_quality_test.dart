@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:sableen/hongguo_session.dart';
 import 'package:sableen/playback_source.dart';
 import 'package:sableen/src/rust/api/hongguo.dart';
 import 'package:sableen/src/rust/api/library.dart';
@@ -31,6 +32,38 @@ void main() {
     VideoTrack('3', null, null, w: 3840, h: 2160, albumart: true),
     VideoTrack('4', null, null, w: 1920, h: 1080, image: true),
   ];
+  test('default requests and catalog variants use the 540p short edge', () {
+    VideoEncoding encoding(int w, int h) => VideoEncoding(
+      width: w,
+      height: h,
+      url: 'https://cdn.example/$w.mp4',
+      bytes: 1024,
+      sha256: '$w',
+    );
+    final high = encoding(1920, 1080);
+    final portrait = encoding(720, 1280);
+    final medium = encoding(540, 960);
+    final low = encoding(854, 480);
+    Episode cut(List<VideoEncoding> files) => Episode(
+      id: '23456',
+      title: '第二集',
+      url: high.url,
+      sha256: high.sha256,
+      durationMs: 60000,
+      listedMs: 60000,
+      encodings: files,
+    );
+    final edge = PlaybackRequest(() => true).shortEdge;
+    expect(edge, 540);
+    final full = cut([low, high, medium, portrait]);
+    expect(preferredEncoding(full, edge).url, medium.url);
+    expect(preferredEncoding(full, 720).url, portrait.url);
+    expect(preferredEncoding(full, 1080), same(full));
+    expect(preferredEncoding(cut([high, low, portrait]), edge).url, low.url);
+    expect(preferredEncoding(cut([high, portrait]), edge).url, portrait.url);
+    expect(preferredEncoding(episode, edge), same(episode));
+  });
+
   test('File and track choices exclude cover art and duplicate tracks', () {
     final choices = videoQualities(
       episode: episode,
@@ -70,6 +103,41 @@ void main() {
       );
     },
   );
+
+  test('denials and explicit backoff stop automatic source reopening', () {
+    for (final error in [
+      const PlaybackRequestDenied(),
+      'publisher range HTTP 401',
+      'publisher range HTTP 403',
+      'publisher range HTTP 429',
+      'publisher range backoff',
+      'Hongguo playback HTTP 401',
+      'Hongguo playback HTTP 403',
+    ]) {
+      expect(isPlaybackRequestDenied(error), isTrue);
+      expect(hongguoBackoff(error), isNull);
+      expect(isHongguoIdentityLimited(error), isFalse);
+    }
+    expect(isPlaybackRequestDenied('publisher range HTTP 503'), isFalse);
+  });
+
+  test('recovery can step down only to another advertised rendition', () {
+    const sizes = [
+      HongguoQuality(width: 640, height: 360),
+      HongguoQuality(width: 1080, height: 1920),
+      HongguoQuality(width: 720, height: 1280),
+      HongguoQuality(width: 0, height: 480),
+    ];
+    PlaybackSource selected(int edge) => PlaybackSource(
+      'https://example.org/v',
+      selected: edge,
+      qualities: sizes,
+    );
+    expect(selected(1080).lowerShortEdge, 720);
+    expect(selected(720).lowerShortEdge, 360);
+    expect(selected(360).lowerShortEdge, isNull);
+    expect(selected(0).lowerShortEdge, isNull);
+  });
 
   testWidgets(
     'Portrait app streams replace preview choices at large text sizes',

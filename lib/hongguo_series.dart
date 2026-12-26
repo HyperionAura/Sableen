@@ -1,13 +1,19 @@
 import 'episode_media.dart';
+import 'hongguo_public.dart';
 import 'hongguo_session.dart';
 import 'native_stream.dart';
 import 'src/rust/api/hongguo.dart';
 import 'src/rust/api/library.dart';
 
+Future<Drama?> loadPublicPremiere(Drama title, {String? resumeId}) =>
+    hongguoPublicPages.premiere(title, systemMediaRoute, resumeId: resumeId);
+
 Future<Drama> hydrateHongguoSeries(Drama drama) async {
   final series = await _loadSeries(drama.id)
       .timeout(const Duration(seconds: 75));
-  final existing = {for (final episode in drama.episodes) episode.id: episode};
+  final existing = {
+    for (final episode in drama.catalogFiles) episode.id: episode,
+  };
   final episodes = <Episode>[];
   final published = <String>[];
   for (final episode in series.episodes) {

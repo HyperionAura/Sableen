@@ -23,6 +23,50 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 }
 
 void main() {
+  test('a local delay does not imply an HTTP 429', () {
+    const base = 'RATE_LIMIT_COOLDOWN: retry in 60 seconds';
+    expect(hongguoBackoff(base)?.cause, HongguoBackoff.local);
+    expect(
+      hongguoBackoff('$base (empty playback response)')?.cause,
+      HongguoBackoff.empty,
+    );
+    expect(
+      hongguoBackoff('$base (HTTP 429)')?.cause,
+      HongguoBackoff.rateLimited,
+    );
+    expect(
+      hongguoBackoff('$base (HTTP 503)')?.cause,
+      HongguoBackoff.retryAfter,
+    );
+    expect(hongguoBackoff('$base (HTTP 429) extra'), isNull);
+  });
+
+  test('only explicit native cooldowns supply a playback delay', () {
+    for (final kind in ['HTTP 429', 'empty playback response']) {
+      expect(
+        hongguoCooldown('RATE_LIMIT_COOLDOWN: retry in 60 seconds ($kind)'),
+        const Duration(minutes: 1),
+      );
+    }
+    expect(
+      hongguoCooldown('RATE_LIMIT_COOLDOWN: retry in 61 seconds'),
+      const Duration(seconds: 61),
+    );
+    expect(
+      hongguoCooldown('RATE_LIMIT_COOLDOWN: retry in 3600 seconds'),
+      const Duration(hours: 1),
+    );
+    for (final error in [
+      'RATE_LIMIT_COOLDOWN: HTTP 429',
+      'RATE_LIMIT_COOLDOWN: retry in 0 seconds',
+      'RATE_LIMIT_COOLDOWN: retry in 999999999999999999999 seconds',
+      'BUSINESS_REJECTED 110001: retry in 10 seconds',
+      StateError('Cancelled'),
+    ]) {
+      expect(hongguoCooldown(error), isNull);
+    }
+  });
+
   test('A limited guest rotates once, persists the new device and retries the episode', () async {
     final disk = _Disk();
     final session = HongguoSession(disk);
@@ -120,6 +164,58 @@ void main() {
     expect(attempts, 2);
     expect(rotations, 1);
   });
+
+  test('Only an empty identity response permits foreground rotation', () {
+    for (final error in [
+      'EMPTY_RESPONSE: empty',
+      'RATE_LIMIT_COOLDOWN: retry in 5 seconds (empty playback response)',
+      'RATE_LIMIT_COOLDOWN: retry in 60 seconds (empty playback response)',
+      'BUSINESS_REJECTED 110001: rejected',
+      'BUSINESS_REJECTED 263175: rejected',
+      'BUSINESS_REJECTED 263176: rejected',
+    ]) {
+      expect(shouldRotateHongguoGuest(error), isTrue, reason: error);
+    }
+    for (final error in [
+      'RATE_LIMIT_COOLDOWN: retry in 60 seconds',
+      'RATE_LIMIT_COOLDOWN: retry in 60 seconds (HTTP 429)',
+      'RATE_LIMIT_COOLDOWN: retry in 60 seconds (HTTP 503)',
+      'RATE_LIMIT_COOLDOWN: retry in 999999999999 seconds (HTTP 429)',
+      'RATE_LIMIT_COOLDOWN: malformed',
+      'Hongguo playback HTTP 401',
+      'Hongguo playback HTTP 403',
+      'Hongguo playback HTTP 500',
+      'Series payload rejected',
+      StateError('Cancelled'),
+    ]) {
+      expect(shouldRotateHongguoGuest(error), isFalse, reason: '$error');
+    }
+  });
+
+  test(
+    'Foreground empty cooldown rotates once while HTTP 429 does not',
+    () async {
+      var rotations = 0;
+      Future<void> limited(String error) => withHongguoDeviceRotation<void>(
+        attempt: () async => throw error,
+        rotate: () async => rotations++,
+        isLimited: shouldRotateHongguoGuest,
+        rotation: HongguoDeviceRotation(),
+      );
+      await expectLater(
+        limited('RATE_LIMIT_COOLDOWN: retry in 60 seconds (HTTP 429)'),
+        throwsA(isA<String>()),
+      );
+      expect(rotations, 0);
+      await expectLater(
+        limited(
+          'RATE_LIMIT_COOLDOWN: retry in 60 seconds (empty playback response)',
+        ),
+        throwsA(isA<String>()),
+      );
+      expect(rotations, 1);
+    },
+  );
 
   test('Only device-level errors trigger rotation', () async {
     for (final error in [

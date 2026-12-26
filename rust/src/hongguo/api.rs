@@ -19,7 +19,7 @@ use flate2::read::MultiGzDecoder;
 use nextjson::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -31,12 +31,15 @@ const TAB_ORIGINS: [&str; 3] = [
     "https://api5-normal-lf.fqnovel.com",
 ];
 const TAB_PATH: &str = "/reading/bookapi/video_tab/multi_video_model/v1/";
+const PLAYBACK_V5_PATH: &str = "/novel/player/multi_video_model/player/v1";
 const SERIES_PATH: &str = "/novel/player/video_detail/v1/";
 const REGISTER_PATH: &str = "/service/2/device_register/";
 const MAX_API_BODY: usize = 8 << 20;
 const MAX_EPISODES: u32 = 2000;
 const PLAYBACK_CACHE_TTL: Duration = Duration::from_secs(180);
 const MAX_PLAYBACK_CACHE: usize = 64;
+const PLAYBACK_CACHE_BYTES: usize = 2 << 20;
+const MAX_CACHED_MODEL_BYTES: usize = 256 << 10;
 const PREFERRED_TAB_TTL: Duration = Duration::from_secs(600);
 const MAX_PREFERRED_TABS: usize = 32;
 const FRESH_DEVICE_WINDOW: Duration = Duration::from_secs(15);
@@ -45,13 +48,74 @@ static PLAYBACK_COOLDOWN: DeviceCooldown = DeviceCooldown::new();
 static SERIES_COOLDOWN: Cooldown = Cooldown::new();
 static REGISTRATION_COOLDOWN: Cooldown = Cooldown::new();
 
+type PlaybackBody = Arc<Zeroizing<Vec<u8>>>;
+
 struct CachedPlayback {
-    raw: Zeroizing<Vec<u8>>,
+    raw: PlaybackBody,
     expires: Instant,
 }
 
-static PLAYBACK_CACHE: LazyLock<Mutex<HashMap<String, CachedPlayback>>> =
+static PLAYBACK_CACHE: LazyLock<Mutex<HashMap<LookupKey, CachedPlayback>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+type LookupResult = Result<(u32, Vec<playback::Stream>), String>;
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct LookupKey {
+    device: String,
+    episode: String,
+    route: String,
+}
+
+impl LookupKey {
+    // The same scope must apply to pending requests and completed models.
+    // A credential-bearing proxy route must never enter either registry.
+    fn shared(device: &str, episode: &str, route: &str) -> Option<Self> {
+        (route.len() <= 4096 && !route.contains('@')).then(|| Self {
+            device: device.to_owned(),
+            episode: episode.to_owned(),
+            route: route.to_owned(),
+        })
+    }
+}
+
+type SharedLookup = Arc<OnceLock<LookupResult>>;
+static LOOKUPS: LazyLock<Mutex<HashMap<LookupKey, SharedLookup>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A swipe can outlive the short wait for a prefetch slot. Share only the
+/// underlying model lookup. Each caller still selects its own quality and
+/// receives an independent one-use playback token.
+struct PlaybackLookup {
+    key: LookupKey,
+    shared: SharedLookup,
+}
+
+impl PlaybackLookup {
+    fn join(key: &LookupKey) -> Self {
+        let shared = LOOKUPS.lock().map_or_else(
+            |_| SharedLookup::default(),
+            |mut entries| entries.entry(key.clone()).or_default().clone(),
+        );
+        Self {
+            key: key.clone(),
+            shared,
+        }
+    }
+
+    fn resolve(self, load: impl FnOnce() -> LookupResult) -> LookupResult {
+        self.shared.get_or_init(load);
+        if let Ok(mut entries) = LOOKUPS.lock()
+            && entries
+                .get(&self.key)
+                .is_some_and(|v| Arc::ptr_eq(v, &self.shared))
+        {
+            entries.remove(&self.key);
+        }
+        Arc::unwrap_or_clone(self.shared)
+            .into_inner()
+            .expect("lookup was initialized")
+    }
+}
 
 struct PreferredTab {
     origin: usize,
@@ -62,7 +126,7 @@ static PREFERRED_TABS: LazyLock<Mutex<HashMap<String, PreferredTab>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct Pending {
-    episode_id: String,
+    lookup: Option<LookupKey>,
     url: String,
     backup_url: Option<String>,
     size: u32,
@@ -73,23 +137,30 @@ struct Pending {
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn cached_playback_at(episode_id: &str, now: Instant) -> Option<Zeroizing<Vec<u8>>> {
+fn cached_playback_at(key: &LookupKey, now: Instant) -> Option<PlaybackBody> {
     let mut cache = PLAYBACK_CACHE.lock().ok()?;
-    let cached = cache.get(episode_id)?;
+    let cached = cache.get(key)?;
     if cached.expires <= now {
-        cache.remove(episode_id);
+        cache.remove(key);
         return None;
     }
-    Some(Zeroizing::new(cached.raw.to_vec()))
+    Some(Arc::clone(&cached.raw))
 }
 
-fn cache_playback_at(episode_id: &str, raw: &[u8], now: Instant) {
+fn cache_playback_at(key: &LookupKey, raw: Vec<u8>, now: Instant) {
+    // Count the allocation, including spare capacity left by decompression.
+    // A large model can still be played without retaining it for another open.
+    let raw = Zeroizing::new(raw);
     let Ok(mut cache) = PLAYBACK_CACHE.lock() else {
         return;
     };
     cache.retain(|_, cached| cached.expires > now);
-    cache.remove(episode_id);
-    while cache.len() >= MAX_PLAYBACK_CACHE {
+    cache.remove(key);
+    if raw.capacity() > MAX_CACHED_MODEL_BYTES {
+        return;
+    }
+    let mut bytes = raw.capacity() + cache.values().map(|v| v.raw.capacity()).sum::<usize>();
+    while cache.len() >= MAX_PLAYBACK_CACHE || bytes > PLAYBACK_CACHE_BYTES {
         let Some(evict) = cache
             .iter()
             .min_by_key(|(_, cached)| cached.expires)
@@ -97,33 +168,37 @@ fn cache_playback_at(episode_id: &str, raw: &[u8], now: Instant) {
         else {
             break;
         };
-        cache.remove(&evict);
+        if let Some(removed) = cache.remove(&evict) {
+            bytes -= removed.raw.capacity();
+        }
     }
     cache.insert(
-        episode_id.to_owned(),
+        key.clone(),
         CachedPlayback {
-            raw: Zeroizing::new(raw.to_vec()),
+            raw: Arc::new(raw),
             expires: now + PLAYBACK_CACHE_TTL,
         },
     );
 }
 
-fn forget_playback(episode_id: &str) {
-    if let Ok(mut cache) = PLAYBACK_CACHE.lock() {
-        cache.remove(episode_id);
+fn forget_playback(key: Option<&LookupKey>) {
+    if let Some(key) = key
+        && let Ok(mut cache) = PLAYBACK_CACHE.lock()
+    {
+        cache.remove(key);
     }
 }
 
-fn lookup_cached_playback(episode_id: &str) -> Option<(u32, Vec<playback::Stream>)> {
-    let raw = cached_playback_at(episode_id, Instant::now())?;
-    if let Ok(model) = playback::parse(&raw, episode_id) {
+fn lookup_cached_playback(key: &LookupKey) -> Option<(u32, Vec<playback::Stream>)> {
+    let raw = cached_playback_at(key, Instant::now())?;
+    if let Ok(model) = playback::parse(&raw, &key.episode) {
         let duration_ms = model.duration_ms;
         let streams = model.playable();
         if !streams.is_empty() {
             return Some((duration_ms, streams));
         }
     }
-    forget_playback(episode_id);
+    forget_playback(Some(key));
     None
 }
 
@@ -735,23 +810,163 @@ fn playback_request(
     Ok((url, headers))
 }
 
-fn playback(
+struct PlaybackV5Request {
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+fn playback_v5_request(
+    profile: &Profile,
+    episode_id: &str,
+    now_millis: i64,
+) -> Result<PlaybackV5Request, String> {
+    let body = playback::model_request_body(episode_id)?;
+    let signed = sign::sign_playback_v5(profile, &body, now_millis)?;
+    let mut headers = signed.headers;
+    headers.push(("User-Agent".into(), sign::playback_user_agent(profile)));
+    headers.push((
+        "Accept".into(),
+        "application/json; charset=utf-8,application/x-protobuf".into(),
+    ));
+    headers.push(("x-xs-from-web".into(), "0".into()));
+    headers.push(("Content-Encoding".into(), "gzip".into()));
+    headers.push(("x-ss-dp".into(), "8662".into()));
+    headers.push(("lc".into(), "101".into()));
+    headers.push(("x-reading-request".into(), reading_request(now_millis)));
+    if !profile.ttreq.is_empty() {
+        headers.push(("Cookie".into(), profile.cookie_header()));
+    }
+    headers.push(("cache-control".into(), "no-store".into()));
+    Ok(PlaybackV5Request {
+        url: format!("{API_ORIGIN}{PLAYBACK_V5_PATH}?{}", signed.query),
+        headers,
+        body,
+    })
+}
+
+enum V5Outcome {
+    Model(Vec<u8>),
+    Empty,
+    Unusable(String),
+}
+
+fn fetch_playback_v5(
     profile: &Profile,
     device: &str,
     episode_id: &str,
     route: &str,
-) -> Result<(u32, Vec<playback::Stream>), String> {
-    if let Some(cached) = lookup_cached_playback(episode_id) {
+) -> Result<V5Outcome, String> {
+    for attempt in 0..2 {
+        PLAYBACK_COOLDOWN.check(device)?;
+        let payload = playback_v5_request(profile, episode_id, tt::now_millis())?;
+        let mut empty = false;
+        let mut failure = None;
+        for client in api_clients(route, MAX_API_BODY) {
+            PLAYBACK_COOLDOWN.check(device)?;
+            let mut request = client.request(
+                &payload.url,
+                courierust::courierust_http::method::Method::POST,
+            );
+            for (name, value) in &payload.headers {
+                let name = HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "invalid Hongguo request header")?;
+                request = request.header(name, value.clone());
+            }
+            match request.body(payload.body.clone()).send() {
+                Ok(response) => {
+                    PLAYBACK_COOLDOWN.check_response(device, &response)?;
+                    let status = response.status.as_u16();
+                    if !(200..300).contains(&status) {
+                        failure = Some(format!("Hongguo playback HTTP {status}"));
+                        continue;
+                    }
+                    let raw = match decode(response, MAX_API_BODY) {
+                        Ok(raw) => raw,
+                        Err(error) => {
+                            failure = Some(error);
+                            continue;
+                        }
+                    };
+                    if raw.iter().all(u8::is_ascii_whitespace) {
+                        empty = true;
+                        continue;
+                    }
+                    if let Some(code) = business_rejection(&raw) {
+                        PLAYBACK_COOLDOWN.open(device)?;
+                        return Err(business_error(code));
+                    }
+                    return Ok(V5Outcome::Model(raw));
+                }
+                Err(error) => {
+                    failure = Some(format!("playback request failed ({:?})", error.kind));
+                }
+            }
+        }
+        if let Some(error) = failure {
+            return Ok(V5Outcome::Unusable(error));
+        }
+        if empty {
+            if attempt == 0 {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            return Ok(V5Outcome::Empty);
+        }
+        return Ok(V5Outcome::Unusable(
+            "no supported system proxy route".into(),
+        ));
+    }
+    Ok(V5Outcome::Empty)
+}
+
+fn fetch_playback(
+    profile: &Profile,
+    device: &str,
+    episode_id: &str,
+    route: &str,
+    lookup: Option<&LookupKey>,
+) -> LookupResult {
+    if let Some(cached) = lookup.and_then(lookup_cached_playback) {
         return Ok(cached);
     }
     PLAYBACK_COOLDOWN.check(device)?;
-    let mut last = String::from("no supported system proxy route");
+    let mut last: String;
     let mut all_empty = true;
-    let mut attempted = false;
+    let mut attempted: bool;
     let mut incompatible = false;
     let fresh_device = is_fresh_device(profile.created_at, current_secs());
     let mut retried_fresh = false;
     loop {
+        let v5 = fetch_playback_v5(profile, device, episode_id, route)?;
+        attempted = true;
+        match v5 {
+            V5Outcome::Empty => {
+                last = "Hongguo playback returned an empty response".into();
+            }
+            V5Outcome::Unusable(error) => {
+                all_empty = false;
+                last = error;
+            }
+            V5Outcome::Model(raw) => {
+                all_empty = false;
+                match playback::parse(&raw, episode_id) {
+                    Ok(model) => {
+                        let duration_ms = model.duration_ms;
+                        let streams = model.playable();
+                        if !streams.is_empty() {
+                            if let Some(key) = lookup {
+                                cache_playback_at(key, raw, Instant::now());
+                            }
+                            return Ok((duration_ms, streams));
+                        }
+                        incompatible = true;
+                        last = "playback model has no playable URL".into();
+                    }
+                    Err(error) => last = error,
+                }
+            }
+        }
         'domains: for origin in ordered_tab_origins(device) {
             let (url, headers) = playback_request(profile, episode_id, origin, tt::now_millis())?;
             for client in api_clients(route, MAX_API_BODY) {
@@ -814,7 +1029,9 @@ fn playback(
                                     let duration_ms = model.duration_ms;
                                     let streams = model.playable();
                                     if !streams.is_empty() {
-                                        cache_playback_at(episode_id, &raw, Instant::now());
+                                        if let Some(key) = lookup {
+                                            cache_playback_at(key, raw, Instant::now());
+                                        }
                                         remember_tab_origin(device, origin);
                                         return Ok((duration_ms, streams));
                                     }
@@ -897,7 +1114,7 @@ fn size(url: &str, route: &str) -> io::Result<u32> {
     }
     let mut last = None;
     for client in routed_clients_with(route, 64 << 10, Duration::from_secs(10)) {
-        let response = match request_range(&client, url, "0-0", RangeRequest::Probe) {
+        let response = match request_range(&client, url, "0-0", RangeRequest::Probe, Ok) {
             Ok(response) => response,
             Err(error) if can_try_mirror(&error) => {
                 last = Some(error);
@@ -949,7 +1166,13 @@ pub fn prepare(
         return Err("invalid Hongguo episode id".into());
     }
     let profile = Profile::registered_from_json(profile_json)?;
-    let (duration_ms, mut streams) = playback(&profile, &device_key(&profile), episode_id, route)?;
+    let device = device_key(&profile);
+    let lookup = LookupKey::shared(&device, episode_id, route);
+    let load = || fetch_playback(&profile, &device, episode_id, route, lookup.as_ref());
+    let (duration_ms, mut streams) = match &lookup {
+        Some(key) => PlaybackLookup::join(key).resolve(load),
+        None => load(),
+    }?;
     let index = playback::select(&streams, preferred)
         .ok_or("no playable Hongguo representation for this client")?;
     let qualities = streams
@@ -963,7 +1186,7 @@ pub fn prepare(
     let size = stream.size;
     let encrypted = stream.encrypted;
     let token = store_pending(Pending {
-        episode_id: episode_id.to_owned(),
+        lookup,
         url: stream_url.clone(),
         backup_url: stream.backup_url,
         size,
@@ -1008,7 +1231,7 @@ pub fn start(token: &str, route: &str) -> Result<HongguoMedia, String> {
         0 => size(&pending.url, route),
         1..=MAX_MEDIA => Ok(pending.size),
         _ => {
-            forget_playback(&pending.episode_id);
+            forget_playback(pending.lookup.as_ref());
             return Err("media size is outside the supported range".into());
         }
     };
@@ -1021,7 +1244,7 @@ pub fn start(token: &str, route: &str) -> Result<HongguoMedia, String> {
         Err(error) => {
             let (url, backup_url) = if can_try_mirror(&error) {
                 let Some(backup_url) = pending.backup_url.clone() else {
-                    forget_playback(&pending.episode_id);
+                    forget_playback(pending.lookup.as_ref());
                     return Err(error.to_string());
                 };
                 (backup_url, None)
@@ -1029,7 +1252,7 @@ pub fn start(token: &str, route: &str) -> Result<HongguoMedia, String> {
                 match error.downcast::<RangeRedirect>() {
                     Ok(RangeRedirect(url)) => (url, pending.backup_url.clone()),
                     Err(error) => {
-                        forget_playback(&pending.episode_id);
+                        forget_playback(pending.lookup.as_ref());
                         return Err(error.to_string());
                     }
                 }
@@ -1059,6 +1282,40 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use std::io::Write;
+
+    #[test]
+    fn foreground_and_prefetch_join_only_the_same_pending_lookup() {
+        let scoped = |device, episode, route| {
+            PlaybackLookup::join(&LookupKey::shared(device, episode, route).unwrap())
+        };
+        let join = || scoped("device-a", "episode-a", "DIRECT");
+        let first = join();
+        let second = join();
+        for other in [
+            scoped("device-b", "episode-a", "DIRECT"),
+            scoped("device-a", "episode-b", "DIRECT"),
+            scoped("device-a", "episode-a", "PROXY localhost:8000"),
+        ] {
+            assert!(!Arc::ptr_eq(&first.shared, &other.shared));
+            assert!(other.resolve(|| Err("unavailable".into())).is_err());
+        }
+        let result = first.resolve(|| Ok((1234, vec![]))).unwrap();
+        let retry = join();
+        assert_eq!(
+            second.resolve(|| panic!("duplicate request")).unwrap().0,
+            result.0
+        );
+        let waiting = join();
+        assert!(retry.resolve(|| Err("empty".into())).is_err());
+        assert_eq!(
+            waiting
+                .resolve(|| panic!("duplicate retry"))
+                .err()
+                .as_deref(),
+            Some("empty")
+        );
+        assert!(join().resolve(|| Ok((4321, vec![]))).is_ok());
+    }
 
     const SERIES_ID: &str = "7706110640078736408";
     const COMPLETE_SERIES: &str = r#"{"code":0,"data":{"video_data":{
@@ -1128,30 +1385,59 @@ mod tests {
 
     #[test]
     fn playback_cache_and_preferred_routes_are_bounded_and_expire() {
-        let id = "12345";
+        let direct = |id: &str| LookupKey::shared("device-a", id, "DIRECT").unwrap();
+        let key = direct("12345");
         let now = Instant::now();
         let raw = br#"{"code":"0","data":{"video_model_data":{"12345":{"video_model":{"video_duration":12,"video_list":[{"main_url":"https://cdn.example/cached.mp4","vwidth":720,"vheight":1280,"size":100,"codec_type":"h264"}]}}}}}"#;
-        cache_playback_at(id, raw, now);
-        let (duration, streams) = lookup_cached_playback(id).unwrap();
+        cache_playback_at(&key, raw.to_vec(), now);
+        let first = cached_playback_at(&key, now).unwrap();
+        assert!(Arc::ptr_eq(&first, &cached_playback_at(&key, now).unwrap()));
+        assert!(LookupKey::shared("device-a", "12345", "PROXY name:pass@localhost:8000").is_none());
+        for other in [
+            LookupKey::shared("device-b", "12345", "DIRECT").unwrap(),
+            LookupKey::shared("device-a", "12345", "PROXY localhost:8000").unwrap(),
+        ] {
+            assert!(cached_playback_at(&other, now).is_none());
+            forget_playback(Some(&other));
+        }
+        let (duration, streams) = lookup_cached_playback(&key).unwrap();
         assert_eq!(duration, 12_000);
         assert_eq!(streams[0].url, "https://cdn.example/cached.mp4");
-        assert!(cached_playback_at(id, now + PLAYBACK_CACHE_TTL).is_none());
-        forget_playback(id);
+        assert!(cached_playback_at(&key, now + PLAYBACK_CACHE_TTL).is_none());
 
         for index in 0..(MAX_PLAYBACK_CACHE + 2) {
             cache_playback_at(
-                &format!("cache-test-{index}"),
-                raw,
+                &direct(&format!("cache-test-{index}")),
+                raw.to_vec(),
                 now + Duration::from_secs(index as u64),
             );
         }
-        assert!(cached_playback_at("cache-test-0", now + Duration::from_secs(1)).is_none());
-        let newest = format!("cache-test-{}", MAX_PLAYBACK_CACHE + 1);
+        assert!(
+            cached_playback_at(&direct("cache-test-0"), now + Duration::from_secs(1)).is_none()
+        );
+        let newest = direct(&format!("cache-test-{}", MAX_PLAYBACK_CACHE + 1));
         assert!(cached_playback_at(&newest, now + Duration::from_secs(1)).is_some());
         for index in 0..(MAX_PLAYBACK_CACHE + 2) {
-            forget_playback(&format!("cache-test-{index}"));
+            forget_playback(Some(&direct(&format!("cache-test-{index}"))));
         }
-        forget_playback(&newest);
+
+        let count = PLAYBACK_CACHE_BYTES / MAX_CACHED_MODEL_BYTES;
+        for index in 0..=count {
+            let mut body = Vec::with_capacity(MAX_CACHED_MODEL_BYTES);
+            body.extend_from_slice(raw);
+            cache_playback_at(
+                &direct(&format!("budget-{index}")),
+                body,
+                now + Duration::from_secs(index as u64),
+            );
+        }
+        assert!(cached_playback_at(&direct("budget-0"), now).is_none());
+        assert!(cached_playback_at(&direct("budget-1"), now).is_some());
+        cache_playback_at(&key, vec![0; MAX_CACHED_MODEL_BYTES + 1], now);
+        assert!(cached_playback_at(&key, now).is_none());
+        for index in 1..=count {
+            forget_playback(Some(&direct(&format!("budget-{index}"))));
+        }
 
         let device = "preferred-test-device";
         remember_tab_origin_at(device, TAB_ORIGINS[2], now);
@@ -1208,7 +1494,7 @@ mod tests {
         let created = Instant::now();
         let mirror = "https://mirror.example/episode";
         let token = store_pending(Pending {
-            episode_id: "episode-test".into(),
+            lookup: LookupKey::shared("device-test", "episode-test", &route),
             url: "https://origin.example/episode".into(),
             backup_url: Some(mirror.into()),
             size: 4096,

@@ -25,6 +25,21 @@ android {
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionName = flutter.versionName
+        // A single-platform build still receives media_kit libraries for all
+        // ABIs. Only advertise architectures that also have Flutter and Rust.
+        if (project.findProperty("split-per-abi") != "true") {
+            val target = project.findProperty("target-platform")
+            val abi = when (target) {
+                "android-arm64" -> "arm64-v8a"
+                "android-arm" -> "armeabi-v7a"
+                "android-x64" -> "x86_64"
+                else -> null
+            }
+            if (abi != null) {
+                ndk.abiFilters.clear()
+                ndk.abiFilters.add(abi)
+            }
+        }
         // Flutter's +build can restart for each release. Android upgrades need
         // an increasing code even when the build number restarts at 1.
         val (major, minor, patch) = flutter.versionName.split('.').map(String::toInt)

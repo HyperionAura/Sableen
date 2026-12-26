@@ -17,9 +17,10 @@ Future<PlaybackSource> openHongguoMedia(
   final resolution = await withHongguoDeviceRotation<HongguoPlayback>(
     isLimited: (error) =>
         profile != null &&
+        !request.prefetch &&
         !request.warmup &&
         request.active() &&
-        isHongguoIdentityLimited(error),
+        shouldRotateHongguoGuest(error),
     isCancelled: (error) => error is StateError,
     attempt: () async {
       request.checkActive();
@@ -56,6 +57,7 @@ Future<PlaybackSource> openHongguoMedia(
     qualities: resolution.qualities,
     selected: resolution.selected,
     bytes: resolution.bytes,
+    publishedMs: resolution.durationMs,
   );
   var token = resolution.token;
   try {

@@ -16,11 +16,11 @@ import 'package:sableen/library.dart';
 import 'package:sableen/playback_shortcuts.dart';
 import 'package:sableen/playback_window.dart';
 import 'package:sableen/preferences.dart';
-import 'package:sableen/series_cache.dart' show maxCachedSeries;
+import 'package:sableen/series_cache.dart' show maxCachedSeries, seriesCacheKey;
 import 'package:sableen/src/rust/api/discovery.dart'
     show PublicSearch, PublicTitle;
 import 'package:sableen/src/rust/api/library.dart'
-    show Candidate, Drama, Episode, Progress;
+    show Drama, Episode, Progress;
 import 'package:sableen/src/rust/api/theater.dart'
     show DanmakuCue, SearchHistoryAction;
 import 'package:sableen/src/rust/frb_generated.dart';
@@ -69,9 +69,19 @@ class _StartupLibrary extends Library {
   }
 }
 
+class _RankingLibrary extends Library {
+  _RankingLibrary(super.disk);
+  int rankings = 0;
+
+  @override
+  Future<List<Drama>> ranked({Publisher? publisher, bool refresh = false}) {
+    rankings++;
+    return super.ranked(publisher: publisher, refresh: refresh);
+  }
+}
+
 class _DiscoveryApi extends Fake implements RustLibApi {
   final packed = <List<Progress>>[];
-  final rankings = <List<Candidate>>[];
   String? searchQuery;
 
   @override
@@ -112,18 +122,6 @@ class _DiscoveryApi extends Fake implements RustLibApi {
   }) async {
     packed.add(entries);
     return Uint8List(0);
-  }
-
-  @override
-  Future<List<String>> crateApiLibraryDiscoverTitles({
-    required List<Candidate> candidates,
-    required List<Progress> entries,
-    required int now,
-    required List<String> popular,
-    required int seed,
-  }) async {
-    rankings.add(candidates);
-    return [for (final title in candidates) title.id];
   }
 
   @override
@@ -217,7 +215,13 @@ void main() {
         () => messenger.setMockMethodCallHandler(displayChannel, null),
       );
       await tester.pumpWidget(
-        MaterialApp(home: Settings(preferences, bottomInset: 20)),
+        MaterialApp(
+          home: Settings(
+            preferences,
+            bottomInset: 20,
+            onClearCache: Library(disk).clearCache,
+          ),
+        ),
       );
       final settings = find.text('系统应用权限');
       await tester.scrollUntilVisible(settings, 240);
@@ -313,7 +317,7 @@ void main() {
     'Returning to the theater keeps its ranking and reselecting scrolls to top',
     (tester) async {
       final disk = _Disk();
-      final library = Library(disk);
+      final library = _RankingLibrary(disk);
       final titles = [
         for (var i = 0; i < 24; i++)
           Drama(
@@ -346,11 +350,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(catalogPosition().pixels, greaterThan(0));
 
-      final rankings = api.rankings.length;
+      final rankings = library.rankings;
+      expect(rankings, greaterThan(0));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(api.rankings.length, rankings);
+      expect(library.rankings, rankings);
 
       final navigation = find.byType(TheaterNavigation);
       await tester.tap(
@@ -367,7 +372,7 @@ void main() {
         find.descendant(of: navigation, matching: find.text('剧场')),
       );
       await tester.pumpAndSettle();
-      expect(api.rankings.length, rankings);
+      expect(library.rankings, rankings);
       expect(catalogPosition().pixels, 0);
 
       final channel = find.widgetWithText(TextButton, '红果短剧');
@@ -520,6 +525,39 @@ void main() {
     expect(library.history.single.episode, '10000');
   });
 
+  test('eviction drops old episode lists from every index and preserves other cuts', () {
+    final library = Library(_Disk());
+    addTearDown(library.dispose);
+    const title = Drama(id: '12345', title: '剧目', tags: [], episodes: []);
+    const cut = Drama(id: '12345', title: '旧版', tags: [], episodes: []);
+    library.byId = const {'12345': title};
+    library.dramas = const [title];
+    library.downloadCatalog = const [cut, title];
+    library.posters = const {'12345': 'poster.webp'};
+    for (var i = 0; i <= maxCachedSeries; i++) {
+      library.adopt(
+        Drama(
+          id: '${12345 + i}',
+          title: '剧目$i',
+          tags: const [],
+          episodes: const [Episode(id: '23456', title: '第1集', url: '')],
+        ),
+      );
+      if (i == 0) {
+        expect(
+          library.seasonsFor(library.dramas.first).single.episodes,
+          hasLength(1),
+        );
+      }
+    }
+    final evicted = library.byId[title.id]!;
+    expect(evicted.episodes, isEmpty);
+    expect(library.seasonsFor(evicted).single, same(evicted));
+    expect(library.dramas.single, same(evicted));
+    expect(library.downloadCatalog.first, same(cut));
+    expect(library.downloadCatalog.last, same(evicted));
+  });
+
   test('Concurrent episode-list requests coalesce and long sessions release old lists', () async {
     final pending = Completer<Drama>();
     var requests = 0;
@@ -552,6 +590,58 @@ void main() {
       library.byId.values.where((d) => d.episodes.isNotEmpty).length,
       maxCachedSeries,
     );
+  });
+
+  testWidgets('a history ID alone cannot stand in for a missing episode list', (
+    tester,
+  ) async {
+    const title = Drama(
+      id: '12345',
+      title: '历史剧目',
+      tags: [],
+      episodeCount: 42,
+      publishedIds: ['67890'],
+      episodes: [],
+    );
+    const saved = Progress(
+      drama: '12345',
+      episode: '67890',
+      positionMs: 85000,
+      watchedMs: 81000,
+      durationMs: 85000,
+      updated: 10,
+      completed: true,
+    );
+    var calls = 0;
+    final disk = _Disk();
+    final library =
+        Library(
+            disk,
+            seriesLoader: (_) async {
+              calls++;
+              throw 'RATE_LIMIT_COOLDOWN: retry in 60 seconds (HTTP 429)';
+            },
+          )
+          ..dramas = const [title]
+          ..byId = {title.id: title}
+          ..publishers = {title.id: Publisher.hongguo}
+          ..history = const [saved];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Home(library: library, preferences: Preferences(disk)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('12345')).first);
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(find.text('红果已限制请求频率，请稍后再试'), findsOneWidget);
+    expect(find.text('在红果官网查看本剧'), findsOneWidget);
+    await tester.tap(find.text('分集加载失败，重试'));
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(library.latest(title.id), same(saved));
+    expect(library.byId[title.id], same(title));
   });
 
   test('An unavailable episode refresh preserves the cached list', () async {
@@ -978,6 +1068,114 @@ void main() {
     expect(api.packed.last, isEmpty);
   });
 
+  test(
+    'The daily ranking is repeatable and quick skips survive a cache clear',
+    () async {
+      final disk = _Disk();
+      var now = DateTime(2026, 2, 1, 20);
+      final library = Library(disk, clock: () => now);
+      library.dramas = [
+        for (var i = 0; i < 20; i++)
+          Drama(id: '$i', title: '剧目$i', tags: const [], episodes: const []),
+      ];
+      library.byId = {for (final drama in library.dramas) drama.id: drama};
+      final first = await library.ranked();
+      expect(await library.ranked(), first);
+      now = DateTime(2026, 2, 2, 1);
+      expect(await library.ranked(), isNot(first));
+      await library.recordRecommendationSkip(first.first);
+      final stored = disk.values['recommendations.skips.v1'];
+      expect(stored, contains('"${first.first.id}"'));
+      expect((await library.ranked()).last, first.first);
+      await library.clearCache();
+      expect(disk.values['recommendations.skips.v1'], stored);
+      await library.clearHistory();
+      expect(disk.values['recommendations.skips.v1'], '{}');
+    },
+  );
+
+  test(
+    'Seven-day expiry clears only cache records and retires pending loads',
+    () async {
+      final disk = _Disk();
+      final pending = Completer<Drama>();
+      final library = Library(disk, seriesLoader: (_) => pending.future);
+      const title = Drama(id: '98765', title: '剧目', tags: ['悬疑'], episodes: []);
+      const progress = Progress(
+        drama: '98765',
+        episode: '12345',
+        positionMs: 12000,
+        durationMs: 60000,
+        watchedMs: 11000,
+        updated: 1700000000,
+        completed: false,
+      );
+      final start = DateTime.utc(2026, 1, 1);
+      expect(await library.clearExpiredCache(now: start), isFalse);
+      library.adopt(title);
+      await library.toggleFavorite(title.id);
+      library.record(progress);
+      await library.pendingWrites;
+      await disk.setString('discovery.public.v1', 'cached chart');
+      await disk.setString('download-test', 'saved media');
+      await disk.setString('language', 'Hans');
+      final keys = disk.values.keys.toSet();
+      expect(keys, containsAll([seriesCacheKey, 'history.titles.v1']));
+      final inFlight = library.loadSeries(title);
+      final due = start.add(Library.cacheLifetime);
+      expect(
+        await library.clearExpiredCache(
+          now: due.subtract(const Duration(milliseconds: 1)),
+        ),
+        isFalse,
+      );
+      expect(await library.clearExpiredCache(now: due), isTrue);
+      pending.complete(title);
+      await inFlight;
+      expect(
+        disk.values.keys,
+        unorderedEquals(
+          keys.difference({seriesCacheKey, 'discovery.public.v1'}),
+        ),
+      );
+      expect(library.latest(title.id), same(progress));
+      expect(library.favorites.value, {title.id});
+      expect(await library.clearExpiredCache(now: due), isFalse);
+    },
+  );
+
+  testWidgets('Settings clears the cache with progress and a result', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: appLocales,
+        home: Settings(
+          Preferences(_Disk()),
+          bottomInset: 0,
+          onClearCache: () {
+            calls++;
+            return pending.future;
+          },
+        ),
+      ),
+    );
+    final clear = find.text('Clear cache');
+    await tester.ensureVisible(clear);
+    await tester.tap(clear);
+    await tester.pump();
+    expect(calls, 1);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(clear);
+    expect(calls, 1);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Cache cleared'), findsOneWidget);
+  });
+
   testWidgets('Applying timed comments returns the imported cues', (
     tester,
   ) async {
@@ -1074,7 +1272,13 @@ void main() {
           ?.value,
       contains(WidgetState.selected),
     );
-    await tester.tap(find.byTooltip('收藏劇目').first);
+    final card = find.descendant(
+      of: find.byType(DramaShelf),
+      matching: find.byKey(ValueKey(drama.id)),
+    );
+    await tester.tap(
+      find.descendant(of: card, matching: find.byTooltip('收藏劇目')),
+    );
     await tester.pumpAndSettle();
     expect(library.favorites.value, {'s'});
     expect(find.byType(BottomSheet), findsNothing);
@@ -1101,9 +1305,9 @@ void main() {
     'All three channels rank and refresh from the local catalog while offline',
     (tester) async {
       final disk = _Disk();
-      final library = Library(disk);
+      final library = _RankingLibrary(disk);
       library.dramas = [
-        for (var i = 0; i < 8; i++)
+        for (var i = 0; i < 40; i++)
           Drama(id: '$i', title: '剧目 $i', tags: const [], episodes: const []),
       ];
       library.byId = {for (final title in library.dramas) title.id: title};
@@ -1132,15 +1336,32 @@ void main() {
         await tester.tap(find.widgetWithText(TextButton, label));
         await tester.pumpAndSettle();
         final first = order();
-        expect(
-          first,
-          unorderedEquals(
-            library.byId.keys.where(
-              (id) => publisher == null || library.publishers[id] == publisher,
-            ),
-          ),
-        );
-        final before = api.rankings.length;
+        void checkChannel(List<String> ids) {
+          expect(ids.toSet(), hasLength(ids.length));
+          if (publisher == null) {
+            expect(ids, hasLength(25));
+            for (var i = 0; i < ids.length; i += 5) {
+              final group = ids
+                  .skip(i)
+                  .take(5)
+                  .map((id) => library.publishers[id]);
+              expect(group.where((p) => p == Publisher.comic), hasLength(4));
+              expect(group.where((p) => p == Publisher.hongguo), hasLength(1));
+            }
+          } else {
+            expect(
+              ids,
+              unorderedEquals(
+                library.byId.keys.where(
+                  (id) => library.publishers[id] == publisher,
+                ),
+              ),
+            );
+          }
+        }
+
+        checkChannel(first);
+        final before = library.rankings;
         await tester.tap(
           find.descendant(
             of: find.byType(TheaterNavigation),
@@ -1148,8 +1369,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(api.rankings.length, greaterThan(before));
-        expect(order(), unorderedEquals(first));
+        expect(library.rankings, greaterThan(before));
+        checkChannel(order());
         expect(order().first, isNot(first.first));
       }
     },
@@ -1243,7 +1464,7 @@ void main() {
           positionMs: 1000,
           durationMs: 1000,
           watchedMs: 800,
-          updated: 100,
+          updated: DateTime.now().millisecondsSinceEpoch ~/ 1000,
           completed: true,
         ),
       ];
@@ -1686,7 +1907,11 @@ void main() {
             Palette.monet,
             typography: prefs.typography,
           ),
-          home: Settings(prefs, bottomInset: 24),
+          home: Settings(
+            prefs,
+            bottomInset: 24,
+            onClearCache: Library(disk).clearCache,
+          ),
         ),
       ),
     );

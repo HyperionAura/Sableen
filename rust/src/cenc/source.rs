@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 
 pub(super) const BLOCK: usize = 256 * 1024;
-const PLAYBACK_BLOCKS: usize = 4;
+const PLAYBACK_BLOCKS: usize = MEDIA_RANGES / 2;
 const PREFIX_LIMIT: usize = 64 << 20;
 
 struct CachedBlock {
@@ -28,8 +28,8 @@ pub(crate) struct Remote {
     client: Client,
     url: String,
     etag: Option<String>,
-    // Parallel requests share a lane for the same block, but only retain the
-    // last four blocks during normal playback. Never hold the cache over I/O.
+    // Parallel requests for the same block share a lane. Never hold the
+    // cache lock over network I/O.
     lanes: [Mutex<()>; MEDIA_RANGES],
     blocks: Mutex<VecDeque<CachedBlock>>,
     writer: Mutex<()>,
@@ -127,8 +127,7 @@ impl Source {
         if start >= target {
             return Ok(true);
         }
-        // The first swipe warmup is one block. A normal batch has at most
-        // eight 256 KiB responses, including the caller's first range.
+        // The first swipe warmup is one block. The caller also owns a lane.
         let lanes = if prime && start == 0 { 1 } else { MEDIA_RANGES };
         let stop = target.min(start + lanes * BLOCK);
         let load = |pos| {
@@ -152,7 +151,7 @@ impl Source {
         // Scope joins every worker on cancellation, partial failure or spawn
         // failure. Publish in file order without waiting for an entire batch.
         let result = thread::scope(|scope| {
-            let mut tasks = Vec::with_capacity(lanes - 1);
+            let mut tasks = Vec::with_capacity((stop - start - 1) / BLOCK);
             for pos in (start + BLOCK..stop).step_by(BLOCK) {
                 check_open()?;
                 let task = thread::Builder::new()
@@ -294,6 +293,9 @@ impl Remote {
             BLOCK.min(size - start),
             purpose,
         )?;
+        if closed.load(Ordering::Acquire) {
+            return Err(io::Error::other("closed media session"));
+        }
         let bytes = data.slice(range);
         let mut blocks = self.cache()?;
         blocks.retain(|block| block.start != start);
@@ -320,35 +322,42 @@ fn fetch(
         return Err(io::Error::other("invalid upstream range"));
     }
     let range = format!("{start}-{}", start + len - 1);
-    let response = request_range(client, url, &range, purpose)?;
-    let header = |name: &str| response.headers.get(name).and_then(|h| h.to_str().ok());
-    if header("content-range") != Some(&format!("bytes {range}/{size}"))
-        || header("content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
-    {
-        return Err(io::Error::other("invalid publisher range response"));
-    }
-    let tag = header("etag")
-        .filter(|v| v.starts_with('"') && v.ends_with('"'))
-        .map(str::to_owned);
-    if let RangeRequest::Read {
-        etag: Some(expected),
-        ..
-    } = purpose
-        && tag.as_deref() != Some(expected)
-    {
-        return Err(io::Error::other("publisher media changed during playback"));
-    }
-    let body = response
-        .body
-        .collect_limited(len)
-        .map_err(|_| io::Error::other("invalid publisher body"))?;
-    if body.len() != len {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "short publisher range",
-        ));
-    }
-    Ok((body, tag))
+    let expected_range = format!("bytes {range}/{size}");
+    request_range(client, url, &range, purpose, |response| {
+        let header = |name: &str| response.headers.get(name).and_then(|h| h.to_str().ok());
+        if header("content-range") != Some(expected_range.as_str())
+            || header("content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+        {
+            return Err(io::Error::other("invalid publisher range response"));
+        }
+        let tag = header("etag")
+            .filter(|v| v.starts_with('"') && v.ends_with('"'))
+            .map(str::to_owned);
+        if let RangeRequest::Read {
+            etag: Some(expected),
+            ..
+        } = purpose
+            && tag.as_deref() != Some(expected)
+        {
+            return Err(io::Error::other("publisher media changed during playback"));
+        }
+        let body = response.body.collect_limited(len).map_err(|err| {
+            use courierust::courierust_error::ErrorKind;
+            match err.kind {
+                ErrorKind::UnexpectedEof | ErrorKind::Io | ErrorKind::H2(_) => {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "interrupted publisher range")
+                }
+                _ => io::Error::other("invalid publisher body"),
+            }
+        })?;
+        if body.len() != len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "short publisher range",
+            ));
+        }
+        Ok((body, tag))
+    })
 }
 
 #[cfg(test)]
@@ -364,6 +373,85 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use std::time::Duration;
+
+    #[test]
+    fn truncated_ranges_share_the_status_retry_budget_and_never_mix_versions() {
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let counts = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let seen = counts.clone();
+        let server = server
+            .serve_background(move |req: Request<Body>| {
+                let path = req.uri.path();
+                assert_eq!(
+                    req.headers.get("range").unwrap().to_str().unwrap(),
+                    "bytes=8-11"
+                );
+                assert_eq!(
+                    req.headers.get("if-match").unwrap().to_str().unwrap(),
+                    "\"v1\""
+                );
+                let mut log = seen.lock().unwrap();
+                let count = log.entry(path.to_owned()).or_insert(0);
+                *count += 1;
+                if path == "/mixed" && *count == 1 {
+                    return Response::with_status(503.into());
+                }
+                let mut reply = Response::with_status(206.into());
+                let changed = path == "/changed" && *count > 1;
+                let tag = if changed { "\"v2\"" } else { "\"v1\"" };
+                reply.headers.insert("etag".into(), tag.into());
+                reply
+                    .headers
+                    .insert("content-range".into(), "bytes 8-11/16".into());
+                if path == "/later" {
+                    reply.headers.insert("retry-after".into(), "30".into());
+                }
+                reply.body = match path {
+                    "/long" => vec![0; 5],
+                    "/recover" | "/changed" if *count > 1 => vec![1, 2, 3, 4],
+                    _ => vec![99; 2],
+                }
+                .into();
+                reply
+            })
+            .unwrap();
+        let client = Client::new();
+        let closed = AtomicBool::new(false);
+        let read = |path: &str| {
+            fetch(
+                &client,
+                &format!("{base}{path}"),
+                16,
+                8,
+                4,
+                RangeRequest::Read {
+                    etag: Some("\"v1\""),
+                    closed: &closed,
+                },
+            )
+        };
+        assert_eq!(read("/recover").unwrap().0.as_slice(), &[1, 2, 3, 4]);
+        assert_eq!(
+            read("/mixed").unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        for path in ["/changed", "/long", "/later"] {
+            assert!(read(path).is_err());
+        }
+        server.stop();
+        server.join().unwrap();
+        let log = counts.lock().unwrap();
+        for (path, n) in [
+            ("/recover", 2),
+            ("/mixed", 3),
+            ("/changed", 2),
+            ("/long", 1),
+            ("/later", 1),
+        ] {
+            assert_eq!(log[path], n, "{path}");
+        }
+    }
 
     #[test]
     fn keep_alive_request_sees_eof_after_repeated_media_dispatch() {
@@ -476,8 +564,10 @@ mod tests {
     }
 
     #[test]
-    fn prefetch_uses_eight_parallel_ranges_with_a_bounded_client_pool() {
-        let size = BLOCK * 9 + 7;
+    fn prefetch_uses_the_platform_range_budget_with_a_bounded_client_pool() {
+        let tail = MEDIA_RANGES + 1;
+        let size = BLOCK * tail + 7;
+        let full_mask = (1usize << MEDIA_RANGES) - 1;
         // The event scheduler handles a batch of ready sockets on one worker.
         // Give each connection its own worker so the barrier cannot block
         // another request from the same batch, even on a two-core runner.
@@ -485,7 +575,7 @@ mod tests {
             "127.0.0.1:0",
             ServerConfig {
                 event_driven: false,
-                threads: 8,
+                threads: MEDIA_RANGES,
                 ..Default::default()
             },
         )
@@ -500,19 +590,19 @@ mod tests {
                 observed_requests.fetch_add(1, Ordering::Relaxed);
                 let range = req.headers.get("range").unwrap().to_str().unwrap();
                 let (lo, hi) = byte_range(range, size as u64).unwrap();
-                // Require all eight distinct middle ranges before returning
+                // Require all distinct middle ranges before returning
                 // any response. A serial implementation fails with a timeout.
-                if lo > 0 && lo < (9 * BLOCK) as u64 {
+                if lo > 0 && lo < (tail * BLOCK) as u64 {
                     let (mask, ready) = &*batch;
                     let mut seen = mask.lock().unwrap();
                     *seen |= 1 << (lo as usize / BLOCK - 1);
                     ready.notify_all();
                     let (seen, timeout) = ready
-                        .wait_timeout_while(seen, Duration::from_secs(3), |mask| *mask != 0xff)
+                        .wait_timeout_while(seen, Duration::from_secs(3), |mask| *mask != full_mask)
                         .unwrap();
                     if timeout.timed_out() {
                         eprintln!(
-                            "Timed out waiting for eight ranges, received mask {seen:08b}",
+                            "Timed out waiting for {MEDIA_RANGES} ranges, received mask {seen:08b}",
                             seen = *seen
                         );
                         return Response::with_status(408.into());
@@ -547,14 +637,14 @@ mod tests {
                 .prefetch(size, size, directory, false, &closed)
                 .unwrap()
         );
-        assert_eq!(requests.load(Ordering::Relaxed), 9);
-        assert_eq!(*gate.0.lock().unwrap(), 0xff);
+        assert_eq!(requests.load(Ordering::Relaxed), tail);
+        assert_eq!(*gate.0.lock().unwrap(), full_mask);
         assert!(
             source
                 .prefetch(size, size, directory, false, &closed)
                 .unwrap()
         );
-        assert_eq!(requests.load(Ordering::Relaxed), 10);
+        assert_eq!(requests.load(Ordering::Relaxed), tail + 1);
         let Source::Https(remote) = &source else {
             unreachable!()
         };
@@ -564,13 +654,19 @@ mod tests {
         for block in 0..MEDIA_RANGES {
             source.read(size, block * BLOCK, &mut [0], &closed).unwrap();
         }
-        assert_eq!(remote.cache().unwrap().len(), 4);
-        source.read(size, 7 * BLOCK + 3, &mut [0], &closed).unwrap();
+        assert_eq!(remote.cache().unwrap().len(), PLAYBACK_BLOCKS);
+        source
+            .read(size, (MEDIA_RANGES - 1) * BLOCK + 3, &mut [0], &closed)
+            .unwrap();
         // A foreground reader waiting on a lane must not start another HTTP
         // request if the session was revoked while it waited.
         closed.store(true, Ordering::Release);
-        assert!(source.read(size, 8 * BLOCK, &mut [0], &closed).is_err());
-        assert_eq!(requests.load(Ordering::Relaxed), 18);
+        assert!(
+            source
+                .read(size, MEDIA_RANGES * BLOCK, &mut [0], &closed)
+                .is_err()
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), tail + 1 + MEDIA_RANGES);
         drop(source);
         server.stop();
         server.join().unwrap();

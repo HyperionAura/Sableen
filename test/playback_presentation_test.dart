@@ -11,6 +11,47 @@ import 'package:sableen/player_sheet.dart';
 
 void main() {
   testWidgets(
+    'terminal failures offer actions without a countdown at large text sizes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 260));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var calls = 0;
+      Future<void> show(PlaybackIssue issue) => tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: Scaffold(
+              body: PlaybackFailure(
+                issue: issue,
+                retry: () => calls++,
+                details: Uri.https('hongguoduanju.com', '/detail', {
+                  'series_id': '12345',
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      await show(PlaybackIssue.limited);
+      expect(find.text('红果已限制请求频率，请稍后再试'), findsOneWidget);
+      expect(find.textContaining('秒后自动重试'), findsNothing);
+      expect(find.text('播放失败，重试'), findsOneWidget);
+      expect(find.text('在红果官网查看本剧'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await show(PlaybackIssue.empty);
+      expect(find.text('红果未返回本集的播放地址'), findsOneWidget);
+      expect(find.textContaining('秒后自动重试'), findsNothing);
+      final retry = find.text('播放失败，重试');
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      expect(calls, 1);
+      await show(PlaybackIssue.missingVideo);
+      expect(find.text('无法解码本集画面'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'fast loads never flash, sustained waits stay readable and dismiss',
     (tester) async {
       Future<void> show(String? label, {bool reduced = false}) =>

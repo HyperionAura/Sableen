@@ -1,4 +1,7 @@
+import 'dart:math';
+
 import 'episode_media.dart';
+import 'recommendation_rank.dart';
 import 'season_identity.dart';
 import 'src/rust/api/library.dart';
 import 'viewing_interests.dart';
@@ -15,57 +18,52 @@ class StartupRecommendations {
     required Set<String> favorites,
     required Iterable<String> popular,
     required int now,
+    Random? random,
+    String? previousSeries,
+    Map<String, int> skips = const {},
   }) {
+    final rng = random ?? Random();
     final popularRank = {for (final (rank, id) in popular.indexed) id: rank};
-    final candidates = <({Drama title, EpisodeChoice choice, int order})>[];
-    for (final (order, title) in catalog.indexed) {
+    final bySeries = <String, ({Drama title, EpisodeChoice choice})>{};
+    for (final title in catalog) {
       final choice = _preferredPremiere(editions(title));
       if (choice == null) continue;
-      candidates.add((title: title, choice: choice, order: order));
+      final series = ViewingInterests.seriesKey(title);
+      final previous = bySeries[series];
+      if (previous == null ||
+          _sourcePriority(choice) > _sourcePriority(previous.choice)) {
+        bySeries[series] = (title: title, choice: choice);
+      }
     }
     final interests = ViewingInterests(
-      candidates: candidates.map((item) => item.title),
+      candidates: bySeries.values.map((item) => item.title),
       titleById: titleById,
       history: history,
       favorites: favorites,
       now: now,
+      skips: skips,
     );
 
-    final scored =
-        candidates.map((candidate) {
-          final title = candidate.title;
-          final choice = candidate.choice;
-          final source = _sourcePriority(choice);
-          return (
-            series: ViewingInterests.seriesKey(title),
-            choice: choice,
-            priority:
-                (source > 0 ? 2 : 0) + (interests.recentlySeen(title) ? 0 : 1),
-            favorite: interests.favorited(title) ? 1 : 0,
-            affinity: interests.affinity(title),
-            comic: isComic(title) ? 1 : 0,
-            source: source,
-            popularity: popularRank[title.id] ?? popularRank.length,
-            order: candidate.order,
-          );
-        }).toList()..sort((a, b) {
-          for (final comparison in [
-            b.priority.compareTo(a.priority),
-            b.favorite.compareTo(a.favorite),
-            b.affinity.compareTo(a.affinity),
-            b.comic.compareTo(a.comic),
-            b.source.compareTo(a.source),
-            a.popularity.compareTo(b.popularity),
-          ]) {
-            if (comparison != 0) return comparison;
-          }
-          return a.order.compareTo(b.order);
-        });
-    final addedSeries = <String>{};
-    return StartupRecommendations._([
-      for (final item in scored)
-        if (addedSeries.add(item.series)) item.choice,
-    ]);
+    final ranked = rankRecommendations<EpisodeChoice>(
+      bySeries.values.map((entry) {
+        final source = _sourcePriority(entry.choice);
+        final rank = popularRank[entry.title.id];
+        return (
+          title: entry.title,
+          item: entry.choice,
+          tier: min(source, 2),
+          prior:
+              (source == 3 ? .65 : 0) +
+              (isComic(entry.title) ? .12 : 0) +
+              (rank == null ? 0 : .35 / (1 + rank / 8)),
+        );
+      }),
+      interests,
+      rng,
+      autoplay: true,
+      previousSeries: previousSeries,
+    );
+    return StartupRecommendations._([for (final row in ranked) row.item]);
   }
 
   static const introLimit = Duration(seconds: 10);
@@ -80,10 +78,18 @@ class StartupRecommendations {
     return _choices.skip(index + 1).firstOrNull;
   }
 
+  EpisodeChoice? before(Drama current) {
+    final index = _choices.indexWhere(
+      (choice) => current.sharesSeries(choice.season),
+    );
+    return index <= 0 ? null : _choices[index - 1];
+  }
+
   static int _sourcePriority(EpisodeChoice choice) {
     final episode = choice.season.episodes[choice.index];
-    if (episode.isFullLength) return 2;
-    return episode.needsHongguoAppStream ? 1 : 0;
+    if (episode.isFullLength) return 3;
+    if (episode.hasHongguoPublicVideo) return 2;
+    return episode.isPreview ? 1 : 0;
   }
 
   static EpisodeChoice? _preferredPremiere(Iterable<Drama> editions) {
@@ -92,7 +98,7 @@ class StartupRecommendations {
       final index = _premiere(edition);
       if (index == null) continue;
       final choice = (season: edition, index: index);
-      if (_sourcePriority(choice) == 2) return choice;
+      if (_sourcePriority(choice) == 3) return choice;
       if (fallback == null ||
           _sourcePriority(choice) > _sourcePriority(fallback)) {
         fallback = choice;
@@ -106,7 +112,8 @@ class StartupRecommendations {
     if (first != null) return first;
     final ids = drama.publishedIds;
     final id = ids == null ? drama.episodes.firstOrNull?.id : ids.firstOrNull;
-    final index = drama.episodes.indexWhere((e) => e.id == id && e.isPreview);
-    return index < 0 ? null : index;
+    if (id == null) return null;
+    final index = drama.episodeIndex(id, hint: 0);
+    return index >= 0 && drama.episodes[index].isPreview ? index : null;
   }
 }

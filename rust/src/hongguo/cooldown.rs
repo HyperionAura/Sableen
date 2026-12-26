@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 const DEFAULT_DELAY: Duration = Duration::from_secs(60);
+const PLAYBACK_DELAY: Duration = Duration::from_secs(5);
 const MAX_DEVICE_ENTRIES: usize = 16;
 
 pub(super) struct Cooldown(Mutex<Option<(Instant, Duration)>>);
@@ -32,11 +33,11 @@ impl Cooldown {
 
     /// Stop at the response that requested backoff, including on multi-proxy routes.
     pub(super) fn check_response(&self, response: &Response<Body>) -> Result<(), String> {
-        let Some(delay) = response_delay(response) else {
+        let Some(delay) = response_delay(response, DEFAULT_DELAY) else {
             return Ok(());
         };
         self.extend(delay)?;
-        Err(cooldown_status(response))
+        Err(cooldown_status(response, delay))
     }
 
     fn extend(&self, delay: Duration) -> Result<(), String> {
@@ -87,12 +88,20 @@ impl DeviceCooldown {
     }
 
     pub(super) fn open(&self, key: &str) -> Result<(), String> {
-        self.extend(key, DEFAULT_DELAY)
+        self.extend(key, PLAYBACK_DELAY).map(|_| ())
     }
 
     pub(super) fn open_error(&self, key: &str) -> Result<String, String> {
-        self.extend(key, DEFAULT_DELAY)?;
-        Ok(cooldown_error(DEFAULT_DELAY))
+        // A concurrent request may already have received a longer Retry-After.
+        // Report that wait without attributing it to an empty response.
+        let delay = self.extend(key, PLAYBACK_DELAY)?;
+        if delay > PLAYBACK_DELAY {
+            return Ok(cooldown_error(delay));
+        }
+        Ok(format!(
+            "{} (empty playback response)",
+            cooldown_error(delay)
+        ))
     }
 
     pub(super) fn check_response(
@@ -100,14 +109,22 @@ impl DeviceCooldown {
         key: &str,
         response: &Response<Body>,
     ) -> Result<(), String> {
-        let Some(delay) = response_delay(response) else {
-            return Ok(());
-        };
-        self.extend(key, delay)?;
-        Err(cooldown_status(response))
+        let delay = response_delay(response, PLAYBACK_DELAY)
+            .map(|delay| self.extend(key, delay))
+            .transpose()?;
+        // Honor Retry-After for subsequent lookups without scheduling an
+        // automatic retry of a request that was explicitly denied.
+        let status = response.status.as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(format!("Hongguo playback HTTP {status}"));
+        }
+        match delay {
+            Some(delay) => Err(cooldown_status(response, delay)),
+            None => Ok(()),
+        }
     }
 
-    fn extend(&self, key: &str, delay: Duration) -> Result<(), String> {
+    fn extend(&self, key: &str, delay: Duration) -> Result<Duration, String> {
         let mut guard = self
             .0
             .lock()
@@ -124,13 +141,13 @@ impl DeviceCooldown {
                 entries.remove(&evict);
             }
         }
-        let replace = entries.get(key).is_none_or(|(started, current)| {
-            remaining(Some((*started, *current)), now).is_none_or(|left| delay > left)
-        });
-        if replace {
-            entries.insert(key.to_owned(), (now, delay));
+        if let Some(left) = remaining(entries.get(key).copied(), now)
+            && left >= delay
+        {
+            return Ok(left);
         }
-        Ok(())
+        entries.insert(key.to_owned(), (now, delay));
+        Ok(delay)
     }
 
     #[cfg(test)]
@@ -146,11 +163,15 @@ fn cooldown_error(remaining: Duration) -> String {
     format!("RATE_LIMIT_COOLDOWN: retry in {seconds} seconds")
 }
 
-fn cooldown_status(response: &Response<Body>) -> String {
-    format!("RATE_LIMIT_COOLDOWN: HTTP {}", response.status.as_u16())
+fn cooldown_status(response: &Response<Body>, delay: Duration) -> String {
+    format!(
+        "{} (HTTP {})",
+        cooldown_error(delay),
+        response.status.as_u16()
+    )
 }
 
-fn response_delay(response: &Response<Body>) -> Option<Duration> {
+fn response_delay(response: &Response<Body>, fallback: Duration) -> Option<Duration> {
     let status = response.status.as_u16();
     let retry = response.headers.get("retry-after");
     if status != 429 && (status < 400 || retry.is_none()) {
@@ -161,8 +182,8 @@ fn response_delay(response: &Response<Body>) -> Option<Duration> {
         retry
             .and_then(|header| header.to_str().ok())
             .and_then(|value| retry_delay(value.trim(), now))
-            .unwrap_or(DEFAULT_DELAY)
-            .max(DEFAULT_DELAY),
+            .unwrap_or(fallback)
+            .max(fallback),
     )
 }
 
@@ -206,11 +227,50 @@ mod tests {
     }
 
     #[test]
+    fn playback_waits_five_seconds_without_shortening_server_backoff() {
+        let cooldown = DeviceCooldown::new();
+        assert_eq!(
+            cooldown.open_error("a").unwrap(),
+            "RATE_LIMIT_COOLDOWN: retry in 5 seconds (empty playback response)"
+        );
+        let state = cooldown.0.lock().unwrap().as_ref().unwrap()["a"];
+        assert_eq!(
+            remaining(Some(state), state.0 + Duration::from_secs(5)),
+            None
+        );
+        let mut response = Response::with_status(429.into());
+        assert_eq!(
+            response_delay(&response, DEFAULT_DELAY),
+            Some(DEFAULT_DELAY)
+        );
+        assert_eq!(
+            cooldown.check_response("b", &response).unwrap_err(),
+            "RATE_LIMIT_COOLDOWN: retry in 5 seconds (HTTP 429)"
+        );
+        for seconds in [8, 60, 180] {
+            response
+                .headers
+                .insert("retry-after".into(), seconds.to_string().into());
+            assert_eq!(
+                cooldown.check_response("a", &response).unwrap_err(),
+                format!("RATE_LIMIT_COOLDOWN: retry in {seconds} seconds (HTTP 429)")
+            );
+            assert_eq!(
+                cooldown.open_error("a").unwrap(),
+                format!("RATE_LIMIT_COOLDOWN: retry in {seconds} seconds")
+            );
+        }
+    }
+
+    #[test]
     fn device_cooldown_isolates_rotated_installations() {
         let cooldown = DeviceCooldown::new();
         let mut response = Response::with_status(429.into());
         response.headers.insert("retry-after".into(), "120".into());
-        assert!(cooldown.check_response("device-a", &response).is_err());
+        assert_eq!(
+            cooldown.check_response("device-a", &response).unwrap_err(),
+            "RATE_LIMIT_COOLDOWN: retry in 120 seconds (HTTP 429)"
+        );
         assert!(
             cooldown
                 .check("device-a")
@@ -224,6 +284,21 @@ mod tests {
         cooldown.reset();
         assert!(cooldown.check("device-a").is_ok());
         assert!(cooldown.check("device-b").is_ok());
+    }
+
+    #[test]
+    fn denial_stays_terminal_even_with_retry_after() {
+        for status in [401_u16, 403] {
+            let cooldown = DeviceCooldown::new();
+            let mut response = Response::with_status(status.into());
+            let denied = format!("Hongguo playback HTTP {status}");
+            assert_eq!(cooldown.check_response("a", &response).unwrap_err(), denied);
+            assert!(cooldown.check("a").is_ok());
+            response.headers.insert("retry-after".into(), "180".into());
+            assert_eq!(cooldown.check_response("a", &response).unwrap_err(), denied);
+            assert!(cooldown.check("a").is_err());
+            assert!(cooldown.check("b").is_ok());
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ import 'package:native_proxy_resolver/native_proxy_resolver.dart';
 
 import 'episode_media.dart';
 import 'hongguo_playback.dart';
+import 'hongguo_public.dart';
 import 'hongguo_session.dart';
 import 'playback_deadline.dart';
 import 'playback_source.dart';
@@ -44,10 +45,36 @@ Future<PlaybackSource?> prepareCencPlayback(
 ) async {
   final appStream = local == null && episode.needsHongguoAppStream;
   if (appStream) {
+    final published = request.publication;
+    final tryWebsite =
+        !request.exact && episode.url.isEmpty && published != null;
+    if (tryWebsite && published.number == 1) {
+      final video = await hongguoPublicPages.find(
+        episode.id,
+        request,
+        systemMediaRoute,
+      );
+      if (video != null) return video;
+    }
+    if (request.publicOnly) return null;
     try {
       return await openHongguoMedia(episode, request, route: systemMediaRoute);
     } catch (error) {
       final unavailable = isPlaybackSourceUnavailable(error);
+      final cause = hongguoBackoff(error)?.cause;
+      if (tryWebsite &&
+          published.number > 1 &&
+          !request.prefetch &&
+          (unavailable ||
+              cause == HongguoBackoff.empty ||
+              cause == HongguoBackoff.local)) {
+        final video = await hongguoPublicPages.find(
+          episode.id,
+          request,
+          systemMediaRoute,
+        );
+        if (video != null) return video;
+      }
       if (!request.allowPreview ||
           request.exact ||
           !episode.isPreview ||

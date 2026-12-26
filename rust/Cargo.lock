@@ -960,7 +960,7 @@ checksum = "c08c74e62047bb2de4ff487b251e4a92e24f48745648451635cec7d591162d9f"
 
 [[package]]
 name = "rust_lib_sableen"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "aes",
  "base64",
@@ -1040,7 +1040,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sableen-media-core"
-version = "1.0.6"
+version = "1.0.7"
 
 [[package]]
 name = "scopeguard"

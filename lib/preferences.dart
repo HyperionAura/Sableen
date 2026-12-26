@@ -102,11 +102,55 @@ extension PreferenceAction on BuildContext {
   }
 }
 
-class Settings extends StatelessWidget {
-  const Settings(this.preferences, {super.key, required this.bottomInset});
+class Settings extends StatefulWidget {
+  const Settings(
+    this.preferences, {
+    super.key,
+    required this.bottomInset,
+    required this.onClearCache,
+  });
 
   final double bottomInset;
   final Preferences preferences;
+  final Future<void> Function() onClearCache;
+
+  @override
+  State<Settings> createState() => _SettingsState();
+}
+
+class _SettingsState extends State<Settings> {
+  bool _clearingCache = false;
+  Preferences get preferences => widget.preferences;
+
+  Future<void> _clearCache() async {
+    setState(() => _clearingCache = true);
+    var cleared = false;
+    try {
+      await widget.onClearCache();
+      PaintingBinding.instance.imageCache.clear();
+      cleared = true;
+    } catch (_) {
+      // The status message below lets the viewer retry the cleanup.
+    } finally {
+      if (mounted) {
+        setState(() => _clearingCache = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              cleared
+                  ? context.tr('已清理缓存', '已清理快取', 'Cache cleared')
+                  : context.tr(
+                      '缓存清理失败，请重试',
+                      '快取清理失敗，請重試',
+                      'Could not clear the cache',
+                    ),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: preferences,
@@ -207,7 +251,7 @@ class Settings extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
             child: ListView(
-              padding: EdgeInsets.fromLTRB(24, 24, 24, bottomInset),
+              padding: EdgeInsets.fromLTRB(24, 24, 24, widget.bottomInset),
               children: [
                 section(context.tr('浏览', '瀏覽', 'Browsing'), [
                   setting(
@@ -219,6 +263,30 @@ class Settings extends StatelessWidget {
                       '1': context.tr('一列', '一列', 'One column'),
                       '2': context.tr('两列', '兩列', 'Two columns'),
                     },
+                  ),
+                ]),
+                section(context.tr('存储', '儲存空間', 'Storage'), [
+                  ListTile(
+                    enabled: !_clearingCache,
+                    leading: Icon(
+                      Icons.cleaning_services_outlined,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: Text(context.tr('清理缓存', '清理快取', 'Clear cache')),
+                    subtitle: Text(
+                      context.tr(
+                        '每 7 天自动清理，保留下载、收藏和观看记录',
+                        '每 7 天自動清理，保留下載、收藏和觀看記錄',
+                        'Clears every 7 days. Keeps downloads, favorites and history.',
+                      ),
+                    ),
+                    trailing: _clearingCache
+                        ? const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : null,
+                    onTap: _clearingCache ? null : _clearCache,
                   ),
                 ]),
                 section(context.tr('语言与字体', '語言與字體', 'Language and fonts'), [

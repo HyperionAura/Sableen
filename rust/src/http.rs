@@ -11,7 +11,11 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) const MAX_PAGE: usize = 2 << 20;
-pub(crate) const MEDIA_RANGES: usize = 8;
+pub(crate) const MEDIA_RANGES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    4
+} else {
+    8
+};
 const DEFAULT_CONNECTIONS: usize = 3;
 
 static ROOTS: LazyLock<RootStore> = LazyLock::new(|| {
@@ -31,6 +35,7 @@ fn client(proxy: Option<String>, no_proxy: Vec<String>) -> Client {
         MAX_PAGE,
         Duration::from_secs(5),
         DEFAULT_CONNECTIONS,
+        false,
     )
 }
 
@@ -40,16 +45,21 @@ fn client_with(
     max_body: usize,
     read_timeout: Duration,
     max_connections_per_host: usize,
+    media: bool,
 ) -> Client {
     Client::with_config(ClientConfig {
         tls: Some(TlsSettings {
             roots: ROOTS.clone(),
+            profile: media.then(courierust::courierust_fingerprint::chrome_tls_profile),
             ..TlsSettings::default()
         }),
         connect_timeout: Some(Duration::from_secs(4)),
         handshake_timeout: Some(Duration::from_secs(5)),
         read_timeout: Some(read_timeout),
         max_connections_per_host,
+        // Ranges must refer to the original file bytes. Do not inflate an
+        // unexpected encoded response before the range validator sees it.
+        accept_encoding: !media,
         max_redirects: 0,
         max_body,
         user_agent: Some(concat!("Sableen/", env!("CARGO_PKG_VERSION")).into()),
@@ -77,18 +87,20 @@ pub(crate) fn routed_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
 
 pub(crate) fn media_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
     proxies(route).map(|proxy| {
+        // Media CDN edges reject the sparse default ClientHello under
+        // concurrent ranges with a TLS decode alert. Use a browser profile.
         client_with(
             proxy,
             Vec::new(),
             MAX_PAGE,
             Duration::from_secs(5),
             MEDIA_RANGES,
+            true,
         )
     })
 }
 
-/// Only the Hongguo session owner may start a new request to this address.
-/// Range readers never follow redirects or forward an ETag between hosts.
+/// The session owner resolves the route for a redirect during the initial probe.
 pub(crate) struct RangeRedirect(pub String);
 
 impl std::fmt::Display for RangeRedirect {
@@ -117,6 +129,37 @@ fn cdn_redirect(origin: &str, location: &str) -> Option<RangeRedirect> {
         .then(|| RangeRedirect(location.to_owned()))
 }
 
+const MEDIA_HOSTS: [&str; 4] = [
+    ".qznovelvod.com",
+    ".fqnovelvod.com",
+    ".douyinvod.com",
+    ".bdcgslb.com",
+];
+
+fn trusted_media_url(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .domain()
+            .is_some_and(|host| MEDIA_HOSTS.iter().any(|suffix| host.ends_with(suffix)))
+        && crate::api::library::valid_address(url.as_str())
+}
+
+fn media_redirect(current: &str, location: &str) -> Option<(String, bool)> {
+    let base = url::Url::parse(current).ok()?;
+    if !trusted_media_url(&base) {
+        return None;
+    }
+    let target = base.join(location).ok()?;
+    if !trusted_media_url(&target) || base == target {
+        return None;
+    }
+    let cross_host = base.host_str() != target.host_str();
+    Some((target.into(), cross_host))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum RangeRequest<'a> {
     Probe,
@@ -128,28 +171,15 @@ pub(crate) enum RangeRequest<'a> {
 
 /// Size probes and MP4 reads must use the same untransformed representation.
 /// Report only the error category or HTTP status, never the signed URL.
-pub(crate) fn request_range(
+pub(crate) fn request_range<T>(
     client: &Client,
     url: &str,
     range: &str,
     purpose: RangeRequest<'_>,
-) -> io::Result<Response<Body>> {
-    let send = || {
-        let mut request = client
-            .request(url, Method::GET)
-            .header("range", format!("bytes={range}"))
-            .header("cache-control", "no-store")
-            .header("accept-encoding", "identity");
-        if let RangeRequest::Read {
-            etag: Some(tag), ..
-        } = purpose
-        {
-            request = request.header("if-match", tag);
-        }
-        request.send()
-    };
-    // Allow a transient CDN dispatch to settle. Never send a range or its
-    // validator to a new host after the player has started consuming bytes.
+    consume: impl Fn(Response<Body>) -> io::Result<T>,
+) -> io::Result<T> {
+    // A failed range can end the decoder's entire HTTP response. Retry only
+    // the missing range, never forwarding the validator to another host.
     let check_open = || {
         if let RangeRequest::Read { closed, .. } = purpose
             && closed.load(Ordering::Acquire)
@@ -158,60 +188,129 @@ pub(crate) fn request_range(
         }
         Ok(())
     };
-    check_open()?;
-    let mut result = send();
-    if matches!(purpose, RangeRequest::Read { .. }) {
-        for delay in [150, 450] {
-            check_open()?;
-            let Ok(response) = &result else { break };
-            if response.status.as_u16() != 302 || response.headers.get("retry-after").is_some() {
-                break;
+    let started = Instant::now();
+    let mut delays = [150, 450].into_iter().map(Duration::from_millis);
+    let mut current = url.to_owned();
+    let mut cross_host = false;
+    let mut redirects = 0;
+    loop {
+        check_open()?;
+        let conditional =
+            matches!(purpose, RangeRequest::Read { etag: Some(_), .. }) && !cross_host;
+        let send = || {
+            let mut request = client
+                .request(&current, Method::GET)
+                .header("range", format!("bytes={range}"))
+                .header("cache-control", "no-store")
+                .header("accept-encoding", "identity");
+            if let RangeRequest::Read {
+                etag: Some(tag), ..
+            } = purpose
+                && conditional
+            {
+                request = request.header("if-match", tag);
             }
-            drop(result);
-            std::thread::sleep(Duration::from_millis(delay));
-            check_open()?;
-            result = send();
-        }
-    }
-    let response = result.map_err(|error| {
-        let kind = match error.kind {
-            ErrorKind::Io | ErrorKind::Canceled | ErrorKind::H2(_) => {
-                io::ErrorKind::ConnectionAborted
-            }
-            ErrorKind::Timeout => io::ErrorKind::TimedOut,
-            ErrorKind::UnexpectedEof => io::ErrorKind::UnexpectedEof,
-            _ => io::ErrorKind::Other,
+            request.send()
         };
-        io::Error::new(kind, format!("publisher request failed ({:?})", error.kind))
-    })?;
+        // Courierust already retries transport failures before handing us a
+        // response. Status and short-body failures share one separate budget.
+        let error = match send() {
+            Ok(response) => {
+                check_open()?;
+                let status = response.status.as_u16();
+                let retry_after = response.headers.get("retry-after").is_some();
+                if matches!(purpose, RangeRequest::Read { .. })
+                    && !retry_after
+                    && matches!(status, 301 | 302 | 303 | 307 | 308)
+                    && let Some((next, changed_host)) = response
+                        .headers
+                        .get("location")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|location| media_redirect(&current, location))
+                {
+                    if redirects >= 4 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "publisher range redirect limit",
+                        ));
+                    }
+                    redirects += 1;
+                    cross_host |= changed_host;
+                    current = next;
+                    drop(response);
+                    continue;
+                }
+                let may_retry = matches!(purpose, RangeRequest::Read { .. }) && !retry_after;
+                let error = if status == 206 {
+                    match consume(response) {
+                        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => error,
+                        result => return result,
+                    }
+                } else {
+                    let error = range_error(&current, &response);
+                    if !matches!(status, 302 | 408 | 500 | 502 | 503 | 504) {
+                        return Err(error);
+                    }
+                    drop(response);
+                    error
+                };
+                if !may_retry {
+                    return Err(error);
+                }
+                error
+            }
+            Err(error) => {
+                let kind = match error.kind {
+                    ErrorKind::Io | ErrorKind::Canceled | ErrorKind::H2(_) => {
+                        io::ErrorKind::ConnectionAborted
+                    }
+                    ErrorKind::Timeout => io::ErrorKind::TimedOut,
+                    ErrorKind::UnexpectedEof => io::ErrorKind::UnexpectedEof,
+                    _ => io::ErrorKind::Other,
+                };
+                let error =
+                    io::Error::new(kind, format!("publisher request failed ({:?})", error.kind));
+                if !matches!(purpose, RangeRequest::Read { .. }) {
+                    return Err(error);
+                }
+                error
+            }
+        };
+        let Some(delay) = delays.next() else {
+            return Err(error);
+        };
+        if started.elapsed() + delay >= Duration::from_secs(4) {
+            return Err(error);
+        }
+        check_open()?;
+        std::thread::sleep(delay);
+    }
+}
+
+fn range_error(url: &str, response: &Response<Body>) -> io::Error {
     let status = response.status.as_u16();
-    if status != 206 {
-        if status == 302
-            && response.headers.get("retry-after").is_none()
-            && let Some(redirect) = response
-                .headers
-                .get("location")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|location| cdn_redirect(url, location))
-        {
-            return Err(io::Error::other(redirect));
-        }
-        let kind = match status {
-            _ if response.headers.get("retry-after").is_some() => io::ErrorKind::Other,
-            404 | 410 => io::ErrorKind::NotFound,
-            408 | 504 => io::ErrorKind::TimedOut,
-            500 | 502 | 503 => io::ErrorKind::ResourceBusy,
-            // A server returning an unusable redirect cannot serve this range.
-            // Only a mirror supplied by the original model may be tried instead.
-            200 | 302 | 416 => io::ErrorKind::Unsupported,
-            _ => io::ErrorKind::Other,
-        };
-        return Err(io::Error::new(
-            kind,
-            format!("publisher range HTTP {status}"),
-        ));
+    if response.headers.get("retry-after").is_some() {
+        return io::Error::other("publisher range backoff");
     }
-    Ok(response)
+    if status == 302
+        && let Some(redirect) = response
+            .headers
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|location| cdn_redirect(url, location))
+    {
+        return io::Error::other(redirect);
+    }
+    let kind = match status {
+        404 | 410 => io::ErrorKind::NotFound,
+        408 | 504 => io::ErrorKind::TimedOut,
+        500 | 502 | 503 => io::ErrorKind::ResourceBusy,
+        // A server returning an unusable redirect cannot serve this range.
+        // Only a mirror supplied by the original model may be tried instead.
+        200 | 302 | 416 => io::ErrorKind::Unsupported,
+        _ => io::ErrorKind::Other,
+    };
+    io::Error::new(kind, format!("publisher range HTTP {status}"))
 }
 
 pub(crate) fn can_try_mirror(error: &io::Error) -> bool {
@@ -238,6 +337,7 @@ pub(crate) fn routed_clients_with(
             max_body,
             read_timeout,
             DEFAULT_CONNECTIONS,
+            false,
         )
     })
 }
@@ -271,6 +371,7 @@ pub(crate) fn api_clients(route: &str, max_body: usize) -> impl Iterator<Item = 
                 max_body,
                 Duration::from_secs(12),
                 DEFAULT_CONNECTIONS,
+                false,
             )
         };
         if proxy.as_deref().is_some_and(|p| p.contains('@')) {
@@ -388,6 +489,72 @@ mod tests {
     }
 
     #[test]
+    fn media_redirects_stay_on_trusted_https_cdns() {
+        let origin = "https://v5-reading-video.qznovelvod.com/file?signature=one";
+        let target = "https://node.bdcgslb.com/media?signature=two";
+        assert_eq!(media_redirect(origin, target), Some((target.into(), true)));
+        assert!(!media_redirect(origin, "/chunk").unwrap().1);
+        assert!(media_redirect(origin, origin).is_none());
+        assert_eq!(
+            media_redirect(origin, "//node.bdcgslb.com/media"),
+            Some(("https://node.bdcgslb.com/media".into(), true))
+        );
+        assert!(media_redirect("https://v5.fqnovelvod.com/a", target).is_some());
+        assert!(media_redirect("https://v5.douyinvod.com/a", target).is_some());
+        for invalid in [
+            "http://node.bdcgslb.com/media",
+            "https://127.0.0.1/media",
+            "https://node.bdcgslb.com.evil.example/media",
+            "https://node.bdcgslb.com:8443/media",
+            "https://user@node.bdcgslb.com/media",
+            "https://example.org/media",
+            "javascript:alert(1)",
+        ] {
+            assert!(media_redirect(origin, invalid).is_none(), "{invalid}");
+            assert!(media_redirect(invalid, target).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_read_connection_uses_the_bounded_range_retry_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for index in 0..4 {
+                let (mut socket, _) = listener.accept().unwrap();
+                if index < 3 {
+                    continue;
+                }
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut buffer = [0u8; 1024];
+                let _ = std::io::Read::read(&mut socket, &mut buffer);
+                socket
+                    .write_all(
+                        b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
+                    )
+                    .unwrap();
+            }
+        });
+        let client = media_clients("DIRECT").next().unwrap();
+        let closed = AtomicBool::new(false);
+        let result = request_range(
+            &client,
+            &format!("{origin}/movie"),
+            "4-7",
+            RangeRequest::Read {
+                etag: Some("\"v1\""),
+                closed: &closed,
+            },
+            |response| Ok(response.status.as_u16()),
+        )
+        .unwrap();
+        assert_eq!(result, 206);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn range_failover_respects_access_and_retry_after() {
         use courierust::courierust_http::request::Request;
         use courierust::courierust_server::Server;
@@ -426,11 +593,14 @@ mod tests {
             ("overloaded", true),
         ] {
             let url = format!("{origin}/{path}?secret=redacted");
-            let error = request_range(&client, &url, "0-0", RangeRequest::Probe)
+            let error = request_range(&client, &url, "0-0", RangeRequest::Probe, Ok)
                 .err()
                 .unwrap();
-            if path.ends_with("redirect") {
+            if path == "redirect" {
                 assert_eq!(error.to_string(), "publisher range HTTP 302");
+            }
+            if matches!(path, "delayed-redirect" | "later") {
+                assert_eq!(error.to_string(), "publisher range backoff");
             }
             assert_eq!(can_try_mirror(&error), retry, "{path}");
             assert!(!error.to_string().contains("secret"));
@@ -487,6 +657,7 @@ mod tests {
                     etag: (path != "untagged").then_some("\"movie\""),
                     closed: &closed,
                 },
+                Ok,
             )
         };
         assert_eq!(get("movie").unwrap().status.as_u16(), 206);
@@ -510,6 +681,84 @@ mod tests {
                 "/cancel"
             ]
         );
+        server.stop();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn transient_range_errors_recover_without_retrying_denials_or_probes() {
+        use courierust::courierust_http::request::Request;
+        use courierust::courierust_server::Server;
+        use std::sync::Arc;
+        let server = Server::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let server = server
+            .serve_background(move |req: Request<Body>| {
+                let mut seen = log.lock().unwrap();
+                let path = req.uri.path();
+                let repeated = seen.iter().any(|entry| entry == path);
+                seen.push(path.to_owned());
+                assert_eq!(
+                    req.headers.get("range").unwrap().to_str().unwrap(),
+                    "bytes=4-7"
+                );
+                if path != "/probe" {
+                    assert_eq!(
+                        req.headers.get("if-match").unwrap().to_str().unwrap(),
+                        "\"v1\""
+                    );
+                }
+                let status = match path {
+                    "/limit" => 429,
+                    "/denied" => 403,
+                    "/down" | "/later" | "/probe" => 503,
+                    _ if repeated => 206,
+                    _ => path[1..].parse::<u16>().unwrap(),
+                };
+                let mut response = Response::with_status(status.into());
+                if path == "/later" {
+                    response.headers.insert("retry-after".into(), "30".into());
+                }
+                response
+            })
+            .unwrap();
+        let client = media_clients("DIRECT").next().unwrap();
+        let closed = AtomicBool::new(false);
+        for (path, count, success) in [
+            ("/408", 2, true),
+            ("/500", 2, true),
+            ("/502", 2, true),
+            ("/503", 2, true),
+            ("/504", 2, true),
+            ("/down", 3, false),
+            ("/limit", 1, false),
+            ("/denied", 1, false),
+            ("/later", 1, false),
+            ("/probe", 1, false),
+        ] {
+            let purpose = if path == "/probe" {
+                RangeRequest::Probe
+            } else {
+                RangeRequest::Read {
+                    etag: Some("\"v1\""),
+                    closed: &closed,
+                }
+            };
+            let result = request_range(&client, &format!("{origin}{path}"), "4-7", purpose, Ok);
+            assert_eq!(result.is_ok(), success, "{path}");
+            assert_eq!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|p| *p == path)
+                    .count(),
+                count,
+                "{path}"
+            );
+        }
         server.stop();
         server.join().unwrap();
     }

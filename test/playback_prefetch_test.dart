@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sableen/episode_media.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/playback_prefetch.dart';
 import 'package:sableen/playback_prefetch_native.dart';
@@ -71,6 +72,15 @@ class _Media implements BufferedMedia {
   }
 }
 
+class _Retainable extends _Media implements RetainableMedia {
+  _Retainable(super.url);
+  int detaches = 0;
+  @override
+  bool get canRetain => true;
+  @override
+  void detach() => detaches++;
+}
+
 void main() {
   late _Library library;
   late Drama series;
@@ -95,6 +105,210 @@ void main() {
     await select(series, 0);
   });
   tearDown(() => queue.cancel());
+
+  test('retired catalog lookups share the prefetch limit', () async {
+    final pending = <Completer<EpisodeChoice?>>[];
+    queue = PlaybackPrefetch(
+      resolve: (from, played, active) {
+        final lookup = Completer<EpisodeChoice?>();
+        pending.add(lookup);
+        return lookup.future;
+      },
+      canRun: () => available,
+      prepare: (file, _) async => media[file.id] = _Media(file.id),
+    );
+    for (var i = 0; i < 40; ++i) {
+      await select(series, i % series.episodes.length);
+      queue.update(80, 100);
+      await drain();
+    }
+    expect(pending, hasLength(2));
+    pending.first.complete((season: series, index: 1));
+    await drain();
+    expect(media, isEmpty);
+    queue.update(80, 100);
+    await drain();
+    expect(pending, hasLength(3));
+    pending.last.complete((season: series, index: 4));
+    await drain();
+    expect(media.keys, ['a5']);
+    queue.cancel();
+    for (final request in pending.where((p) => !p.isCompleted)) {
+      request.complete(null);
+    }
+    await drain();
+    expect(media['a5']!.closes, 1);
+  });
+
+  for (final slowLookup in [true, false]) {
+    test(
+      'rapid changes bound outstanding ${slowLookup ? 'lookups' : 'writes'} and resume after cancellation',
+      () async {
+        final requests = <PlaybackRequest>[];
+        final pending = <Completer<void>>[];
+        series = _series('a', 8);
+        queue = PlaybackPrefetch(
+          resolve: library.followingEpisode,
+          canRun: () => available,
+          prepare: (episode, request) async {
+            requests.add(request);
+            final item = media[episode.id] = _Media(episode.id);
+            final gate = Completer<void>();
+            pending.add(gate);
+            if (slowLookup) {
+              await gate.future;
+            } else {
+              item.part = Completer<bool>()
+                ..complete(gate.future.then((_) => true));
+            }
+            return item;
+          },
+        );
+        void update(int i) => queue.update(
+          2,
+          100,
+          earlyEpisodes: [(season: series, index: i + 1)],
+        );
+        for (var i = 0; i < 8; i += 2) {
+          await select(series, i);
+          update(i);
+          await drain();
+        }
+        expect(
+          requests.where((r) => r.active()),
+          hasLength(slowLookup ? 0 : 1),
+        );
+        if (slowLookup) {
+          expect(requests, hasLength(2));
+        } else {
+          expect(media.values.where((m) => m.targets.isNotEmpty), hasLength(2));
+        }
+        pending.first.complete();
+        await drain();
+        update(6);
+        await drain();
+        expect(media['a8'], isNotNull);
+        if (!slowLookup) expect(media['a8']!.targets, [10]);
+        queue.cancel();
+        for (final gate in pending.skip(1)) {
+          gate.complete();
+        }
+        await drain();
+        expect(media.values.map((item) => item.closes), everyElement(1));
+      },
+    );
+  }
+
+  test(
+    '540p warmup and staged writes follow an explicit quality change',
+    () async {
+      final requests = <int>[];
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) async {
+          requests.add(request.shortEdge);
+          return media[episode.id] = _Media(episode.id);
+        },
+        canRun: () => true,
+      );
+      await select(series, 0, edge: defaultPlaybackShortEdge);
+      queue.update(5, 100, earlyEpisodes: [(season: series, index: 1)]);
+      await drain();
+      expect(requests, [540]);
+      final old = media['a2']!;
+      expect(old.primes, [true]);
+      expect(await select(series, 0, edge: 720), isNull);
+      expect(old.closes, 1);
+      queue.update(50, 100);
+      await drain();
+      expect(requests, [540, 720, 720, 720]);
+      expect(media['a2']!.targets, [30]);
+    },
+  );
+
+  test(
+    'a chart premiere can warm its website video while App lookup is deferred',
+    () async {
+      const chart = Drama(
+        id: '12345',
+        title: '在线作品',
+        tags: [],
+        publishedIds: ['23456'],
+        episodes: [Episode(id: '23456', title: '第1集', url: '')],
+      );
+      final requests = <PlaybackRequest>[];
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        canRun: () => true,
+        prepare: (episode, request) async {
+          requests.add(request);
+          return media[episode.id] = _Media(episode.id);
+        },
+      );
+      await select(series, 0);
+      queue.deferHongguo(const Duration(minutes: 1));
+      queue.update(1, 100, swipe: (season: chart, index: 0));
+      await drain();
+      expect(requests.single.publicOnly, isTrue);
+      expect(requests.single.publication, (seriesId: chart.id, number: 1));
+      final ready = await select(chart, 0);
+      expect(ready, same(media['23456']));
+      await ready!.close();
+    },
+  );
+
+  test(
+    'a cooldown defers app lookups but keeps public media and queue order',
+    () async {
+      const app = Drama(
+        id: 'test',
+        title: 'test',
+        tags: [],
+        episodes: [
+          Episode(id: '11111', title: '1', url: ''),
+          Episode(id: '22222', title: '2', url: ''),
+          Episode(id: '33333', title: '3', url: ''),
+          Episode(
+            id: '44444',
+            title: '4',
+            url: 'https://hongguoduanju.com/video/public/v1_abcdefgh/360p.mp4',
+            page: 'https://hongguoduanju.com/player/12345',
+            durationMs: 10000,
+            listedMs: 100000,
+            bytes: 12345,
+            sha256: 'sha',
+          ),
+        ],
+      );
+      final calls = <String>[];
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) async {
+          expect(request.prefetch, isTrue);
+          calls.add(episode.id);
+          if (calls.length == 1) {
+            throw 'RATE_LIMIT_COOLDOWN: retry in 1 seconds';
+          }
+          return media[episode.id] = _Media(episode.id);
+        },
+        canRun: () => true,
+      );
+      await select(app, 0);
+      queue.update(50, 100);
+      await drain();
+      queue.update(80, 100);
+      await drain();
+      expect(calls, ['22222', '44444']);
+      expect(queue.next?.index, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 1050));
+      queue.update(81, 100);
+      await drain();
+      expect(calls, ['22222', '44444', '22222', '33333']);
+      final ready = await select(app, 1);
+      expect(ready, same(media['22222']));
+      await ready!.close();
+    },
+  );
 
   test('a swipe primes a single block without changing autoplay', () async {
     final other = library.related;
@@ -130,6 +344,177 @@ void main() {
     expect(ready.closes, 0);
     await ready.close();
   });
+
+  test('a second warmed premiere survives the first swipe', () async {
+    final first = (_series('first', 1), 0);
+    final second = (_series('second', 1), 0);
+    void update({required bool secondary}) => queue.update(
+      2,
+      100,
+      swipe: (season: first.$1, index: first.$2),
+      followingSwipe: (season: second.$1, index: second.$2),
+      allowFollowingSwipe: secondary,
+      stageEpisodes: false,
+    );
+    update(secondary: false);
+    await drain();
+    update(secondary: false);
+    expect(media.containsKey('second1'), isFalse);
+    update(secondary: true);
+    await drain();
+    expect(queue.next, isNull);
+    final secondMedia = media['second1']!;
+    expect(secondMedia.targets, [10]);
+    expect(await select(first.$1, first.$2), same(media['first1']));
+    expect(await select(second.$1, second.$2), same(secondMedia));
+    queue.cancel();
+    expect(secondMedia.closes, 0);
+    await secondMedia.close();
+  });
+
+  test(
+    'rolling playback keeps just the previous and next three positions',
+    () async {
+      EpisodeChoice at(int index) => (season: series, index: index);
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (episode, request) async {
+          expect(request.warmup, isTrue);
+          return media[episode.id] = _Retainable(episode.id);
+        },
+        canRun: () => available,
+      );
+      final playing = _Retainable('a2');
+      await queue.select(at(1), {series.id}, 0, previous: at(0), next: at(2));
+      void warmA() => queue.update(
+        2,
+        100,
+        earlyEpisodes: [at(2), at(3), at(4)],
+        warmPrevious: true,
+      );
+      warmA();
+      await drain();
+      warmA();
+      await drain();
+      expect(media.keys, unorderedEquals(['a1', 'a3', 'a4', 'a5']));
+      expect(media.values.every((m) => m.targets.length == 1), isTrue);
+
+      final third = await queue.select(
+        at(2),
+        {series.id},
+        0,
+        previous: at(1),
+        next: at(3),
+        departing: playing,
+      );
+      expect(third, same(media['a3']));
+      expect(media['a1']!.closes, 1);
+      expect(playing.detaches, 1);
+      queue.update(
+        2,
+        100,
+        earlyEpisodes: [at(3), at(4), at(5)],
+        warmPrevious: true,
+      );
+      await drain();
+      final rewind = await queue.select(
+        at(1),
+        {series.id},
+        0,
+        previous: at(0),
+        next: at(2),
+        departing: third! as RetainableMedia,
+      );
+      expect(rewind, same(playing));
+      expect(media['a6']!.closes, 1);
+      expect(
+        await queue.select(
+          at(2),
+          {series.id},
+          0,
+          previous: at(1),
+          next: at(3),
+          departing: playing,
+        ),
+        same(third),
+      );
+      queue.cancel();
+      expect(playing.closes, 1);
+      expect(media['a4']!.closes, 1);
+      expect(media['a5']!.closes, 1);
+      expect(media['a3']!.closes, 0);
+      await third.close();
+    },
+  );
+
+  test('all three swipe premieres survive cursor shifts', () async {
+    final a = (season: _series('p1', 1), index: 0);
+    final b = (season: _series('p2', 1), index: 0);
+    final c = (season: _series('p3', 1), index: 0);
+    for (var i = 0; i < 3; i++) {
+      queue.update(
+        2,
+        100,
+        swipe: a,
+        followingSwipe: b,
+        thirdSwipe: c,
+        stageEpisodes: false,
+      );
+      await drain();
+    }
+    expect(media.keys, ['p11', 'p21', 'p31']);
+    for (final choice in [a, b, c]) {
+      final hit = await queue.select(
+        choice,
+        const {},
+        0,
+        recommendations: true,
+        waitForSource: Duration.zero,
+      );
+      expect(hit, same(media[choice.season.episodes.first.id]));
+      await hit!.close();
+    }
+  });
+
+  test(
+    'lookahead pauses at one slot until foreground buffer recovers',
+    () async {
+      queue.update(51000, 100000, allowFollowingSwipe: false);
+      await drain();
+      expect(media.keys, ['a2']);
+      queue.update(51000, 100000, allowFollowingSwipe: true);
+      await drain();
+      expect(media.keys, ['a2', 'a3', 'a4']);
+    },
+  );
+
+  test(
+    'a fast swipe releases an unfinished lookup at its own deadline',
+    () async {
+      final pending = Completer<BufferedMedia?>();
+      final first = (season: library.related, index: 0);
+      late PlaybackRequest request;
+      queue = PlaybackPrefetch(
+        resolve: library.followingEpisode,
+        prepare: (_, lookup) {
+          request = lookup;
+          return pending.future;
+        },
+        canRun: () => available,
+      );
+      await select(series, 0);
+      queue.update(2, 100, swipe: first);
+      expect(
+        await queue.select(first, {}, 0, waitForSource: Duration.zero),
+        isNull,
+      );
+      expect(request.active(), isFalse);
+      final late = _Media('other1');
+      pending.complete(late);
+      await drain();
+      expect(late.closes, 1);
+    },
+  );
 
   test(
     'leaving the intro retires the premiere and promotes the next episode',

@@ -1,5 +1,6 @@
-//! App request signing. Playback `video_tab` uses the player-only Argus/Ladon
-//! signer; guest registration, details and search keep their captured layouts.
+//! App request signing. Playback prefers the V5 POST layout with `x-medusa`
+//! and keeps the player-only Argus/Ladon `video_tab` GET as a fallback. Guest
+//! registration, details and search keep their captured layouts.
 
 use super::hash;
 use super::helios;
@@ -138,6 +139,98 @@ fn video_tab_query(
         ("ts".into(), timestamp.to_string()),
         ("_rticket".into(), ticket.to_string()),
     ]
+}
+
+const PLAYBACK_VERSION_CODE: &str = "74332";
+const PLAYBACK_VERSION_NAME: &str = "7.4.3.32";
+
+fn playback_v5_query(profile: &Profile) -> Vec<(String, String)> {
+    let device = &profile.device;
+    vec![
+        ("device_platform".into(), "android".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("_rticket".into(), String::new()),
+        ("cdid".into(), profile.cdid.clone()),
+        ("channel".into(), device.channel.clone()),
+        ("aid".into(), "8662".into()),
+        ("app_name".into(), "novelread".into()),
+        ("version_code".into(), PLAYBACK_VERSION_CODE.into()),
+        ("version_name".into(), PLAYBACK_VERSION_NAME.into()),
+        ("manifest_version_code".into(), PLAYBACK_VERSION_CODE.into()),
+        ("update_version_code".into(), PLAYBACK_VERSION_CODE.into()),
+        ("resolution".into(), device.resolution.clone()),
+        ("dpi".into(), device.dpi.to_string()),
+        ("device_type".into(), device.model.clone()),
+        ("device_brand".into(), device.brand.clone()),
+        ("language".into(), "zh".into()),
+        ("os_api".into(), device.os_api.to_string()),
+        ("os_version".into(), device.os_version.clone()),
+        ("ac".into(), "wifi".into()),
+        ("host_abi".into(), "arm64-v8a".into()),
+        ("dragon_device_type".into(), "phone".into()),
+        ("pv_player".into(), PLAYBACK_VERSION_CODE.into()),
+        ("compliance_status".into(), "0".into()),
+        ("need_personal_recommend".into(), "1".into()),
+        ("player_so_load".into(), "1".into()),
+        ("is_android_pad_screen".into(), "0".into()),
+        ("iid".into(), profile.install_id.clone()),
+        ("device_id".into(), profile.device_id.clone()),
+    ]
+}
+
+/// Signs the V5 POST playback request. The gzip body is signed byte-for-byte,
+/// and `_rticket` advances only until the V5 digest selects a supported branch.
+pub fn sign_playback_v5(profile: &Profile, body: &[u8], now_millis: i64) -> Result<Signed, String> {
+    let base = u64::try_from(now_millis).map_err(|_| "system clock is out of range")?;
+    let timestamp = u32::try_from(base / 1000).map_err(|_| "system clock is out of range")?;
+    let mut values = playback_v5_query(profile);
+    let ticket_slot = values
+        .iter()
+        .position(|(name, _)| name == "_rticket")
+        .ok_or("playback ticket slot missing")?;
+    for offset in 0..1024u64 {
+        let ticket = base
+            .checked_add(offset)
+            .ok_or("system clock is out of range")?;
+        values[ticket_slot].1 = ticket.to_string();
+        let query = encode_query(&values);
+        let Some(input) = medusa::Input::new(&query, Some(body), timestamp) else {
+            continue;
+        };
+        let random = entropy()?;
+        let env = medusa::Env::for_request(&query, &profile.device_id, now_millis + offset as i64);
+        let headers = vec![
+            ("x-khronos".into(), timestamp.to_string()),
+            ("x-helios".into(), helios::helios(timestamp, random.helios)),
+            (
+                "x-medusa".into(),
+                medusa::assemble(&input, &profile.device_id, &env, random.medusa),
+            ),
+            (
+                "Content-Type".into(),
+                "application/json; charset=utf-8".into(),
+            ),
+            ("x-ss-stub".into(), hex::encode_upper(hash::md5(body))),
+        ];
+        return Ok(Signed {
+            query,
+            headers,
+            ticket: ticket.to_string(),
+        });
+    }
+    Err("playback V5 signing branch unavailable".into())
+}
+
+/// User-Agent of the 7.4.3.32 client that sends the V5 playback request.
+pub fn playback_user_agent(profile: &Profile) -> String {
+    format!(
+        "com.phoenix.read/{} (Linux; U; Android {}; zh_CN; {}; Build/{}; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)",
+        PLAYBACK_VERSION_CODE,
+        profile.device.os_version,
+        profile.device.model,
+        profile.device.build
+    )
 }
 
 /// Signs a GET `video_tab` playback request with the player's Argus/Ladon
@@ -395,6 +488,89 @@ mod tests {
         assert!(!signed.headers.iter().any(|(name, _)| name == "x-helios"));
         assert!(!signed.headers.iter().any(|(name, _)| name == "x-ss-stub"));
         assert_eq!(signed.ticket, "1763460000000");
+    }
+
+    #[test]
+    fn v5_playback_uses_medusa_without_legacy_headers() {
+        let mut profile = Profile::new().unwrap();
+        profile.device_id = "9007199254740993".into();
+        profile.install_id = "9007199254740995".into();
+        let signed = sign_playback_v5(&profile, b"gzip-body", 1_763_460_000_123).unwrap();
+        let keys = signed
+            .query
+            .split('&')
+            .filter_map(|pair| pair.split_once('=').map(|(key, _)| key))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "device_platform",
+                "os",
+                "ssmix",
+                "_rticket",
+                "cdid",
+                "channel",
+                "aid",
+                "app_name",
+                "version_code",
+                "version_name",
+                "manifest_version_code",
+                "update_version_code",
+                "resolution",
+                "dpi",
+                "device_type",
+                "device_brand",
+                "language",
+                "os_api",
+                "os_version",
+                "ac",
+                "host_abi",
+                "dragon_device_type",
+                "pv_player",
+                "compliance_status",
+                "need_personal_recommend",
+                "player_so_load",
+                "is_android_pad_screen",
+                "iid",
+                "device_id",
+            ]
+        );
+        assert!(signed.query.contains("version_name=7.4.3.32"));
+        assert!(signed.query.contains("version_code=74332"));
+        assert!(signed.query.contains("iid=9007199254740995"));
+        assert!(signed.query.contains("device_id=9007199254740993"));
+        assert!(signed.query.contains("resolution=1200*2670"));
+        assert!(!signed.query.contains("&ts="));
+        let ticket = signed.query.split("&_rticket=").nth(1).unwrap();
+        let ticket = ticket.split('&').next().unwrap();
+        assert!(ticket.parse::<i64>().unwrap() >= 1_763_460_000_123);
+        let header = |name: &str| {
+            signed
+                .headers
+                .iter()
+                .find_map(|(key, value)| (key == name).then_some(value.as_str()))
+        };
+        assert_eq!(header("x-khronos"), Some("1763460000"));
+        assert_eq!(
+            header("Content-Type"),
+            Some("application/json; charset=utf-8")
+        );
+        assert_eq!(
+            header("x-ss-stub"),
+            Some(
+                hash::md5(b"gzip-body")
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+                    .as_str()
+            )
+        );
+        assert!(!header("x-medusa").unwrap_or_default().is_empty());
+        assert!(!header("x-helios").unwrap_or_default().is_empty());
+        for legacy in ["x-argus", "x-ladon", "x-gorgon", "x-ss-req-ticket"] {
+            assert_eq!(header(legacy), None, "{legacy}");
+        }
+        assert!(playback_user_agent(&profile).starts_with("com.phoenix.read/74332 "));
     }
 
     #[test]

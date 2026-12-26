@@ -34,6 +34,9 @@ Future<BufferedMedia?> prepareAhead(
   if (episode.url.startsWith('asset:')) return null;
   final directory = await getTemporaryDirectory();
   request.checkActive();
+  if (episode.hasHongguoPublicVideo) {
+    return _preparePublicVideo(Uri.parse(episode.url), request, directory);
+  }
   if (isPublisherEpisode(episode) &&
       !episode.needsHongguoAppStream &&
       episode.clearKeyUrl == null) {
@@ -43,7 +46,17 @@ Future<BufferedMedia?> prepareAhead(
   }
   var source = await open(episode, null, request);
   final uri = Uri.parse(source?.url ?? episode.url);
-  if (uri.isScheme('https')) {
+  if (source?.publicVideo == true) {
+    request.checkActive();
+    return _preparePublicVideo(
+      uri,
+      request,
+      directory,
+      publishedMs: source?.publishedMs,
+    );
+  }
+  final progressive = uri.isScheme('https');
+  if (progressive) {
     final size = source?.bytes ?? episode.bytes;
     if (size == null || size <= 0) return null;
     final route = await systemMediaRoute(uri);
@@ -58,21 +71,88 @@ Future<BufferedMedia?> prepareAhead(
         (url) => closeCencPlayback(url: url),
       ),
       selected: source?.selected ?? 0,
+      publishedMs: source?.publishedMs,
       qualities: source?.qualities ?? const [],
       bytes: size,
     );
   }
   if (source == null) return null;
-  return _BufferedMovie(source, directory.path);
+  return _BufferedMovie(source, directory.path, canRetain: progressive);
 }
 
-class _BufferedMovie implements BufferedMedia {
-  _BufferedMovie(this.source, this.directory);
+Future<BufferedMedia?> _preparePublicVideo(
+  Uri uri,
+  PlaybackRequest request,
+  Directory directory, {
+  int? publishedMs,
+}) async {
+  // The same public URL can start serving a longer cut. Ask its origin for
+  // the current size before opening a range session.
+  const timeout = Duration(seconds: 3);
+  final route = await systemMediaRoute(uri).timeout(timeout);
+  request.checkActive();
+  final client = HttpClient()
+    ..autoUncompress = false
+    ..connectionTimeout = timeout
+    ..findProxy = (_) => route;
+  final int size;
+  try {
+    final response = await (() async {
+      final head = await client.headUrl(uri);
+      head.followRedirects = false;
+      head.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      head.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      return head.close();
+    })().timeout(timeout);
+    if (response.statusCode == HttpStatus.unauthorized ||
+        response.statusCode == HttpStatus.forbidden ||
+        response.statusCode == HttpStatus.tooManyRequests ||
+        response.statusCode >= 400 &&
+            response.headers[HttpHeaders.retryAfterHeader] != null) {
+      throw const PlaybackRequestDenied();
+    }
+    final encoding = response.headers.value(HttpHeaders.contentEncodingHeader);
+    size = response.contentLength;
+    if (response.statusCode != HttpStatus.ok ||
+        response.headers.contentType?.mimeType != 'video/mp4' ||
+        (encoding != null && encoding.toLowerCase() != 'identity') ||
+        size <= 0 ||
+        size > 512 << 20) {
+      return null;
+    }
+  } finally {
+    client.close(force: true);
+  }
+  request.checkActive();
+  final session = await openProgressivePlayback(
+    source: uri.toString(),
+    size: size,
+    proxyRoute: route,
+  ).withPlaybackDeadline(timeout, (url) => closeCencPlayback(url: url));
+  return _BufferedMovie(
+    PlaybackSource(
+      session,
+      bytes: size,
+      preview: true,
+      publicVideo: true,
+      publishedMs: publishedMs,
+    ),
+    directory.path,
+    canRetain: true,
+  );
+}
+
+class _BufferedMovie implements RetainableMedia {
+  _BufferedMovie(this.source, this.directory, {required this.canRetain});
   @override
   final PlaybackSource source;
   final String directory;
   @override
   String get url => source.url;
+  @override
+  final bool canRetain;
+  @override
+  void detach() {}
   @override
   Future<bool> fill(int percent, {bool warmup = false}) =>
       prefetchPlaybackBlock(url: url, directory: directory, percent: percent);
@@ -82,7 +162,7 @@ class _BufferedMovie implements BufferedMedia {
 
 /// Only complete, validated transport streams are exposed to the demuxer.
 /// Signed URLs stay in memory and the loopback server accepts no input URLs.
-class BufferedPlaylist implements BufferedMedia {
+class BufferedPlaylist implements RetainableMedia {
   BufferedPlaylist._(this.playlist, this._root, this._server, this._limit) {
     _client.findProxy = (_) => playlist.proxy;
     _server.listen(_serve);
@@ -133,6 +213,10 @@ class BufferedPlaylist implements BufferedMedia {
 
   @override
   PlaybackSource? get source => null;
+  @override
+  bool get canRetain => _root != null && !_closed;
+  @override
+  void detach() {}
   String get _manifestName => _root == null ? 'stream.m3u8' : 'index.m3u8';
   @override
   String get url => 'http://127.0.0.1:${_server.port}$_path$_manifestName';

@@ -102,7 +102,7 @@ class _DownloadSheetState extends State<_DownloadSheet> {
   late final restored = _downloads.restore(widget.catalog);
   late final _titlesByHash = <String, Drama>{
     for (final drama in widget.catalog.reversed)
-      for (final episode in drama.episodes)
+      for (final episode in drama.catalogFiles)
         for (final file in episode.files) ?file.sha256: drama,
   };
   @override

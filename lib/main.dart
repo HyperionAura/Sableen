@@ -21,8 +21,8 @@ void main() {
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
   PaintingBinding.instance.imageCache
-    ..maximumSize = mobile ? 32 : 64
-    ..maximumSizeBytes = (mobile ? 8 : 16) << 20;
+    ..maximumSize = mobile ? 24 : 64
+    ..maximumSizeBytes = (mobile ? 6 : 16) << 20;
   runApp(const Sableen());
 }
 
@@ -38,6 +38,7 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   late final library = Library(disk);
   final handoffs = ValueNotifier<PlaybackHandoff?>(null);
   StreamSubscription<String>? _links;
+  Timer? _cacheTimer;
   late final Future<void> _initialLink;
   String? _lastLink;
   DateTime? _lastLinkAt;
@@ -50,7 +51,30 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initialLink = _listenForHandoffs();
+    _cacheTimer = Timer.periodic(
+      const Duration(hours: 1),
+      (_) => _checkCache(),
+    );
     unawaited(_load());
+  }
+
+  Future<void> _maintainCache() async {
+    try {
+      if (await library.clearExpiredCache()) {
+        PaintingBinding.instance.imageCache.clear();
+      }
+    } catch (_) {
+      // A storage failure must not block playback or application startup.
+    }
+  }
+
+  void _checkCache() {
+    if (ready) unawaited(_maintainCache());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkCache();
   }
 
   @override
@@ -111,6 +135,7 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _cacheTimer?.cancel();
     unawaited(_links?.cancel());
     handoffs.dispose();
     super.dispose();
@@ -136,6 +161,7 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
       bridge = true;
     }
     await library.restore();
+    await _maintainCache();
   }
 
   (ThemeData, ThemeData) _appThemes(ColorScheme? light, ColorScheme? dark) {

@@ -88,7 +88,7 @@ class DownloadQueue extends ChangeNotifier {
     final cache = await _cache;
     final keys = (await cache.keys().toDart).toDart.map((r) => r.url).toSet();
     for (final drama in catalog) {
-      for (final e in drama.episodes.expand((episode) => episode.files)) {
+      for (final e in drama.catalogFiles.expand((episode) => episode.files)) {
         if (e.sha256 == null) continue;
         final key = _key(e);
         final old = jobs[e.sha256];

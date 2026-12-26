@@ -30,8 +30,12 @@ class CatalogResume extends StatelessWidget {
       final index = title.startingIndex(selectedId: progress.episode);
       if (index == null) continue;
       final episode = title.episodes[index];
-      if (episode.replacesShorterCut(progress) ||
-          episode.hasLongerHistory(progress)) {
+      final publicFull =
+          episode.hasHongguoPublicVideo &&
+          episode.isPublishedCut(progress.durationMs);
+      if (!publicFull &&
+          (episode.replacesShorterCut(progress) ||
+              episode.hasLongerHistory(progress))) {
         continue;
       }
       return (title: title, episode: episode, progress: progress);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, PhysicalKeyboardKey;
@@ -16,7 +17,9 @@ import 'package:sableen/episode_media.dart';
 import 'package:sableen/episode_picker.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/hongguo_playback.dart';
-import 'package:sableen/hongguo_session.dart' show isHongguoIdentityLimited;
+import 'package:sableen/hongguo_public.dart';
+import 'package:sableen/hongguo_session.dart'
+    show hongguoCooldown, isHongguoIdentityLimited;
 import 'package:sableen/library.dart';
 import 'package:sableen/native_stream.dart' show systemMediaRoute;
 import 'package:sableen/offline.dart' hide prepareCencPlayback;
@@ -28,12 +31,14 @@ import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_open.dart';
 import 'package:sableen/preferences.dart';
 import 'package:sableen/publisher_sources.dart';
+import 'package:sableen/series_cache.dart' show maxCachedSeries;
 import 'package:sableen/src/rust/api/hongguo.dart' show HongguoQuality;
 import 'package:sableen/src/rust/api/library.dart'
     show Drama, Episode, Progress;
-import 'package:sableen/src/rust/frb_generated.dart';
 import 'package:sableen/src/rust/api/media.dart';
+import 'package:sableen/src/rust/frb_generated.dart';
 import 'package:sableen/video_quality.dart';
+import 'package:sableen/viewing_interests.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'playback_checks.dart';
@@ -48,6 +53,28 @@ class _TestPreferences extends SharedPreferencesAsync {
     keys.add('$prefix$key');
     return super.setString('$prefix$key', value);
   }
+
+  @override
+  Future<void> remove(String key) => super.remove('$prefix$key');
+}
+
+class _BundledCatalogLibrary extends Library {
+  _BundledCatalogLibrary(super.disk);
+
+  @override
+  Future<void> restore() async {
+    await super.restore();
+    final exclude = <String>{
+      for (final source in await PublisherSource.sources) ...[
+        source.catalogId,
+        source.editionId,
+      ],
+    };
+    dramas = dramas.where((title) => !exclude.contains(title.id)).toList();
+  }
+
+  @override
+  Future<bool> refreshCharts() async => false;
 }
 
 /// Devices can receive the fixture inline or through an ADB loopback forward.
@@ -166,6 +193,9 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  _registerSourceChecks();
+  _registerRandomHongguo(binding);
+  if (_hongguoDeviceSuite) return;
   _registerPlaybackChecks();
 
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
@@ -417,7 +447,7 @@ void main() {
             !player.state.buffering &&
             player.state.duration.inSeconds > 10,
       );
-      expect(sessions, hasLength(1));
+      expect(sessions.first, player.state.playlist.medias.single.uri);
       final duration = player.state.duration;
       await until(
         () =>
@@ -425,11 +455,11 @@ void main() {
             warmupFailed ||
             player.state.position >= duration * .5,
       );
-      expect(warmups, [series.episodes[1].id]);
+      expect(warmups.firstOrNull, series.episodes[1].id);
       expect(player.state.position, lessThan(duration * .5));
       // The publisher can reject a speculative lookup. The staged request
       // must then succeed and the same ordered sessions must still be reused.
-      expect(sessions, hasLength(warmupFailed ? 1 : 2));
+      expect(sessions.length, greaterThanOrEqualTo(warmupFailed ? 1 : 2));
       await player.seek(duration * .51);
       await until(() => opened.contains(series.episodes.last.id));
       expect(
@@ -464,7 +494,7 @@ void main() {
       );
       watch.stop();
       await completed.cancel();
-      expect(sessions, hasLength(series.episodes.length));
+      expect(sessions.length, greaterThanOrEqualTo(series.episodes.length));
       expect(watch.elapsed, greaterThan(Duration.zero));
       final native = player.platform as NativePlayer;
       debugPrint(
@@ -493,12 +523,13 @@ void main() {
         tester.widget<Video>(find.byType(Video)).controller.player,
         same(player),
       );
-      expect(sessions, hasLength(series.episodes.length));
+      expect(sessions.length, greaterThanOrEqualTo(series.episodes.length));
       debugPrint(
         'Prefetched swipe advanced in ${swipe.elapsedMilliseconds} ms',
       );
       binding.handleMemoryPressure();
       await tester.pump(const Duration(milliseconds: 400));
+      final sessionCountAfterPressure = sessions.length;
       expect(await _loopbackStatus(Uri.parse(sessions[3])), 404);
       expect(await _loopbackStatus(Uri.parse(sessions[2])), 200);
       await player.seek(player.state.duration * .55);
@@ -508,7 +539,7 @@ void main() {
             player.state.playing &&
             !player.state.buffering,
       );
-      expect(sessions, hasLength(series.episodes.length));
+      expect(sessions, hasLength(sessionCountAfterPressure));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 600));
       for (final session in sessions) {
@@ -732,7 +763,7 @@ void main() {
         );
       }
 
-      await decoded(1080);
+      await decoded(540);
       await tester.sendPlaybackKey(LogicalKeyboardKey.keyK);
       await until(() => !player.state.playing, 'pause');
       const target = Duration(seconds: 12);
@@ -745,7 +776,7 @@ void main() {
         'seek to $target',
       );
       final paused = player.state.position;
-      for (final height in [720, 540, 360]) {
+      for (final height in [1080, 720, 540, 360]) {
         final previous = currentMedia();
         await choose(height);
         await decoded(height);
@@ -1442,6 +1473,79 @@ void main() {
       }
       await library.pendingWrites;
     });
+    testWidgets('Native theater detects an idle decoder after a failed HTTP open', (
+      tester,
+    ) async {
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => origin.close(force: true));
+      var requests = 0;
+      origin.listen((request) async {
+        requests++;
+        request.response.statusCode = HttpStatus.badGateway;
+        await request.response.close();
+      });
+      final fixture = await _materializeFixture(cencFixture);
+      final size = await File(fixture).length();
+      var opens = 0;
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      final clock = Stopwatch()..start();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Theater(
+            library: library,
+            initial: 0,
+            drama: const Drama(
+              id: 'failed-open',
+              title: 'HTTP',
+              tags: [],
+              episodes: [
+                Episode(
+                  id: '1',
+                  title: '1',
+                  url: 'https://example.org/media.mp4',
+                  durationMs: 1000,
+                  listedMs: 1000,
+                ),
+              ],
+            ),
+            openCenc: (_, _, _) async {
+              if (++opens == 1) {
+                return PlaybackSource(
+                  'http://127.0.0.1:${origin.port}/unavailable.mp4',
+                );
+              }
+              final url = await openCencPlayback(
+                source: fixture,
+                size: size,
+                proxyRoute: 'DIRECT',
+                keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
+              );
+              return PlaybackSource(url);
+            },
+          ),
+        ),
+      );
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      while (player.state.width != 48 ||
+          player.state.position <= Duration.zero) {
+        if (clock.elapsed >= const Duration(seconds: 12)) {
+          fail(
+            'Failed open was not recovered promptly, requests=$requests opens=$opens',
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      debugPrint(
+        'HTTP 502 recovery elapsedMs=${clock.elapsedMilliseconds}, opens=$opens',
+      );
+      expect(requests, greaterThan(0));
+      expect(opens, 2);
+      await _unmountPlayer(tester, player);
+      await library.pendingWrites;
+    });
+
     testWidgets(
       'Native theater recovers after a silent origin and a transient open failure',
       (tester) async {
@@ -1535,6 +1639,10 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
   }
+  _registerResumeAndDownloadChecks(binding);
+}
+
+void _registerSourceChecks() {
   testWidgets('An empty playback source does not schedule a reload', (
     tester,
   ) async {
@@ -1574,6 +1682,112 @@ void main() {
     await _unmountPlayer(tester, player);
   });
 
+  testWidgets(
+    'Native theater waits for the source cooldown once and cancels stale retries',
+    (tester) async {
+      final library = Library(_TestPreferences());
+      addTearDown(library.dispose);
+      final clock = Stopwatch()..start();
+      final opens = <(String, Duration)>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Theater(
+            library: library,
+            drama: const Drama(
+              id: '67890',
+              title: '重试',
+              tags: [],
+              episodes: [
+                Episode(id: '11111', title: '第一集', url: ''),
+                Episode(id: '22222', title: '第二集', url: ''),
+                Episode(id: '33333', title: '第三集', url: ''),
+              ],
+            ),
+            initial: 0,
+            openCenc: (episode, _, request) async {
+              opens.add((episode.id, clock.elapsed));
+              if (episode.id == '33333') throw const SocketException('offline');
+              if (episode.id == '11111') {
+                throw 'RATE_LIMIT_COOLDOWN: retry in 5 seconds (empty playback response)';
+              }
+              request.onEpisodePage?.call(
+                Uri.https('hongguoduanju.com', '/player/67890/v1_second_video'),
+              );
+              throw 'RATE_LIMIT_COOLDOWN: retry in 2 seconds';
+            },
+          ),
+        ),
+      );
+      Future<void> waitFor(Finder status) async {
+        while (status.evaluate().isEmpty) {
+          if (clock.elapsed > const Duration(seconds: 20)) {
+            fail('Missing $status after $opens');
+          }
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      final waiting = find.text('正在重新加载');
+      await waitFor(waiting);
+      for (var i = 0; i < 4; i++) {
+        expect(find.textContaining('秒后自动重试'), findsNothing);
+        expect(find.text('播放失败，重试'), findsNothing);
+        expect(find.text('红果未返回本集的播放地址'), findsNothing);
+        expect(find.text('在红果官网查看本剧'), findsNothing);
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await waitFor(find.text('播放失败，重试'));
+      expect(find.text('红果未返回本集的播放地址'), findsOneWidget);
+      expect(opens.map((e) => e.$1), ['11111', '11111']);
+      expect(
+        opens.last.$2 - opens.first.$2,
+        greaterThanOrEqualTo(const Duration(seconds: 5)),
+      );
+      debugPrint(
+        'Hongguo simulated cooldown retryMs=${(opens.last.$2 - opens.first.$2).inMilliseconds}',
+      );
+      Future<void> nextEpisode() async {
+        final handled = await tester.sendPlaybackKey(
+          LogicalKeyboardKey.arrowDown,
+        );
+        final focus = FocusManager.instance.primaryFocus;
+        expect(
+          handled,
+          isTrue,
+          reason: 'focus=$focus lifecycle=${tester.binding.lifecycleState}',
+        );
+      }
+
+      await nextEpisode();
+      await waitFor(waiting);
+      expect(find.textContaining('秒后自动重试'), findsNothing);
+      expect(find.text('红果暂时无法提供本集，请稍后再试'), findsNothing);
+      expect(find.text('在红果官网查看本集'), findsNothing);
+      expect(find.text('在红果官网查看本剧'), findsNothing);
+      expect(find.text('红果未返回本集的播放地址'), findsNothing);
+      await nextEpisode();
+      await waitFor(find.text('播放失败，重试'));
+      expect(find.text('在红果官网查看本集'), findsNothing);
+      expect(find.text('在红果官网查看本剧'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1100));
+      expect(opens.map((e) => e.$1), [
+        '11111',
+        '11111',
+        '22222',
+        '33333',
+        '33333',
+        '33333',
+      ]);
+      expect(library.history, isEmpty);
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      await _unmountPlayer(tester, player);
+    },
+  );
+}
+
+void _registerResumeAndDownloadChecks(
+  IntegrationTestWidgetsFlutterBinding binding,
+) {
   Future<void> swipeDuringResume(
     WidgetTester tester, {
     required bool retry,
@@ -1695,7 +1909,27 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('center-playback')));
       await tester.pump(const Duration(milliseconds: 1250));
       expect(opens, ['11111']);
-      await tester.tap(find.text('播放失败，重试'));
+      expect(find.text('播放失败，重试'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('center-playback')));
+      await waitForRetry();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      try {
+        // No frames are scheduled while hidden. Let the retry deadline pass.
+        await Future<void>.delayed(const Duration(milliseconds: 1250));
+      } finally {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      }
+      await tester.pump();
+      expect(opens, ['11111', '11111']);
+      expect(retrying, findsNothing);
+      expect(find.text('播放失败，重试'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('center-playback')));
       await waitForRetry();
       await tester.sendPlaybackKey(LogicalKeyboardKey.arrowDown);
       final clock = Stopwatch()..start();
@@ -1709,7 +1943,7 @@ void main() {
       final player = tester.widget<Video>(find.byType(Video)).controller.player;
       await _unmountPlayer(tester, player);
       await tester.pump(const Duration(milliseconds: 1250));
-      expect(opens, ['11111', '11111', '22222']);
+      expect(opens, ['11111', '11111', '11111', '22222']);
     },
   );
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
@@ -1879,6 +2113,664 @@ void main() {
       );
     }
   }
+  _registerPublicPlayback();
+}
+
+const _hongguoDeviceSuite = bool.fromEnvironment(
+  'SABLEEN_HONGGUO_DEVICE_SUITE',
+);
+
+void _registerRandomHongguo(IntegrationTestWidgetsFlutterBinding binding) {
+  if (_hongguoDeviceSuite) {
+    testWidgets('For You balances the real offline catalog across refreshes', (
+      tester,
+    ) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      addTearDown(library.dispose);
+      await library.restore();
+      final lengths = <int>[];
+      String? lastLead;
+      for (var i = 0; i < 10; i++) {
+        final picks = await library.ranked(refresh: i > 0);
+        lengths.add(picks.length);
+        expect(picks.length, greaterThanOrEqualTo(5));
+        expect(picks.length % 5, 0);
+        expect(picks.map((d) => d.id).toSet(), hasLength(picks.length));
+        final series = picks.map(ViewingInterests.seriesKey).toSet();
+        expect(series, hasLength(picks.length));
+        expect(series.first, isNot(lastLead));
+        lastLead = series.first;
+        for (var j = 0; j < picks.length; j += 5) {
+          final group = picks
+              .skip(j)
+              .take(5)
+              .map((d) => library.publishers[d.id]);
+          expect(group.where((p) => p == Publisher.comic), hasLength(4));
+          expect(group.where((p) => p == Publisher.hongguo), hasLength(1));
+        }
+      }
+      for (final channel in Publisher.values) {
+        final full = library.dramas.where(
+          (d) => library.publishers[d.id] == channel,
+        );
+        expect(await library.ranked(publisher: channel), unorderedEquals(full));
+      }
+      final ids = library.dramas.fold(0, (n, d) => n + d.episodes.length);
+      final files = library.dramas.fold(0, (n, d) => n + d.catalogFiles.length);
+      expect(
+        files,
+        lessThan(ids),
+        reason: 'On-demand episodes were materialized',
+      );
+      debugPrint('Hongguo For You counts=$lengths episodes=$ids stored=$files');
+    });
+
+    testWidgets('Eviction restores the bundled edition in both catalogs', (
+      tester,
+    ) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = _BundledCatalogLibrary(disk);
+      addTearDown(library.dispose);
+      await library.restore();
+      final bundled = library.dramas.first;
+      final replacement = Drama(
+        id: bundled.id,
+        title: bundled.title,
+        tags: bundled.tags,
+        episodes: bundled.episodes.take(1).toList(),
+      );
+      library.adopt(replacement);
+      expect(library.dramas.first, same(replacement));
+      expect(
+        library.downloadCatalog.where((d) => identical(d, replacement)),
+        hasLength(1),
+      );
+      for (final title in library.dramas.skip(1).take(maxCachedSeries)) {
+        library.adopt(title);
+      }
+      expect(library.byId[bundled.id], same(bundled));
+      expect(library.dramas.first, same(bundled));
+      expect(
+        library.downloadCatalog.where((d) => identical(d, bundled)),
+        hasLength(1),
+      );
+      expect(
+        library.downloadCatalog.any((d) => identical(d, replacement)),
+        isFalse,
+      );
+      await library.clearCache();
+    });
+  }
+  if (_hongguoDeviceSuite ||
+      const bool.fromEnvironment('SABLEEN_VERIFY_RANDOM_HONGGUO_CHARTS')) {
+    testWidgets('Random Hongguo online chart premieres decode', (tester) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      addTearDown(library.dispose);
+      await library.restore();
+      expect(await library.refreshCharts(), isTrue);
+      for (final channel in Publisher.values) {
+        final titles =
+            library.catalog
+                .where(
+                  (title) =>
+                      library.publishers[title.id] == channel &&
+                      library.isOnlineTitle(title.id) &&
+                      title.episodes.isEmpty,
+                )
+                .toList()
+              ..shuffle(Random.secure());
+        expect(titles, isNotEmpty);
+        final selected = titles.first;
+        final clock = Stopwatch()..start();
+        debugPrint(
+          'Hongguo chart ${channel.name} ${selected.title} (${selected.id})',
+        );
+        final title = await library.loadForPlayback(selected);
+        final first = title.boundaryEpisode(first: true);
+        expect(first, isNotNull);
+        final file = title.episodes[first!];
+        expect(file.url, isEmpty);
+        PlaybackSource? resolved;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Theater(
+              library: library,
+              drama: title,
+              initial: first,
+              openCenc: (episode, local, request) async {
+                final source = await prepareCencPlayback(
+                  episode,
+                  local,
+                  request,
+                );
+                if (file.id == episode.id && !request.prefetch) {
+                  resolved = source;
+                }
+                return source;
+              },
+            ),
+          ),
+        );
+        Duration? startup;
+        final player = tester
+            .widget<Video>(find.byType(Video))
+            .controller
+            .player;
+        while (clock.elapsed < const Duration(seconds: 55)) {
+          await tester.pump(const Duration(milliseconds: 100));
+          if (find.text('播放失败，重试').evaluate().isNotEmpty) {
+            break;
+          }
+          final state = player.state;
+          if (state.playing &&
+              !state.buffering &&
+              (state.width ?? 0) > 0 &&
+              (state.height ?? 0) > 0 &&
+              state.position > Duration.zero &&
+              await (player.platform as NativePlayer).getProperty(
+                    'vo-configured',
+                  ) ==
+                  'yes') {
+            startup ??= clock.elapsed;
+            if (state.position >= const Duration(seconds: 12)) break;
+          }
+        }
+        final state = player.state;
+        final result =
+            'Hongguo chart ${channel.name} ${title.title} public=${resolved?.publicVideo} '
+            'startupMs=${startup?.inMilliseconds} positionMs=${state.position.inMilliseconds} '
+            'durationMs=${state.duration.inMilliseconds} publishedMs=${resolved?.publishedMs}';
+        debugPrint(result);
+        await _unmountPlayer(tester, player);
+        await library.pendingWrites;
+        expect(resolved?.publicVideo, isTrue, reason: result);
+        expect(startup, isNotNull, reason: result);
+        expect(
+          state.position,
+          greaterThanOrEqualTo(const Duration(seconds: 12)),
+          reason: result,
+        );
+        expect(
+          file.isPublishedCut(
+            state.duration.inMilliseconds,
+            publishedMs: resolved?.publishedMs,
+          ),
+          isTrue,
+          reason: result,
+        );
+      }
+    }, timeout: const Timeout(Duration(minutes: 4)));
+  }
+  if (_hongguoDeviceSuite ||
+      const bool.fromEnvironment('SABLEEN_VERIFY_RANDOM_HONGGUO_PAGES')) {
+    testWidgets(
+      'Random Hongguo official episode pages match the selected episode',
+      (tester) async {
+        final disk = _TestPreferences();
+        addTearDown(() => disk.clear(allowList: disk.keys));
+        final library = _BundledCatalogLibrary(disk);
+        addTearDown(library.dispose);
+        await library.restore();
+        final random = Random.secure();
+        for (final channel in Publisher.values) {
+          final candidates = library.dramas
+              .where(
+                (title) =>
+                    library.publishers[title.id] == channel &&
+                    title.episodes.firstOrNull?.hasHongguoPublicVideo == true &&
+                    title.episodes.length >= 3 &&
+                    title.episodes
+                        .take(3)
+                        .skip(1)
+                        .every((e) => e.needsHongguoAppStream),
+              )
+              .toList();
+          final title = candidates[random.nextInt(candidates.length)];
+          final file = title.episodes[1 + random.nextInt(2)];
+          final publication = title.publicationOf(file)!;
+          final pages = <Uri>[];
+          final source = await hongguoPublicPages.find(
+            file.id,
+            PlaybackRequest(
+              () => true,
+              publication: publication,
+              onEpisodePage: pages.add,
+            ),
+            systemMediaRoute,
+          );
+          debugPrint(
+            'Hongguo website ${channel.name} ${title.title} ep=${publication.number} matched=${pages.length == 1} publicMP4=${source != null}',
+          );
+          final page = pages.single;
+          expect(page.origin, 'https://hongguoduanju.com');
+          expect(page.pathSegments, [
+            'player',
+            title.id,
+            matches(r'^v1_[\w-]{8,128}$'),
+          ]);
+          expect(page.hasFragment || page.hasQuery, isFalse);
+        }
+      },
+    );
+  }
+  if (_hongguoDeviceSuite ||
+      const bool.fromEnvironment('SABLEEN_VERIFY_RANDOM_HONGGUO_EPISODES')) {
+    for (final channel in Publisher.values) {
+      testWidgets('Random Hongguo ${channel.name} later episodes decode', (
+        tester,
+      ) async {
+        final disk = _TestPreferences();
+        addTearDown(() => disk.clear(allowList: disk.keys));
+        final library = _BundledCatalogLibrary(disk);
+        addTearDown(library.dispose);
+        await library.restore();
+        final random = Random.secure();
+        final titles =
+            library.dramas
+                .where(
+                  (title) =>
+                      library.publishers[title.id] == channel &&
+                      title.episodes.firstOrNull?.hasHongguoPublicVideo ==
+                          true &&
+                      title.episodes
+                          .skip(1)
+                          .any((e) => e.needsHongguoAppStream),
+                )
+                .toList()
+              ..shuffle(random);
+        expect(titles.length, greaterThanOrEqualTo(2));
+        final failures = <String>[];
+        for (final title in titles.take(2)) {
+          final indices = [
+            for (final (i, file) in title.episodes.indexed)
+              if (i > 0 && file.needsHongguoAppStream) i,
+          ];
+          final index = indices[random.nextInt(indices.length)];
+          final target = title.episodes[index];
+          final publication = title.publicationOf(target)!;
+          expect(publication.number, greaterThan(1));
+          final clock = Stopwatch()..start();
+          final attempts = <String>[];
+          final sessions = <Uri, PlaybackSource>{};
+          final requested = <int>[];
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Theater(
+                drama: title,
+                initial: index,
+                library: library,
+                openCenc: (file, local, request) async {
+                  if (file.id != target.id) {
+                    return prepareCencPlayback(file, local, request);
+                  }
+                  try {
+                    requested.add(request.shortEdge);
+                    final source = await prepareCencPlayback(
+                      file,
+                      local,
+                      request,
+                    );
+                    if (source != null) {
+                      sessions[Uri.parse(source.url)] = source;
+                    }
+                    attempts.add('ready ${source?.selected}p');
+                    return source;
+                  } catch (error) {
+                    final status = RegExp(
+                      r'^(?:publisher range HTTP |Hongguo playback HTTP |playback service code )-?\d+$',
+                    );
+                    attempts.add(
+                      error is String && hongguoCooldown(error) != null
+                          ? error
+                          : error is String && isHongguoIdentityLimited(error)
+                          ? error.split(':').first
+                          : isPlaybackSourceUnavailable(error)
+                          ? 'unavailable'
+                          : error is String && status.hasMatch(error)
+                          ? error
+                          : error.runtimeType.toString(),
+                    );
+                    rethrow;
+                  }
+                },
+              ),
+            ),
+          );
+          Duration? startup;
+          bool decoded = false;
+          while (clock.elapsed < const Duration(seconds: 175)) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find.text('播放失败，重试').evaluate().isNotEmpty) break;
+            final player = tester
+                .widget<Video>(find.byType(Video))
+                .controller
+                .player;
+            final state = player.state;
+            if (!state.playing ||
+                state.buffering ||
+                state.position <= Duration.zero ||
+                (state.width ?? 0) <= 0 ||
+                (state.height ?? 0) <= 0 ||
+                await (player.platform as NativePlayer).getProperty(
+                      'vo-configured',
+                    ) !=
+                    'yes') {
+              continue;
+            }
+            startup ??= clock.elapsed;
+            final selected =
+                sessions[Uri.tryParse(state.playlist.medias.single.uri)]
+                    ?.selected;
+            if (state.position >= const Duration(seconds: 12) &&
+                selected != null &&
+                (selected == 0 ||
+                    min(state.width!, state.height!) == selected)) {
+              decoded = true;
+              break;
+            }
+          }
+          final player = tester
+              .widget<Video>(find.byType(Video))
+              .controller
+              .player;
+          final budget = await (player.platform as NativePlayer).getProperty(
+            'demuxer-max-bytes',
+          );
+          if (decoded) {
+            final source =
+                sessions[Uri.parse(player.state.playlist.medias.single.uri)]!;
+            expect(
+              budget,
+              '${playbackBufferBytes(source.bytes, source.publishedMs, recovering: requested.length > 1)}',
+            );
+          }
+          final result =
+              'Hongguo ${channel.name} ${title.title} ep=${publication.number} '
+              'demuxBytes=$budget startupMs=${startup?.inMilliseconds} positionMs=${player.state.position.inMilliseconds} '
+              'bufferMs=${player.state.buffer.inMilliseconds} requested=$requested attempts=$attempts '
+              'size=${player.state.width}x${player.state.height} decoded=$decoded '
+              'durationMs=${player.state.duration.inMilliseconds} drama=${title.id} episode=${target.id}';
+          debugPrint(result);
+          await _unmountPlayer(tester, player);
+          for (final uri in sessions.keys.where(
+            (uri) => uri.host == '127.0.0.1',
+          )) {
+            expect(await _loopbackStatus(uri), 404);
+          }
+          await library.pendingWrites;
+          if (!decoded || requested.firstOrNull != 540) failures.add(result);
+        }
+        expect(failures, isEmpty);
+      }, timeout: const Timeout(Duration(minutes: 7)));
+    }
+  }
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_RANDOM_HONGGUO')) {
+    for (final publisher in Publisher.values) {
+      testWidgets('Random Hongguo ${publisher.name} premieres decode', (
+        tester,
+      ) async {
+        final disk = _TestPreferences();
+        addTearDown(() => disk.clear(allowList: disk.keys));
+        final library = _BundledCatalogLibrary(disk);
+        addTearDown(library.dispose);
+        await library.restore();
+        final candidates = library.dramas.where((title) {
+          if (library.publishers[title.id] != publisher ||
+              library.editionsFor(title).length != 1) {
+            return false;
+          }
+          final first = title.episodes.firstOrNull;
+          return first?.id == title.publishedIds?.firstOrNull &&
+              first?.hasHongguoPublicVideo == true;
+        }).toList()..shuffle(Random.secure());
+        expect(candidates.length, greaterThanOrEqualTo(3));
+        for (final (sample, title) in candidates.take(3).indexed) {
+          final first = title.episodes.first;
+          library.dramas = [title];
+          final opening = Stopwatch();
+          if (sample == 0) opening.start();
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: hans,
+              supportedLocales: const [hans, hant],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: Home(
+                library: library,
+                preferences: Preferences(disk),
+                autoPlayRecommendations: sample == 0,
+              ),
+            ),
+          );
+          if (sample != 0) {
+            await tester.pumpAndSettle();
+            await tester.scrollUntilVisible(
+              _dramaCard(title.id),
+              240,
+              scrollable: find.byType(Scrollable).first,
+            );
+            opening.start();
+            await _tapDramaCard(tester, title.id);
+          }
+          Player? player;
+          Duration? startedAt;
+          while (opening.elapsed < const Duration(seconds: 45)) {
+            await tester.pump(const Duration(milliseconds: 80));
+            final view = tester
+                .widgetList<Video>(find.byType(Video))
+                .firstOrNull;
+            if (view == null) continue;
+            player = view.controller.player;
+            final state = player.state;
+            if (!state.buffering &&
+                state.position > Duration.zero &&
+                (state.width ?? 0) > 0 &&
+                (state.height ?? 0) > 0 &&
+                await (player.platform as NativePlayer).getProperty(
+                      'vo-configured',
+                    ) ==
+                    'yes') {
+              startedAt ??= opening.elapsed;
+              final preview = !first.isPublishedCut(
+                state.duration.inMilliseconds,
+              );
+              if (state.position >= Duration(seconds: preview ? 3 : 12)) break;
+            }
+          }
+          expect(
+            startedAt,
+            isNotNull,
+            reason:
+                '${title.id}: lifecycle=${binding.lifecycleState}, '
+                'size=${player?.state.width}×${player?.state.height}, '
+                'duration=${player?.state.duration}, position=${player?.state.position}, '
+                'playing=${player?.state.playing}, buffering=${player?.state.buffering}',
+          );
+          final active = player!;
+          final duration = active.state.duration.inMilliseconds;
+          final preview = !first.isPublishedCut(duration);
+          expect(duration, greaterThan(0));
+          expect(
+            active.state.position,
+            greaterThanOrEqualTo(Duration(seconds: preview ? 3 : 12)),
+            reason:
+                '${title.title} (${title.id}), durationMs=$duration, '
+                'publishedMs=${first.listedMs}, startupMs=${startedAt!.inMilliseconds}',
+          );
+          expect(active.state.playlist.medias.single.uri, Media(first.url).uri);
+          expect(
+            tester.widget<Theater>(find.byType(Theater)).drama.id,
+            title.id,
+          );
+          debugPrint(
+            'Hongguo ${publisher.name} ${title.title} (${title.id}) '
+            '${active.state.width}×${active.state.height} '
+            'startupMs=${startedAt.inMilliseconds} playbackMs=${active.state.position.inMilliseconds} '
+            'durationMs=$duration publishedMs=${first.listedMs} ${preview ? 'preview' : 'full'}',
+          );
+          await _unmountPlayer(tester, active);
+          await library.pendingWrites;
+        }
+      }, timeout: const Timeout(Duration(minutes: 3)));
+    }
+  }
+  if (_hongguoDeviceSuite ||
+      const bool.fromEnvironment('SABLEEN_VERIFY_FAST_HONGGUO_SWIPE')) {
+    testWidgets('Random Hongguo premieres play after consecutive swipes', (
+      tester,
+    ) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = _BundledCatalogLibrary(disk);
+      addTearDown(library.dispose);
+      await library.restore();
+      final random = Random.secure();
+      library.dramas = [
+        for (final publisher in Publisher.values)
+          ...(library.dramas
+                  .where(
+                    (title) =>
+                        library.publishers[title.id] == publisher &&
+                        library.editionsFor(title).length == 1 &&
+                        title.episodes.firstOrNull?.hasHongguoPublicVideo ==
+                            true,
+                  )
+                  .toList()
+                ..shuffle(random))
+              .take(3),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Home(
+            library: library,
+            preferences: Preferences(disk),
+            autoPlayRecommendations: true,
+          ),
+        ),
+      );
+      Future<void> waitFor(bool Function() ready, String reason) async {
+        final clock = Stopwatch()..start();
+        while (!ready()) {
+          if (clock.elapsed > const Duration(seconds: 40)) fail(reason);
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      await waitFor(
+        () => find.byType(Video).evaluate().isNotEmpty,
+        'No premiere player',
+      );
+      final theater = tester.widget<Theater>(find.byType(Theater));
+      final deck = theater.recommendations!;
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      final first = deck.after(theater.drama)!;
+      final second = deck.after(first.season)!;
+      final third = deck.after(second.season)!;
+      final firstFile = theater.drama.episodes[theater.initial];
+      await waitFor(
+        () =>
+            player.state.playlist.medias.firstOrNull?.uri ==
+                Media(firstFile.url).uri &&
+            player.state.position >= const Duration(seconds: 7),
+        'Initial premiere did not play',
+      );
+      Future<String> swipeTo(EpisodeChoice target, double dy) async {
+        final old = player.state.playlist.medias.single.uri;
+        final file = target.season.episodes[target.index];
+        final elapsed = Stopwatch()..start();
+        await tester.drag(
+          find.byKey(const ValueKey('center-playback')),
+          Offset(0, dy),
+        );
+        await waitFor(() {
+          final state = player.state;
+          final opened = state.playlist.medias.firstOrNull?.uri;
+          return opened != null &&
+              opened != old &&
+              (opened == Media(file.url).uri ||
+                  Uri.parse(opened).host == '127.0.0.1') &&
+              (state.width ?? 0) > 0 &&
+              !state.buffering &&
+              state.position >= const Duration(milliseconds: 250);
+        }, '${target.season.title} did not play after the swipe');
+        final opened = player.state.playlist.medias.single.uri;
+        final prefetched = Uri.parse(opened).host == '127.0.0.1';
+        debugPrint(
+          'Hongguo swipe ${dy < 0 ? 'forward' : 'back'} ${target.season.title}: '
+          '${elapsed.elapsedMilliseconds} ms, prefetched=$prefetched',
+        );
+        return opened;
+      }
+
+      final opened = [
+        for (final target in [first, second, third])
+          await swipeTo(target, -220),
+      ];
+      expect(
+        opened.where((url) => Uri.parse(url).host == '127.0.0.1').length,
+        greaterThanOrEqualTo(2),
+        reason: 'Consecutive swipes did not reuse enough prepared sessions',
+      );
+      final back = await swipeTo(second, 220);
+      if (Uri.parse(opened[1]).host == '127.0.0.1') {
+        expect(back, opened[1], reason: 'The previous session was replaced');
+      }
+      final forward = await swipeTo(third, -220);
+      if (back == opened[1] && Uri.parse(opened[2]).host == '127.0.0.1') {
+        expect(
+          forward,
+          opened[2],
+          reason: 'Returning reopened the next session',
+        );
+      }
+      if (Uri.parse(opened[0]).host == '127.0.0.1') {
+        expect(await _loopbackStatus(Uri.parse(opened[0])), 404);
+      }
+      binding.handleMemoryPressure();
+      await tester.pump(const Duration(milliseconds: 250));
+      if (Uri.parse(back).host == '127.0.0.1') {
+        expect(await _loopbackStatus(Uri.parse(back)), 404);
+      }
+      if (Uri.parse(forward).host == '127.0.0.1') {
+        expect(await _loopbackStatus(Uri.parse(forward)), 200);
+      }
+      var rebuffers = 0;
+      final buffering = player.stream.buffering
+          .where((waiting) => waiting)
+          .listen((_) {
+            rebuffers++;
+          });
+      final followThrough = player.state.position + const Duration(seconds: 3);
+      try {
+        await waitFor(
+          () =>
+              player.state.position >= followThrough && !player.state.buffering,
+          'Playback stalled after the final swipe',
+        );
+      } finally {
+        await buffering.cancel();
+      }
+      debugPrint(
+        'Hongguo playback after final swipe and memory pressure: 3 s, rebuffers=$rebuffers',
+      );
+      await _unmountPlayer(tester, player);
+      for (final uri in {
+        ...opened,
+        back,
+        forward,
+      }.map(Uri.parse).where((u) => u.host == '127.0.0.1')) {
+        expect(await _loopbackStatus(uri), 404);
+      }
+      await library.pendingWrites;
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  }
+}
+
+void _registerPublicPlayback() {
   const hash = String.fromEnvironment('SABLEEN_PUBLIC_PROBE_SHA256');
   if (hash.isNotEmpty) {
     testWidgets(

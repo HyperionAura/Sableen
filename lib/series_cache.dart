@@ -31,23 +31,31 @@ class CachedSeries {
   final int savedAt;
 }
 
-String encodeSeriesCache(Iterable<CachedSeries> series) {
+String encodeSeriesCache(
+  Iterable<CachedSeries> series, {
+  int maxEntries = maxCachedSeries,
+}) {
   final entries = series.toList(growable: false)
     ..sort((a, b) => b.savedAt.compareTo(a.savedAt));
+  // Let the encoder visit each episode lazily. Building an intermediate map
+  // for every episode at once duplicates the whole catalog on each write.
   return jsonEncode({
     'version': _version,
     'series': [
-      for (final entry in entries.take(maxCachedSeries))
+      for (final entry in entries.take(maxEntries))
         {
           'savedAt': entry.savedAt,
           'comic': entry.comic,
           'drama': _encodeDrama(entry.drama),
         },
     ],
-  });
+  }, toEncodable: (value) => _encodeEpisode(value as Episode));
 }
 
-List<CachedSeries> decodeSeriesCache(String source) {
+List<CachedSeries> decodeSeriesCache(
+  String source, {
+  int maxEntries = maxCachedSeries,
+}) {
   if (source.length > _maxEncodedLength) {
     throw const FormatException('Series cache is too large');
   }
@@ -59,7 +67,7 @@ List<CachedSeries> decodeSeriesCache(String source) {
     throw const FormatException('Unsupported series cache version');
   }
   final records = root['series'];
-  if (records is! List || records.length > maxCachedSeries) {
+  if (records is! List || records.length > maxEntries) {
     throw const FormatException('Invalid series cache entries');
   }
   final result = <CachedSeries>[];
@@ -100,7 +108,7 @@ Map<String, dynamic> _encodeDrama(Drama drama) => {
   'seasonNumber': drama.seasonNumber,
   'episodeCount': drama.episodeCount,
   'publishedIds': drama.publishedIds,
-  'episodes': [for (final episode in drama.episodes) _encodeEpisode(episode)],
+  'episodes': drama.episodes,
 };
 
 Map<String, dynamic> _encodeEpisode(Episode episode) => {

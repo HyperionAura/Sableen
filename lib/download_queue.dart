@@ -146,7 +146,7 @@ class DownloadQueue extends ChangeNotifier {
     final root = Directory('${(await directory()).path}/episodes');
     final byHash = {
       for (final drama in catalog)
-        for (final e in drama.episodes.expand((episode) => episode.files))
+        for (final e in drama.catalogFiles.expand((episode) => episode.files))
           if (e.sha256 != null) e.sha256!: (drama.title, e),
     };
     final found = <String>{};

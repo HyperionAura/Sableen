@@ -20,6 +20,41 @@ bool isHongguoIdentityLimited(Object error) {
       error.startsWith('BUSINESS_REJECTED 263176:');
 }
 
+enum HongguoBackoff { local, empty, rateLimited, retryAfter }
+
+/// Only the response that started the cooldown carries a cause. A local
+/// rejection during that interval carries just the rounded remaining delay.
+({Duration delay, HongguoBackoff cause})? hongguoBackoff(Object error) {
+  if (error is! String) return null;
+  final match = RegExp(
+    r'^RATE_LIMIT_COOLDOWN: retry in ([1-9]\d{0,8}) seconds(?: \((HTTP \d{3}|empty playback response)\))?$',
+  ).firstMatch(error);
+  if (match == null) return null;
+  return (
+    delay: Duration(seconds: int.parse(match[1]!)),
+    cause: switch (match[2]) {
+      'empty playback response' => HongguoBackoff.empty,
+      'HTTP 429' => HongguoBackoff.rateLimited,
+      null => HongguoBackoff.local,
+      _ => HongguoBackoff.retryAfter,
+    },
+  );
+}
+
+Duration? hongguoCooldown(Object error) => hongguoBackoff(error)?.delay;
+
+/// A foreground playback may rotate once after an empty-device response.
+/// Explicit HTTP cooldowns, access denials and local-only wait errors never
+/// justify registering a replacement installation.
+bool shouldRotateHongguoGuest(Object error) {
+  if (error is! String) return false;
+  final backoff = hongguoBackoff(error);
+  if (error.startsWith('RATE_LIMIT_COOLDOWN:')) {
+    return backoff?.cause == HongguoBackoff.empty;
+  }
+  return isHongguoIdentityLimited(error);
+}
+
 class HongguoSession {
   HongguoSession(this._store);
 

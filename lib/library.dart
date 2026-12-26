@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'discovery.dart';
+import 'hongguo_public.dart';
 import 'hongguo_search.dart';
 import 'hongguo_series.dart';
 import 'src/rust/api/discovery.dart';
@@ -15,6 +16,7 @@ import 'src/rust/api/theater.dart';
 import 'episode_media.dart';
 import 'playback_handoff.dart';
 import 'publisher_sources.dart';
+import 'recommendation_rank.dart';
 import 'related_titles.dart';
 import 'search.dart';
 import 'season_identity.dart';
@@ -35,11 +37,14 @@ class Library extends ChangeNotifier {
     this.disk, {
     Future<PublicSearch> Function(String query)? appSearch,
     this.seriesLoader = hydrateHongguoSeries,
-  }) : _appSearch = appSearch ?? searchHongguoApp;
+    DateTime Function()? clock,
+  }) : _appSearch = appSearch ?? searchHongguoApp,
+       _clock = clock ?? DateTime.now;
 
   final SharedPreferencesAsync disk;
   final Future<PublicSearch> Function(String query) _appSearch;
   final Future<Drama> Function(Drama) seriesLoader;
+  final DateTime Function() _clock;
   final _seriesRequests = <String, Future<Drama>>{};
   final _searchRequests = <String, Future<List<Drama>>>{};
   final _castRequests = <String, Future<List<PublicCastMember>>>{};
@@ -47,6 +52,8 @@ class Library extends ChangeNotifier {
   final _details = <String, PublicTitle>{};
   final _featured = <Publisher?, String>{};
   static const _historyKey = 'history.v1.builtin.public.v1';
+  static const _historyTitlesKey = 'history.titles.v1';
+  static const _historyLimit = 512;
   static const _favoritesKey = 'favorites.v1';
   final _favorites = ValueNotifier<Set<String>>(const {});
   ValueListenable<Set<String>> get favorites => _favorites;
@@ -57,17 +64,31 @@ class Library extends ChangeNotifier {
   Future<void> _favoriteWrites = Future.value();
   bool _favoritesUnreadable = false;
   final _random = Random();
-  late int _discoverySeed = _random.nextInt(0x7fffffff);
+  int? _discoveryDay;
+  int _refreshSeed = 0;
   static const _discoveryKey = 'discovery.public.v1';
+  static const _lastCacheClearKey = 'cache.lastClear.v1';
+  static const _lastStartupSeriesKey = 'recommendations.lastSeries.v1';
+  static const _recommendationSkipsKey = 'recommendations.skips.v1';
+  static const _maxRecommendationSkips = 128;
+  final _recommendationSkips = <String, int>{};
+  Future<void> _skipWrites = Future.value();
+  static const cacheLifetime = Duration(days: 7);
+  String? _lastStartupSeries;
+  Future<void> _startupWrites = Future.value();
+  int _cacheGeneration = 0;
+  Future<void>? _clearingCache;
+  Future<void> _cacheWrites = Future.value();
   final _online = <String, PublicTitle>{};
   Map<String, String> _descriptions = const {};
   Map<String, String> _bundledSynopses = const {};
   final _cast = <String, List<PublicCastMember>>{};
-  List<String> _popular = const [];
+  Map<String, int> _popular = const {};
   int? chartsUpdated;
   Future<bool>? _refreshingCharts;
   final _catalogChanges = ValueNotifier(0);
   Listenable get catalogChanges => _catalogChanges;
+  int get cacheGeneration => _cacheGeneration;
   bool isOnlineTitle(String id) =>
       _online.containsKey(id) && !posters.containsKey(id);
   String? descriptionFor(Drama drama) =>
@@ -106,6 +127,7 @@ class Library extends ChangeNotifier {
     final local = localDetailsFor(drama);
     if (_online.containsKey(id) && local.synopsis != null) return local;
 
+    final generation = _cacheGeneration;
     await _detailRequests.putIfAbsent(id, () async {
       try {
         final title = byId[id]?.title ?? drama.title;
@@ -114,12 +136,12 @@ class Library extends ChangeNotifier {
         final published = result.titles
             .where((title) => title.id == id)
             .firstOrNull;
-        if (published != null) {
+        if (published != null && generation == _cacheGeneration) {
           if (_details.length >= 64) _details.remove(_details.keys.first);
           _details[id] = published;
         }
       } finally {
-        _detailRequests.remove(id);
+        if (generation == _cacheGeneration) _detailRequests.remove(id);
       }
     });
     return localDetailsFor(drama);
@@ -129,16 +151,18 @@ class Library extends ChangeNotifier {
     final id = catalogId(drama.id);
     if (!RegExp(r'^\d{1,30}$').hasMatch(id)) return const [];
     if (_cast[id] case final saved?) return saved;
+    final generation = _cacheGeneration;
     return _castRequests.putIfAbsent(
       id,
-      () => _loadCast(id).whenComplete(() {
-        _castRequests.remove(id);
+      () => _loadCast(id, generation).whenComplete(() {
+        if (generation == _cacheGeneration) _castRequests.remove(id);
       }),
     );
   }
 
-  Future<List<PublicCastMember>> _loadCast(String id) async {
+  Future<List<PublicCastMember>> _loadCast(String id, int generation) async {
     final credits = await loadPublicCast(id);
+    if (generation != _cacheGeneration) return credits;
     if (_cast.length >= 32 && !_cast.containsKey(id)) {
       _cast.remove(_cast.keys.first);
     }
@@ -147,10 +171,10 @@ class Library extends ChangeNotifier {
 
   List<Drama> get catalog => [
     ...dramas,
-    for (final id in _popular)
+    for (final id in _popular.keys)
       if (isOnlineTitle(id)) ?byId[id],
     for (final id in favorites.value)
-      if (!posters.containsKey(id) && !_popular.contains(id)) ?byId[id],
+      if (!posters.containsKey(id) && !_popular.containsKey(id)) ?byId[id],
   ];
   List<Drama> dramas = const [];
   List<Drama> downloadCatalog = const [];
@@ -169,15 +193,23 @@ class Library extends ChangeNotifier {
     }
     return Map<String, Progress>.unmodifiable(result);
   }();
-  Map<String, Drama> byId = const {};
+  Map<String, Drama> _byId = const {};
+  Map<String, Drama> get byId => _byId;
+  set byId(Map<String, Drama> titles) {
+    _seasonLists.clear();
+    _byId = titles;
+  }
+
   Map<String, Publisher> publishers = const {};
   Map<String, String> posters = const {};
   Map<String, String> _catalogIds = const {};
   Map<String, List<Drama>> _editions = const {};
   final _hydrated = <String, Drama>{};
   final _hydratedAt = <String, int>{};
-  Future<void> _seriesWrites = Future.value();
-  Map<String, Drama>? _seasonCatalog;
+  Map<String, Drama> _bundledTitles = const {};
+  List<Drama> _bundledDownloads = const [];
+  Future<void> _historyTitleWrites = Future.value();
+  String? _savedHistoryTitles;
   final _seasonLists = <String, List<Drama>>{};
   bool _seriesWriteQueued = false;
   final _searchCache = <String, ({int at, List<String> ids})>{};
@@ -201,17 +233,38 @@ class Library extends ChangeNotifier {
     return age < 0 || age >= const Duration(hours: 12).inSeconds;
   }
 
-  Future<Drama> loadSeries(Drama drama) => _seriesRequests.putIfAbsent(
-    drama.id,
-    () => _loadSeries(drama).whenComplete(() {
-      _seriesRequests.remove(drama.id);
-    }),
-  );
+  Future<Drama> loadSeries(Drama drama) {
+    final generation = _cacheGeneration;
+    return _seriesRequests.putIfAbsent(drama.id, () async {
+      try {
+        final loaded = await Future.sync(() => seriesLoader(drama));
+        if (generation == _cacheGeneration) adopt(loaded);
+        return loaded;
+      } finally {
+        if (generation == _cacheGeneration) _seriesRequests.remove(drama.id);
+      }
+    });
+  }
 
-  Future<Drama> _loadSeries(Drama drama) async {
-    final loaded = await seriesLoader(drama);
-    adopt(loaded);
-    return loaded;
+  Future<Drama> loadForPlayback(Drama drama, {String? selectedId}) async {
+    final generation = _cacheGeneration;
+    try {
+      return await loadSeries(drama);
+    } catch (_) {
+      if (generation != _cacheGeneration ||
+          !canLoadEpisodes(drama) ||
+          drama.episodes.isNotEmpty) {
+        rethrow;
+      }
+      final prior = latest(drama.id);
+      if (selectedId == null && prior?.completed == true) rethrow;
+      final premiere = await loadPublicPremiere(
+        drama,
+        resumeId: selectedId ?? prior?.episode,
+      );
+      if (premiere == null) rethrow;
+      return premiere;
+    }
   }
 
   Future<EpisodeChoice?> resolveHandoff(PlaybackHandoff handoff) async {
@@ -222,6 +275,7 @@ class Library extends ChangeNotifier {
       if (index == null) return null;
       final file = title.episodes[index];
       final duration = file.durationMs;
+      if (file.hasHongguoPublicVideo) return index;
       if (file.needsHongguoAppStream) {
         final listed = file.listedMs;
         if (file.isPreview &&
@@ -262,7 +316,8 @@ class Library extends ChangeNotifier {
           .toList(growable: false) ??
       [drama];
   Drama guestEdition(Drama drama) {
-    if (drama.fullEpisodes.isNotEmpty ||
+    if (drama.coverage.full > 0 ||
+        drama.coverage.demand > 0 ||
         drama.episodes.any((e) => e.playsHongguoApp)) {
       return drama;
     }
@@ -287,16 +342,18 @@ class Library extends ChangeNotifier {
       final items = [for (final id in cached.ids) ?byId[id]];
       if (items.length == cached.ids.length) return items;
     }
+    final generation = _cacheGeneration;
     return _searchRequests.putIfAbsent(
       query,
-      () => _search(query).whenComplete(() {
-        _searchRequests.remove(query);
+      () => _search(query, generation).whenComplete(() {
+        if (generation == _cacheGeneration) _searchRequests.remove(query);
       }),
     );
   }
 
-  Future<List<Drama>> _search(String query) async {
+  Future<List<Drama>> _search(String query, int generation) async {
     final titles = await _remoteSearch(query);
+    if (generation != _cacheGeneration) return localSearch(query);
     if (titles.isNotEmpty) {
       _addOnlineTitles(titles);
       _catalogChanges.value++;
@@ -368,35 +425,33 @@ class Library extends ChangeNotifier {
   /// episode list is cached so playback still works after a cold start.
   void adopt(Drama drama) {
     _hydrated[drama.id] = drama;
+    _hydratedAt.remove(drama.id);
     _hydratedAt[drama.id] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    byId = {...byId, drama.id: drama};
+    final current = {...byId, drama.id: drama};
     if (_hydrated.length > maxCachedSeries) {
       final oldest = _hydratedAt.keys
           .where((id) => id != drama.id)
           .reduce((a, b) => _hydratedAt[a]! <= _hydratedAt[b]! ? a : b);
       final evicted = _hydrated.remove(oldest)!;
       _hydratedAt.remove(oldest);
-      if (!posters.containsKey(oldest)) {
-        // Retain title-level history signals without pinning its episode list.
-        byId[oldest] = Drama(
-          id: oldest,
-          title: evicted.title,
-          tags: evicted.tags,
-          cover: evicted.cover,
-          seriesGroup: evicted.seriesGroup,
-          seasonNumber: evicted.seasonNumber,
-          episodeCount: evicted.episodeCount,
-          episodes: const [],
-        );
-      }
+      current[oldest] =
+          _bundledTitles[oldest] ??
+          _titleMetadata(evicted, episodeId: latestByDrama[oldest]?.episode);
     }
-    dramas = [for (final item in dramas) item.id == drama.id ? drama : item];
-    downloadCatalog = [
-      for (final item in downloadCatalog) item.id == drama.id ? drama : item,
-    ];
+    _replaceSeries(current);
     unawaited(_persistHydrated());
     _catalogChanges.value++;
     notifyListeners();
+  }
+
+  // Replace only the catalog edition. A previous downloadable cut can share
+  // its ID and must keep its own file metadata. Drop evicted lists everywhere.
+  void _replaceSeries(Map<String, Drama> current) {
+    Drama update(Drama item) =>
+        identical(item, byId[item.id]) ? current[item.id] ?? item : item;
+    dramas = dramas.map(update).toList(growable: false);
+    downloadCatalog = downloadCatalog.map(update).toList(growable: false);
+    byId = current;
   }
 
   bool historyDamaged = false;
@@ -408,7 +463,10 @@ class Library extends ChangeNotifier {
   Future<Map<String, String>> _loadBundledSynopses() async {
     try {
       final file = jsonDecode(
-        await rootBundle.loadString('assets/publishers/hongguo-synopses.json'),
+        await rootBundle.loadString(
+          'assets/publishers/hongguo-synopses.json',
+          cache: false,
+        ),
       ) as Map<String, dynamic>;
       if (file['version'] == 1) {
         return Map<String, String>.from(file['synopses'] as Map);
@@ -420,10 +478,10 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> restore() async {
-    await _seriesWrites;
+    await _cacheWrites;
     _online.clear();
     _descriptions = const {};
-    _popular = const [];
+    _popular = const {};
     _hydrated.clear();
     _hydratedAt.clear();
     chartsUpdated = null;
@@ -441,7 +499,7 @@ class Library extends ChangeNotifier {
       kIsWeb
           ? Future.value(const <Drama>[])
           : loadCatalog('assets/publishers/flickreels.json'),
-      rootBundle.loadString('assets/renditions/index.json'),
+      rootBundle.loadString('assets/renditions/index.json', cache: false),
       _loadBundledSynopses(),
       Future.wait([
         for (final category in Publisher.values)
@@ -502,6 +560,8 @@ class Library extends ChangeNotifier {
     }
     _catalogIds = catalogIds;
     _editions = editions;
+    _bundledTitles = Map.unmodifiable(titles);
+    _bundledDownloads = [...previousCuts, ...titles.values];
     byId = titles;
     dramas = [
       for (var rank = 0; catalogs.any((items) => rank < items.length); rank++)
@@ -509,7 +569,7 @@ class Library extends ChangeNotifier {
           if (rank < items.length) items[rank],
     ];
     publishers = origins;
-    downloadCatalog = [...previousCuts, ...titles.values];
+    downloadCatalog = List.of(_bundledDownloads);
     posters = covers;
     await Future.wait([restoreFavorites(), _restoreSearches()]);
     await _restoreCharts();
@@ -523,16 +583,17 @@ class Library extends ChangeNotifier {
       final stored = encoded == null
           ? const <Progress>[]
           : await unpackHistory(bytes: base64Decode(encoded));
-      // Use the merged catalog: an online or hydrated title is not part of the
-      // bundle-only `titles` map, but its progress is still valid.
-      history = stored
-          .where(
-            (p) => byId[p.drama]?.publishedIds?.contains(p.episode) == true,
-          )
-          .toList();
+      history = stored;
       historyDamaged = false;
     } catch (_) {
       historyDamaged = true;
+    }
+    await _restoreHistoryTitles();
+    await _restoreRecommendationSkips();
+    try {
+      _lastStartupSeries = await disk.getString(_lastStartupSeriesKey);
+    } catch (_) {
+      // The next draw can still use the restored viewing history.
     }
   }
 
@@ -597,15 +658,24 @@ class Library extends ChangeNotifier {
     if (titles.isNotEmpty) _addOnlineTitles(titles);
   }
 
-  Future<bool> refreshCharts() => _refreshingCharts ??= _fetchCharts()
-      .whenComplete(() => _refreshingCharts = null);
+  Future<bool> refreshCharts() {
+    final generation = _cacheGeneration;
+    return _refreshingCharts ??= _fetchCharts(generation).whenComplete(() {
+      if (generation == _cacheGeneration) _refreshingCharts = null;
+    });
+  }
 
-  Future<bool> _fetchCharts() async {
+  Future<bool> _fetchCharts(int generation) async {
     try {
       final payload = await loadPublicCharts();
       final charts = await decodePublicCharts(json: payload);
+      if (generation != _cacheGeneration) return false;
       _applyCharts(charts);
-      await disk.setString(_discoveryKey, payload).catchError((Object _) {});
+      await _writeCache(() async {
+        if (generation == _cacheGeneration) {
+          await disk.setString(_discoveryKey, payload);
+        }
+      }).catchError((Object _) {});
       return true;
     } catch (_) {
       return false;
@@ -618,9 +688,9 @@ class Library extends ChangeNotifier {
     _descriptions = {
       for (final title in charts.titles) title.id: ?title.description,
     };
-    _popular = charts.titles.map((title) => title.id).toList();
+    _popular = {for (final (i, title) in charts.titles.indexed) title.id: i};
     final retained = {
-      ..._popular,
+      ..._popular.keys,
       ...favorites.value,
       for (final entry in history) entry.drama,
     };
@@ -644,7 +714,7 @@ class Library extends ChangeNotifier {
     for (final title in titles) {
       if (posters.containsKey(title.id)) continue;
       if (!fromChart &&
-          _popular.contains(title.id) &&
+          _popular.containsKey(title.id) &&
           _online.containsKey(title.id)) {
         continue;
       }
@@ -670,7 +740,7 @@ class Library extends ChangeNotifier {
     const searchLimit = 384;
     if (!fromChart && _online.length > searchLimit) {
       final retained = {
-        ..._popular,
+        ..._popular.keys,
         ...favorites.value,
         ..._hydrated.keys,
         ..._seriesRequests.keys,
@@ -706,7 +776,7 @@ class Library extends ChangeNotifier {
         // preview sources in that case and overlay the cached episode list
         // when the anonymous app supplied one.
         final existingMedia = {
-          for (final episode in listed?.episodes ?? const <Episode>[])
+          for (final episode in listed?.catalogFiles ?? const <Episode>[])
             if (episode.isFullLength ||
                 episode.isPreview ||
                 episode.playsHongguoApp)
@@ -746,15 +816,8 @@ class Library extends ChangeNotifier {
           drama.id,
           () => entry.comic ? Publisher.comic : Publisher.hongguo,
         );
-        dramas = [
-          for (final item in dramas) item.id == drama.id ? drama : item,
-        ];
-        downloadCatalog = [
-          for (final item in downloadCatalog)
-            item.id == drama.id ? drama : item,
-        ];
       }
-      byId = current;
+      _replaceSeries(current);
       publishers = origins;
       notifyListeners();
     } catch (_) {
@@ -763,26 +826,159 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _persistHydrated() {
-    if (_seriesWriteQueued) return _seriesWrites;
+    if (_seriesWriteQueued) return _cacheWrites;
     _seriesWriteQueued = true;
-    _seriesWrites = _seriesWrites.then((_) async {
+    final generation = _cacheGeneration;
+    return _writeCache(() async {
+      if (generation != _cacheGeneration) return;
       _seriesWriteQueued = false;
-      try {
-        final snapshot = [
-          for (final entry in _hydrated.entries)
-            CachedSeries(
-              drama: entry.value,
-              savedAt: _hydratedAt[entry.key] ?? 0,
-              comic: publishers[entry.key] == Publisher.comic,
-            ),
-        ];
-        await disk.setString(seriesCacheKey, encodeSeriesCache(snapshot));
-      } catch (_) {
-        // In-memory playback remains available if persistence fails.
-      }
-    });
-    return _seriesWrites;
+      final snapshot = [
+        for (final entry in _hydrated.entries)
+          CachedSeries(
+            drama: entry.value,
+            savedAt: _hydratedAt[entry.key] ?? 0,
+            comic: publishers[entry.key] == Publisher.comic,
+          ),
+      ];
+      await disk.setString(seriesCacheKey, encodeSeriesCache(snapshot));
+    }).catchError((Object _) {});
   }
+
+  Future<void> _writeCache(Future<void> Function() write) {
+    final operation = _cacheWrites.then((_) => write());
+    _cacheWrites = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  Future<bool> clearExpiredCache({DateTime? now}) async {
+    final generation = _cacheGeneration;
+    final checkedAt = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final saved = await disk.getString(_lastCacheClearKey);
+    if (generation != _cacheGeneration) return false;
+    final last = int.tryParse(saved ?? '');
+    if (saved == null) {
+      await _writeCache(() async {
+        if (generation == _cacheGeneration &&
+            await disk.getString(_lastCacheClearKey) == null) {
+          await disk.setString(_lastCacheClearKey, '$checkedAt');
+        }
+      });
+    } else if (last == null ||
+        last < 0 ||
+        last > checkedAt ||
+        checkedAt - last >= cacheLifetime.inMilliseconds) {
+      await clearCache(now: now);
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> clearCache({DateTime? now}) =>
+      _clearingCache ??= Future<void>.microtask(
+        () => _clearCache(now ?? DateTime.now()),
+      ).whenComplete(() => _clearingCache = null);
+
+  Future<void> _clearCache(DateTime now) async {
+    // Requests already in flight may finish for their caller, but may not
+    // repopulate this cache or remove a newer request for the same title.
+    _cacheGeneration++;
+    _seriesWriteQueued = false;
+    _refreshingCharts = null;
+    _seriesRequests.clear();
+    _searchRequests.clear();
+    _castRequests.clear();
+    _detailRequests.clear();
+    final savedTitles = _persistHistoryTitles();
+    final removal = _writeCache(() async {
+      await savedTitles;
+      await Future.wait([
+        disk.remove(seriesCacheKey),
+        disk.remove(_discoveryKey),
+      ]);
+      await disk.setString(_lastCacheClearKey, '${now.millisecondsSinceEpoch}');
+    });
+    final retained = {...favorites.value, ...latestByDrama.keys};
+    final kept = {
+      for (final id in retained)
+        if (byId[id] case final drama? when !_bundledTitles.containsKey(id))
+          id: _titleMetadata(drama, episodeId: latestByDrama[id]?.episode),
+    };
+    if (_bundledTitles.isNotEmpty) {
+      byId = {..._bundledTitles, ...kept};
+      publishers = {for (final id in byId.keys) id: ?publishers[id]};
+      dramas = [for (final drama in dramas) _bundledTitles[drama.id]!];
+      downloadCatalog = List.of(_bundledDownloads);
+    }
+    _online.removeWhere((id, _) => !favorites.value.contains(id));
+    _hydrated.clear();
+    _hydratedAt.clear();
+    _descriptions = const {};
+    _popular = const {};
+    _featured.clear();
+    chartsUpdated = null;
+    trimMemory();
+    _catalogChanges.value++;
+    notifyListeners();
+    await removal;
+  }
+
+  static Drama _titleMetadata(Drama drama, {String? episodeId}) => Drama(
+    id: drama.id,
+    title: drama.title,
+    tags: drama.tags,
+    cover: drama.cover,
+    seriesGroup: drama.seriesGroup,
+    seasonNumber: drama.seasonNumber,
+    episodeCount: drama.episodeCount,
+    publishedIds: episodeId == null ? const [] : [episodeId],
+    episodes: const [],
+  );
+
+  Future<void> _restoreHistoryTitles() async {
+    try {
+      final stored = await disk.getString(_historyTitlesKey);
+      if (stored == null) return;
+      final metadata = decodeSeriesCache(stored, maxEntries: _historyLimit);
+      _savedHistoryTitles = stored;
+      for (final entry in metadata) {
+        final id = entry.drama.id;
+        if (!latestByDrama.containsKey(id) || byId.containsKey(id)) continue;
+        byId[id] = _titleMetadata(
+          entry.drama,
+          episodeId: latestByDrama[id]?.episode,
+        );
+        publishers[id] = entry.comic ? Publisher.comic : Publisher.hongguo;
+      }
+    } catch (_) {
+      // The viewing log is readable independently of its optional title data.
+    }
+  }
+
+  Future<void> _persistHistoryTitles() {
+    final snapshot = encodeSeriesCache([
+      for (final progress in latestByDrama.values)
+        if (byId[progress.drama] case final title?
+            when !_bundledTitles.containsKey(progress.drama))
+          CachedSeries(
+            drama: _titleMetadata(title, episodeId: progress.episode),
+            savedAt: progress.updated,
+            comic: publishers[title.id] == Publisher.comic,
+          ),
+    ], maxEntries: _historyLimit);
+    final operation = _historyTitleWrites.then((_) async {
+      if (snapshot == _savedHistoryTitles) return;
+      if (snapshot == _emptyHistoryTitles) {
+        await disk.remove(_historyTitlesKey);
+      } else {
+        await disk.setString(_historyTitlesKey, snapshot);
+      }
+      _savedHistoryTitles = snapshot;
+    });
+    _historyTitleWrites = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  static final _emptyHistoryTitles = encodeSeriesCache(const []);
 
   Future<void> _readFavorites() async {
     final saved = await disk.getString(_favoritesKey);
@@ -836,21 +1032,9 @@ class Library extends ChangeNotifier {
       ? latestByDrama[id]
       : history.where((p) => p.drama == id && p.episode == episode).firstOrNull;
 
-  Progress? latestPlayable(Drama drama) => history
-      .where(
-        (p) =>
-            p.drama == drama.id &&
-            drama.episodes.any(
-              (e) => e.id == p.episode && (e.isFullLength || e.playsHongguoApp),
-            ),
-      )
-      .firstOrNull;
+  Progress? latestPlayable(Drama drama) => drama.latestPlayable(history);
 
   List<Drama> seasonsFor(Drama drama) {
-    if (!identical(_seasonCatalog, byId)) {
-      _seasonCatalog = byId;
-      _seasonLists.clear();
-    }
     if (_seasonLists.length >= _maxSeasonLists &&
         !_seasonLists.containsKey(drama.id)) {
       _seasonLists.remove(_seasonLists.keys.first);
@@ -928,7 +1112,7 @@ class Library extends ChangeNotifier {
     while (true) {
       final last = latestPlayable(drama);
       if (last == null || !last.completed) return drama;
-      final index = drama.episodes.indexWhere((e) => e.id == last.episode);
+      final index = drama.episodeIndex(last.episode);
       if (!drama.endsSeasonAt(index) ||
           drama.episodes[index].replacesShorterCut(last)) {
         return drama;
@@ -943,87 +1127,98 @@ class Library extends ChangeNotifier {
     }
   }
 
-  StartupRecommendations startupRecommendations() => StartupRecommendations(
-    catalog: catalog,
-    editions: editionsFor,
-    isComic: (title) => publishers[title.id] == Publisher.comic,
-    titleById: (id) => byId[catalogId(id)],
-    history: history,
-    favorites: favorites.value,
-    popular: _popular,
-    now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-  );
+  StartupRecommendations startupRecommendations() {
+    final recommendations = StartupRecommendations(
+      catalog: catalog,
+      editions: editionsFor,
+      isComic: (title) => publishers[title.id] == Publisher.comic,
+      titleById: (id) => byId[catalogId(id)],
+      history: history,
+      favorites: favorites.value,
+      popular: _popular.keys,
+      now: _clock().millisecondsSinceEpoch ~/ 1000,
+      random: _random,
+      previousSeries: _lastStartupSeries,
+      skips: _recommendationSkips,
+    );
+    if (recommendations.first case final choice?) {
+      final series = ViewingInterests.seriesKey(
+        byId[catalogId(choice.season.id)] ?? choice.season,
+      );
+      _lastStartupSeries = series;
+      _startupWrites = _startupWrites
+          .then((_) => disk.setString(_lastStartupSeriesKey, series))
+          .catchError((Object _) {});
+    }
+    return recommendations;
+  }
 
   Future<List<Drama>> ranked({
     Publisher? publisher,
     bool refresh = false,
   }) async {
-    if (refresh) _discoverySeed = _random.nextInt(0x7fffffff);
-    final candidates = catalog
-        .where((d) => publisher == null || publishers[d.id] == publisher)
-        .toList();
-    final ordered = await _rank(
-      candidates,
+    final now = _clock();
+    final day = recommendationDay(now);
+    if (day != _discoveryDay) {
+      _discoveryDay = day;
+      _refreshSeed = 0;
+      _featured.clear();
+    }
+    if (refresh) _refreshSeed = _random.nextInt(0x7fffffff);
+    final titles = catalog;
+    final ordered = _rank(
+      publisher == null
+          ? titles
+          : titles.where((d) => publishers[d.id] == publisher).toList(),
+      mixChannels: publisher == null,
       previousLead: refresh ? _featured[publisher] : null,
+      now: now,
     );
     if (ordered.isNotEmpty) _featured[publisher] = ordered.first.id;
     return ordered;
   }
 
-  Future<List<Drama>> _rank(
+  List<Drama> _rank(
     List<Drama> candidates, {
+    bool mixChannels = false,
     String? previousLead,
-  }) async {
+    DateTime? now,
+  }) {
     if (candidates.length < 2) return candidates;
+    final time = now ?? _clock();
+    final seed = (recommendationDay(time) * 104729 ^ _refreshSeed) & 0x7fffffff;
     final interests = ViewingInterests(
       candidates: candidates,
       titleById: (id) => byId[catalogId(id)],
       history: history,
       favorites: favorites.value,
-      now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      now: time.millisecondsSinceEpoch ~/ 1000,
+      skips: _recommendationSkips,
     );
-    final ids = await discoverTitles(
-      candidates: [
-        for (final drama in candidates) Candidate(id: drama.id, tags: const []),
-      ],
-      popular: _popular,
-      seed: _discoverySeed,
-      entries: const [],
-      now: 0,
+    final previous = byId[previousLead];
+    final ordered = rankRecommendations<Drama>(
+      candidates.map((title) {
+        final available = title.coverage.hasMedia;
+        final rank = _popular[title.id];
+        return (
+          title: title,
+          item: title,
+          tier: kIsWeb && !available ? 0 : 1,
+          prior:
+              (available ? .25 : 0) +
+              (rank == null ? 0 : .55 / (1 + rank / 12)),
+        );
+      }),
+      interests,
+      Random(seed),
+      mixComics: mixChannels
+          ? (d) => publishers[d.id] == Publisher.comic
+          : null,
+      previousSeries: previous == null
+          ? null
+          : ViewingInterests.seriesKey(previous),
     );
-    final fallback = {for (final (index, id) in ids.indexed) id: index};
-    final ordered =
-        [
-          for (final (index, title) in candidates.indexed)
-            (
-              title: title,
-              unavailable:
-                  kIsWeb &&
-                  !title.episodes.any(
-                    (episode) =>
-                        episode.url.isNotEmpty &&
-                        (episode.isFullLength || episode.isPreview),
-                  ),
-              affinity: interests.affinity(title),
-              seen: interests.recentlySeen(title) ? 1 : 0,
-              order: fallback[title.id] ?? ids.length + index,
-            ),
-        ]..sort((a, b) {
-          if (a.unavailable != b.unavailable) return a.unavailable ? 1 : -1;
-          final seen = a.seen.compareTo(b.seen);
-          if (seen != 0) return seen;
-          final affinity = b.affinity.compareTo(a.affinity);
-          return affinity != 0 ? affinity : a.order.compareTo(b.order);
-        });
-    final lead = ordered.first;
-    if (lead.title.id == previousLead &&
-        ordered[1].unavailable == lead.unavailable &&
-        ordered[1].seen == lead.seen &&
-        ordered[1].affinity == lead.affinity) {
-      ordered[0] = ordered[1];
-      ordered[1] = lead;
-    }
-    return [for (final item in ordered) item.title];
+    return [for (final item in ordered) item.item];
   }
 
   Future<Drama?> nextDrama(
@@ -1064,7 +1259,7 @@ class Library extends ChangeNotifier {
         pool[key] = d;
       }
     }
-    final ranked = await _rank(pool.values.toList());
+    final ranked = _rank(pool.values.toList());
     final order = {for (final (i, d) in ranked.indexed) d.id: i};
     final recent = {
       for (final (i, id) in playedInSession.indexed)
@@ -1101,6 +1296,7 @@ class Library extends ChangeNotifier {
       try {
         final data = await packHistory(entries: history);
         await disk.setString(_historyKey, base64Encode(data));
+        await _persistHistoryTitles();
         if (writeFailed) {
           writeFailed = false;
           notifyListeners();
@@ -1113,13 +1309,68 @@ class Library extends ChangeNotifier {
     return _writes;
   }
 
+  Future<void> _restoreRecommendationSkips() async {
+    await _skipWrites;
+    _recommendationSkips.clear();
+    try {
+      final stored = await disk.getString(_recommendationSkipsKey);
+      if (stored == null || stored.length > 24 << 10) return;
+      final items = jsonDecode(stored);
+      if (items is! Map<String, dynamic> ||
+          items.length > _maxRecommendationSkips) {
+        return;
+      }
+      final now = _clock().millisecondsSinceEpoch ~/ 1000;
+      for (final MapEntry(:key, :value) in items.entries) {
+        if (key.isNotEmpty &&
+            key.length <= 128 &&
+            value is int &&
+            value > now - ViewingInterests.skipRetention.inSeconds &&
+            value <= now) {
+          _recommendationSkips[key] = value;
+        }
+      }
+    } catch (_) {
+      // Viewing history and favorites can still drive recommendations.
+    }
+  }
+
+  Future<void> recordRecommendationSkip(Drama drama) async {
+    if (historyDamaged) return;
+    final id = catalogId(drama.id);
+    if (id.isEmpty || id.length > 128) return;
+    final now = _clock().millisecondsSinceEpoch ~/ 1000;
+    _recommendationSkips.removeWhere(
+      (key, at) =>
+          key == id ||
+          at <= now - ViewingInterests.skipRetention.inSeconds ||
+          at > now,
+    );
+    _recommendationSkips[id] = now;
+    if (_recommendationSkips.length > _maxRecommendationSkips) {
+      _recommendationSkips.remove(_recommendationSkips.keys.first);
+    }
+    await _persistRecommendationSkips();
+  }
+
+  Future<void> _persistRecommendationSkips() {
+    final payload = jsonEncode(_recommendationSkips);
+    return _skipWrites = _skipWrites
+        .then((_) => disk.setString(_recommendationSkipsKey, payload))
+        .catchError((Object _) {});
+  }
+
   void record(Progress entry) {
     if (historyDamaged) return;
+    if (entry.watchedMs >= min(10000, entry.durationMs * .6) &&
+        _recommendationSkips.remove(catalogId(entry.drama)) != null) {
+      unawaited(_persistRecommendationSkips());
+    }
     history = [
       entry,
       ...history
           .where((p) => p.drama != entry.drama || p.episode != entry.episode)
-          .take(511),
+          .take(_historyLimit - 1),
     ];
     scheduleMicrotask(notifyListeners);
     unawaited(_persist());
@@ -1128,16 +1379,21 @@ class Library extends ChangeNotifier {
   Future<void> clearHistory() async {
     history = [];
     historyDamaged = false;
+    final hadSkips = _recommendationSkips.isNotEmpty;
+    _recommendationSkips.clear();
     notifyListeners();
-    await _persist();
+    await Future.wait([
+      _persist(),
+      if (hadSkips) _persistRecommendationSkips(),
+    ]);
   }
 
   /// Drops reconstructible caches when the platform reports memory pressure.
   void trimMemory() {
+    hongguoPublicPages.clear();
     _cast.clear();
     _details.clear();
     _searchCache.clear();
     _seasonLists.clear();
-    _seasonCatalog = null;
   }
 }

@@ -105,7 +105,9 @@ impl Env {
 
     fn flags(&self) -> &'static [u8] {
         if self.device.is_some() {
-            &[0x04, 0x05, 0, 0, 0, 0, 0, 0]
+            // Instrumented devices (0x04 0x05) now receive empty 200 responses
+            // from detail and playback endpoints. A clean phone reports zero.
+            &[0, 0, 0, 0, 0, 0, 0, 0]
         } else {
             &[0x08, 0, 0, 0, 0, 0, 0, 0]
         }
@@ -445,4 +447,25 @@ fn percent_decode(value: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn real_device_layout_uses_clean_risk_flags() {
+        let env = Env::for_request(
+            "device_type=23127PN0CC&device_brand=Xiaomi&os_version=14&version_name=7.4.3.32",
+            "1234567890123456",
+            1_763_460_000_000,
+        );
+        assert_eq!(env.device.as_ref().unwrap().model, "23127PN0CC");
+        assert_eq!(env.flags(), &[0; 8]);
+        let emulator = Env {
+            device: None,
+            ..env
+        };
+        assert_eq!(emulator.flags(), &[0x08, 0, 0, 0, 0, 0, 0, 0]);
+    }
 }

@@ -1,7 +1,7 @@
 name: sableen
 description: 简繁中文 Sableen 短剧播放器
 publish_to: none
-version: 1.0.7+1
+version: 1.0.7+2
 
 environment:
   sdk: ^3.13.7
@@ -40,6 +40,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - LICENSE
     - assets/brand/sableen.png
     - assets/catalogs/
     - assets/publishers/

@@ -18,6 +18,45 @@ cargo +1.99.1 test --locked --manifest-path tool/ci-rs/Cargo.toml --all-features
 python -m unittest discover -s tool/ci -p 'test_*.py'
 ```
 
+### In-app updates
+
+After startup, the client checks [GitHub’s latest stable release](https://api.github.com/repos/HyperionAura/Sableen/releases/latest) in the background. Automatic checks run at most once every six hours per process. Manual checks can retry sooner. Errors preserve the last result and leave playback alone. Flutter supplies `FLUTTER_BUILD_NAME` and `FLUTTER_BUILD_NUMBER` at compile time. The comparison uses all four numbers, so `1.0.7+10` follows `1.0.7+9`.
+
+The updater requires an exact platform filename, repository path and GitHub `sha256:` digest. Downloads go to separate directories in the application cache. Cancellation or verification failure removes the partial file. Opening the package triggers a second verification. Digests detect corruption. Publisher trust still depends on GitHub and platform signing. The following test downloads and checks the published Windows installer, then deletes it without launching it. The test uses environment variables such as `HTTPS_PROXY`. The application uses the system proxy.
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_GITHUB=true test/update_test.dart
+```
+
+- Android checks the package name, target version code and signing certificate. If prompted, allow installs from this source in Settings, return and select **Install update** again. A debug certificate cannot replace a release certificate. Uninstalling deletes application data.
+- Windows and Ubuntu pass the verified EXE or DEB to the system. macOS reveals the notarized ZIP in Finder for extraction and replacement. iOS currently provides release information only.
+- **Update and reload** checks the site's `version.json`. Deploy all files together and revalidate the entry point, scripts and version file. If the offline shell is active, the page waits for the new service worker to verify its assets and activate.
+
+### HarmonyOS
+
+`ohos` is a Stage project for phones and tablets. ArkWeb loads Flutter, Rust Wasm, fonts and catalogs directly from the HAP. Playback requires WebAssembly, service workers and supported media codecs. Native-only on-demand sources, NFC and camera scanning are unavailable in this target.
+
+Install DevEco Studio, HarmonyOS SDK `26.0.1`, Python 3.11 or later, `flutter_rust_bridge_codegen 2.13.0`, `wasm-pack 0.15.1` and Rust `nightly-2026-11-08` with `rust-src`. Run the following from the repository root, with no other Flutter builds running in this checkout.
+
+```powershell
+python tool/build_harmony.py --studio 'D:\DevEco Studio'
+```
+
+The script checks `pubspec.yaml`, the Flutter output and `ohos/AppScope/app.json5` for version agreement. It runs Hvigor and verifies the HAP bundle name, build mode, version and each embedded Web file. Version codes use the Android numbering scheme. Use `--reuse-web` after ArkTS-only edits. For hardware testing and distribution, configure signing for `com.blue.sableen` in DevEco Studio. Keep signing material and local configuration out of Git.
+
+The development emulator accepts unsigned HAPs. Start and unlock the emulator before running the following commands. If several devices are connected, add `-t` followed by the target identifier before `install` and `shell`.
+
+```powershell
+$hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
+& $hdc list targets -v
+& $hdc install -r 'ohos/entry/build/default/outputs/default/entry-default-unsigned.hap'
+& $hdc shell aa start -a EntryAbility -b com.blue.sableen
+```
+
+The app displays GitHub releases. **Check AppGallery** separately queries AppGallery Kit and requests the system update dialog when the store offers an upgrade. Publishing a GitHub release does not publish to AppGallery. The public `main` workflow excludes unsigned HAPs.
+
+The HarmonyOS `7.0.0.130` phone emulator (720 × 1440) ran the unsigned `1.0.7+2` HAP. Checks covered cold start, public video playback, [returning to the theater](screenshots/harmonyos-theater.webp), the GitHub version check, licenses and opening the external browser. AppGallery Kit returned `resultCode=-1` and the app displayed the error. Installation on hardware and an AppGallery upgrade remain unverified.
+
 ### Windows x64
 
 Install Visual Studio with the Desktop development with C++ workload and Inno Setup 6. The packaging script includes the application and runtime assets from `build/windows/x64/runner/Release`. Build from the repository root. Set `APP_VERSION` to the application version and `SABLEEN_VC_REDIST` to the x64 Visual C++ CRT directory containing `vcruntime140_1.dll`. Compile `tool/ci/windows.iss` with Inno Setup to produce `dist/Sableen-windows-x64-setup.exe`, or select an output directory using the compiler option. [Installer definition](../tool/ci/windows.iss) · [Runtime discovery and installation checks](../.github/workflows/stable.yml)
@@ -564,7 +603,7 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="E
 
 A push to `main` starts the [release workflow](../.github/workflows/stable.yml). GitHub Actions runs quality and source checks, then builds and tests Android, Windows, Ubuntu and Web. Once all checks pass, it verifies each builder’s SHA-256 digest, generates `SHA256SUMS` and build provenance, and checks every uploaded asset before publishing the draft. Pull requests only run checks. For a manual release, select `publish_release` on `main`.
 
-Tags include the full Flutter version from [pubspec.yaml](../pubspec.yaml). Changing `1.0.7+1` to `1.0.7+2` creates `v1.0.7+2` and increments the Android `versionCode` from `1000701` to `1000702`. Build numbers range from 1 to 99. Cargo and Podspec versions stay at `1.0.7` for a build-only change. A new base version can start at `+1` again.
+Tags include the full Flutter version from [pubspec.yaml](../pubspec.yaml). Changing `1.0.7+1` to `1.0.7+2` increments the Android `versionCode` from `1000701` to `1000702`. Update `versionName` and `versionCode` in the [HarmonyOS manifest](../ohos/AppScope/app.json5) to match. CI checks both fields. Build numbers range from 1 to 99. Cargo and Podspec versions stay at `1.0.7` for a build-only change. A new base version can start at `+1` again.
 
 Reruns skip published versions and preserve their tags and assets. If an upload stops, rerun the same commit to resume its Actions draft. An existing tag must point to that commit. The publisher rechecks the tip of `main` before making a release public. An older build cannot replace a newer full version as Latest. [Rust release tooling](../tool/ci-rs/src/release.rs)
 

@@ -15,12 +15,21 @@ const mime = {
 };
 let disconnected = false;
 const mediaRanges = new Map();
+const deployment = new Map();
 const server = http.createServer((req, res) => {
   if (disconnected) {
     req.socket.destroy();
     return;
   }
   const pathname = new URL(req.url, "http://localhost").pathname;
+  if (deployment.has(pathname)) {
+    res.writeHead(200, {
+      'Content-Type': mime[path.extname(pathname)],
+      'Cache-Control': 'no-store',
+      'Cross-Origin-Embedder-Policy': 'credentialless',
+    }).end(deployment.get(pathname));
+    return;
+  }
   const file = path.resolve(
     root,
     "." + (pathname === "/" ? "/index.html" : decodeURIComponent(pathname)),
@@ -510,6 +519,48 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
   }
 }
 
+async function checkUpdate(page) {
+  const version = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8'));
+  const next = {...version, build_number: String(Number(version.build_number) + 1)};
+  if (next.build_number === '100') {
+    const code = version.version.split('.').reduce((v, n) => v * 100 + Number(n), 0) + 1;
+    next.version = `${Math.floor(code / 10000)}.${Math.floor(code / 100) % 100}.${code % 100}`;
+    next.build_number = '1';
+  }
+  const tag = `v${next.version}+${next.build_number}`;
+  const endpoint = 'https://api.github.com/repos/HyperionAura/Sableen/releases/latest';
+  await page.route(endpoint, route => route.fulfill({
+    headers: {'Access-Control-Allow-Origin': '*'},
+    json: {tag_name: tag, draft: false, prerelease: false, assets: [], body: 'Web update'},
+  }));
+  try {
+    await page.getByRole('tab', {name: /设置/}).press('Enter');
+    await page.getByRole('button', {name: /关于软件/}).press('Enter');
+    await page.getByRole('button', {name: '检查更新'}).press('Enter');
+    const reload = page.getByRole('button', {name: '更新并刷新'});
+    await reload.press('Enter');
+    await page.getByLabel(/当前站点尚未部署可用更新/).waitFor({timeout: 10000});
+    // Serve a new worker with its own cache, keeping the same verified assets.
+    const script = fs.readFileSync(path.join(root, 'sableen-offline.js'), 'utf8');
+    deployment.set('/sableen-offline.js', script.replace('${prefix}', '${prefix}updated-'));
+    deployment.set('/version.json', JSON.stringify(next));
+    await Promise.all([
+      page.waitForEvent('load', {timeout: 120000}),
+      reload.press('Enter'),
+    ]);
+    const caches = await page.evaluate(() => window.caches.keys());
+    assert.equal(caches.filter(k => k.startsWith('sableen-shell:')).length, 1);
+    assert(caches.some(k => k.includes(':updated-')), 'The new offline worker did not activate');
+    console.log('Verified About, deployment checks and offline worker activation');
+  } catch (error) {
+    console.error('Update page state', await page.locator('body').ariaSnapshot().catch(() => null));
+    throw error;
+  } finally {
+    deployment.clear();
+    await page.unroute(endpoint);
+  }
+}
+
 async function checkStreamingRanges(browser, appUrl) {
   // One second of mono PCM. Make the origin cacheable so a second play must
   // reach the server through the app's no-store worker.
@@ -609,6 +660,7 @@ async function checkStreamingRanges(browser, appUrl) {
       console.error('Offline worker did not take control:', workerState);
       throw error;
     }
+    await checkUpdate(page);
     await context.setOffline(true);
     await page.reload();
     await waitForMediaBootstrap();

@@ -8,6 +8,10 @@ const files = new Map(
   assets.map(([file, integrity]) => [new URL(file, base).href, integrity]),
 );
 
+self.addEventListener('message', event => {
+  if (event.data === 'sableen-activate') event.waitUntil(self.skipWaiting());
+});
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {

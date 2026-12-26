@@ -18,6 +18,45 @@ cargo +1.99.1 test --locked --manifest-path tool/ci-rs/Cargo.toml --all-features
 python -m unittest discover -s tool/ci -p 'test_*.py'
 ```
 
+### 应用内更新
+
+启动完成后，客户端异步查询 [GitHub 最新正式版](https://api.github.com/repos/HyperionAura/Sableen/releases/latest)。同一进程每六小时最多自动检查一次，手动检查可随时重试。检查失败时保留上次结果，不中断播放。版本取自 Flutter 编译时提供的 `FLUTTER_BUILD_NAME` 和 `FLUTTER_BUILD_NUMBER`。比较时逐段按数值排序，`1.0.7+10` 高于 `1.0.7+9`。
+
+客户端只接受当前平台对应的固定文件名、仓库路径和 GitHub 提供的 `sha256:` 摘要。下载写入应用缓存中的独立目录，取消或校验失败时清除临时文件。打开安装包前再次校验。摘要能发现文件损坏，发布者身份仍依赖 GitHub 仓库和各平台签名。可用以下命令测试真实的 Windows 附件下载和校验，测试结束后清理文件，不运行安装程序。命令行测试使用 `HTTPS_PROXY` 等环境变量，应用使用系统代理。
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_GITHUB=true test/update_test.dart
+```
+
+- Android 核对包名、目标版本码和签名证书。系统要求授权时，在设置中允许此来源安装应用，返回后再次点「安装更新」。本地调试签名与正式签名无法互相覆盖。卸载会删除应用数据。
+- Windows 和 Ubuntu 将校验后的 EXE、DEB 交给系统。macOS 在访达中显示公证 ZIP，用户解压并替换应用。iOS 当前只提供发行信息。
+- Web 的「更新并刷新」检查本站 `version.json`。部署新版本时同步替换全部文件，并让浏览器重新验证入口、脚本和版本文件。若离线外壳已启用，页面会等待新 Service Worker 完成资源校验并激活。
+
+### HarmonyOS
+
+`ohos` 是面向手机和平板的 Stage 工程。ArkWeb 从 HAP 内部读取 Flutter 前端、Rust Wasm、字体和目录，不依赖远端站点托管。播放依赖 ArkWeb 的 WebAssembly、Service Worker 和媒体解码能力。原生端专用的按需片源、NFC 和扫码没有接入此工程。
+
+安装 DevEco Studio、HarmonyOS SDK `26.0.1`、Python 3.11 以上版本、`flutter_rust_bridge_codegen 2.13.0`、`wasm-pack 0.15.1` 和 Rust `nightly-2026-11-08`（含 `rust-src`）。从仓库根目录运行下列命令。构建期间请勿在同一目录运行其他 Flutter 构建。
+
+```powershell
+python tool/build_harmony.py --studio 'D:\DevEco Studio'
+```
+
+脚本核对 `pubspec.yaml`、Flutter 产物与 `ohos/AppScope/app.json5` 的版本，执行 Hvigor，再校验 HAP 的包名、构建模式、版本和每个内置 Web 文件。构建号按与 Android 相同的规则编码。仅修改 ArkTS 时可加 `--reuse-web`。真机调试和上架需要在 DevEco Studio 中配置匹配 `com.blue.sableen` 的签名。请勿提交密钥和本机签名配置。
+
+开发模拟器允许安装未签名 HAP。启动并解锁模拟器后，运行以下命令。若连接了多台设备，在 `install` 和 `shell` 前加上 `-t` 和目标设备标识。
+
+```powershell
+$hdc = 'D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
+& $hdc list targets -v
+& $hdc install -r 'ohos/entry/build/default/outputs/default/entry-default-unsigned.hap'
+& $hdc shell aa start -a EntryAbility -b com.blue.sableen
+```
+
+鸿蒙端可查看 GitHub 发行信息，「检查应用市场」通过 AppGallery Kit 检查当前应用是否有可用版本，并调用系统升级弹窗。GitHub 发布与应用市场上架是两条独立流程。当前 `main` 的公开发布流程不分发未签名 HAP。
+
+在 HarmonyOS `7.0.0.130` 手机模拟器（720 × 1440）上，`1.0.7+2` 已完成未签名 HAP 安装、冷启动、公开视频播放、[返回剧场](screenshots/harmonyos-theater.webp)、GitHub 版本检查、许可页和外部浏览器跳转。AppGallery Kit 返回 `resultCode=-1`，应用显示检查失败提示。尚未验证真机安装或应用市场升级。
+
 ### Windows x64
 
 安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载与 Inno Setup 6。项目打包脚本从 `build/windows/x64/runner/Release` 收录应用和运行资源。从仓库根目录执行构建，并将 `APP_VERSION` 设置为应用版本、`SABLEEN_VC_REDIST` 设置为含 `vcruntime140_1.dll` 的 x64 Visual C++ CRT 目录。使用 Inno Setup 编译器编译 `tool/ci/windows.iss`，默认产物为 `dist/Sableen-windows-x64-setup.exe`。可通过编译器的输出目录选项指定其他路径。[安装包定义](../tool/ci/windows.iss) · [运行库定位与安装验证](../.github/workflows/stable.yml)
@@ -564,7 +603,7 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="E
 
 推送到 `main` 后，[GitHub Actions](../.github/workflows/stable.yml) 会检查代码和片源配置，构建并验收 Android、Windows、Ubuntu 和 Web。全部通过后，工作流核对每个构建节点提供的 SHA-256，生成 `SHA256SUMS` 和构建来源证明，核对草稿上的全部附件，再公开发布。PR 仅运行检查。手动运行时需在 `main` 上选中 `publish_release` 才会发布。
 
-标签使用 [pubspec.yaml](../pubspec.yaml) 的完整 Flutter 版本。将 `1.0.7+1` 改为 `1.0.7+2` 即可发布 `v1.0.7+2`，Android `versionCode` 从 `1000701` 递增至 `1000702`。构建号范围为 1–99。只改构建号时，Cargo 和 Podspec 保持 `1.0.7`。基础版本升级后可从 `+1` 重新计数。
+标签使用 [pubspec.yaml](../pubspec.yaml) 的完整 Flutter 版本。将 `1.0.7+1` 改为 `1.0.7+2` 时，Android `versionCode` 从 `1000701` 递增至 `1000702`。同步更新 [鸿蒙清单](../ohos/AppScope/app.json5) 的 `versionName` 和 `versionCode`，CI 会校验这两个字段。构建号范围为 1–99。只改构建号时，Cargo 和 Podspec 保持 `1.0.7`。基础版本升级后可从 `+1` 重新计数。
 
 已公开的同名版本会跳过，原有标签和附件保持不变。发布中断时，可重跑对应提交，继续上传同一提交下由 Actions 创建的草稿。已有标签必须指向该提交。发布前会再次确认 `main` 仍指向本次构建。旧构建不会取代较新完整版本的 Latest 标记。[Rust 发布工具](../tool/ci-rs/src/release.rs)
 

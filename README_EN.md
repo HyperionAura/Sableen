@@ -62,11 +62,14 @@ The bundled catalogs index [1,596 episodes across 20 live-action titles](assets/
 
 ## Install or build
 
+Open **Settings → About Sableen** to see the installed version, release notes and licenses, or check GitHub for a stable update. A dot on Settings marks a new release. Select **Download update** to fetch and verify the package size and SHA-256. Select **Install update** to continue in the system installer. Version `1.0.7+1` predates the updater, so the first upgrade requires a manual download.
+
 Download the package for your platform from [Releases](https://github.com/HyperionAura/Sableen/releases) and check it against `SHA256SUMS` from the same release. Successful builds on `main` publish automatically after verification. Tags include the Flutter build number, so `v1.0.7+1` and `v1.0.7+2` identify separate releases. [Release policy](docs/development.en.md#stable-releases)
 
 | Platform | Installation |
 | --- | --- |
 | Android 7.0 or later | The universal APK supports ARM64, ARMv7 and x86-64. In-place updates require the same signing certificate. |
+| HarmonyOS 5 and later | [Build the HAP](docs/development.en.md#harmonyos). The bundled ArkWeb player supports the Web media sources. Physical devices require signing. AppGallery updates depend on store availability. |
 | Windows x64 | Run the installer and follow the prompts. |
 | Ubuntu 24.04 x64 | Open the DEB with the system software installer. |
 | macOS | When a notarized universal ZIP is available, unzip it and move the app to Applications. Supports Apple silicon and Intel. |

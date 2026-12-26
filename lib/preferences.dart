@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'design.dart';
 import 'device_access_settings.dart';
+import 'updates/about.dart';
 
 enum AppLanguage {
   system('system', null),
@@ -253,6 +254,7 @@ class _SettingsState extends State<Settings> {
             child: ListView(
               padding: EdgeInsets.fromLTRB(24, 24, 24, widget.bottomInset),
               children: [
+                const AboutEntry(),
                 section(context.tr('浏览', '瀏覽', 'Browsing'), [
                   setting(
                     Icons.dashboard_customize_outlined,

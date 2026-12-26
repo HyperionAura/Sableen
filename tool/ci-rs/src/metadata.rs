@@ -61,7 +61,16 @@ pub fn checked_version() -> Result<String> {
     }
 
     let full = declared("pubspec.yaml", r"(?m)^version:[ \t]*([^\r\n]*)\r?$")?;
-    let (version, _) = flutter_version(&full)?;
+    let (version, components) = flutter_version(&full)?;
+    let manifest = "ohos/AppScope/app.json5";
+    let harmony = crate::assets::read_json(manifest)?;
+    let code = components
+        .into_iter()
+        .fold(0u32, |code, component| code * 100 + u32::from(component));
+    ensure!(
+        harmony["app"]["versionName"] == version && harmony["app"]["versionCode"] == code,
+        "{manifest} must declare versionName {version} and versionCode {code}"
+    );
     for path in [
         "rust/Cargo.toml",
         "rust/media-core/Cargo.toml",

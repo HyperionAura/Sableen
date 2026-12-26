@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
+import 'updates/about.dart';
 
 class TheaterNavigation extends StatelessWidget {
   const TheaterNavigation({
@@ -118,8 +119,8 @@ class TheaterNavigation extends StatelessWidget {
                   ),
                   NavigationDestination(
                     label: context.tr('设置', '設定', 'Settings'),
-                    icon: const Icon(Icons.settings_outlined),
-                    selectedIcon: const Icon(Icons.settings_rounded),
+                    icon: const SettingsIcon(Icons.settings_outlined),
+                    selectedIcon: const SettingsIcon(Icons.settings_rounded),
                   ),
                 ],
               ),

@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "current", "value": "應用程式市場暫無可用更新" },
+    { "name": "update_failed", "value": "無法檢查應用程式市場更新，請稍後重試" },
+    { "name": "link_failed", "value": "無法開啟連結" },
+    { "name": "retry", "value": "重新載入 Sableen" }
+  ]
+}

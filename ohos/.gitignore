@@ -1,0 +1,13 @@
+.hvigor/
+.preview/
+oh_modules/
+build/
+local.properties
+*.p12
+*.cer
+*.p7b
+*.jks
+*.keystore
+*.pem
+/AppScope/resources/base/media/app_icon.png
+/entry/src/main/resources/rawfile/

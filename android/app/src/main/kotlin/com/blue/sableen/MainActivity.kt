@@ -22,10 +22,12 @@ class MainActivity : FlutterActivity() {
     private var resumed = false
     private var display: MethodChannel? = null
     private var nfcHandoff: NfcHandoffChannel? = null
+    private var updates: UpdateChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        updates = UpdateChannel(this, messenger)
         nfcHandoff = NfcHandoffChannel(this, messenger) {
             resumed && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)
         }
@@ -158,6 +160,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        updates?.close()
+        updates = null
         nfcHandoff?.close()
         nfcHandoff = null
         super.cleanUpFlutterEngine(flutterEngine)

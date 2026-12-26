@@ -14,9 +14,17 @@ import 'playback.dart';
 import 'playback_handoff.dart';
 import 'preferences.dart';
 import 'src/rust/frb_generated.dart';
+import 'updates/about.dart';
+import 'updates/controller.dart';
+import 'updates/platform.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks([
+      'Sableen',
+    ], await rootBundle.loadString('LICENSE'));
+  });
   final mobile =
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
@@ -36,9 +44,10 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   late final disk = SharedPreferencesAsync();
   late final prefs = Preferences(disk);
   late final library = Library(disk);
+  final updates = UpdateController(createUpdatePlatform());
   final handoffs = ValueNotifier<PlaybackHandoff?>(null);
   StreamSubscription<String>? _links;
-  Timer? _cacheTimer;
+  Timer? _maintenanceTimer;
   late final Future<void> _initialLink;
   String? _lastLink;
   DateTime? _lastLinkAt;
@@ -51,9 +60,9 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initialLink = _listenForHandoffs();
-    _cacheTimer = Timer.periodic(
+    _maintenanceTimer = Timer.periodic(
       const Duration(hours: 1),
-      (_) => _checkCache(),
+      (_) => _maintain(),
     );
     unawaited(_load());
   }
@@ -68,13 +77,17 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
     }
   }
 
-  void _checkCache() {
-    if (ready) unawaited(_maintainCache());
+  void _maintain() {
+    if (!ready) return;
+    unawaited(_maintainCache());
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      unawaited(updates.check(automatic: true));
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _checkCache();
+    if (state == AppLifecycleState.resumed) _maintain();
   }
 
   @override
@@ -135,9 +148,10 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _cacheTimer?.cancel();
+    _maintenanceTimer?.cancel();
     unawaited(_links?.cancel());
     handoffs.dispose();
+    updates.dispose();
     super.dispose();
   }
 
@@ -149,7 +163,10 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
         _loadLibrary(),
         _initialLink,
       ]);
-      if (mounted) setState(() => ready = true);
+      if (mounted) {
+        setState(() => ready = true);
+        unawaited(updates.check(automatic: true));
+      }
     } catch (_) {
       if (mounted) setState(() => failed = true);
     }
@@ -194,6 +211,7 @@ class _SableenState extends State<Sableen> with WidgetsBindingObserver {
         final (theme, darkTheme) = _appThemes(light, dark);
         return MaterialApp(
           title: 'Sableen',
+          builder: (_, child) => UpdateScope(notifier: updates, child: child!),
           debugShowCheckedModeBanner: false,
           supportedLocales: appLocales,
           localizationsDelegates: GlobalMaterialLocalizations.delegates,

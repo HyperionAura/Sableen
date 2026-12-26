@@ -71,7 +71,15 @@ class PlaybackFailure extends StatelessWidget {
 
   Future<void> _openDetails(BuildContext context, Uri url) async {
     try {
-      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+      if (await launchUrl(
+        url,
+        mode: LaunchMode.externalApplication,
+        webOnlyWindowName: const bool.fromEnvironment('SABLEEN_HARMONY')
+            ? '_self'
+            : null,
+      )) {
+        return;
+      }
     } on Exception {
       // The system may have no handler for web links.
     }

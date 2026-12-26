@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "current", "value": "No update available in AppGallery" },
+    { "name": "update_failed", "value": "AppGallery is unavailable. Try again later." },
+    { "name": "link_failed", "value": "Could not open link" },
+    { "name": "retry", "value": "Reload Sableen" }
+  ]
+}

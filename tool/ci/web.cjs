@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { randomInt } = require("node:crypto");
+const { createHash, randomInt } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -22,10 +22,15 @@ const server = http.createServer((req, res) => {
     return;
   }
   const pathname = new URL(req.url, "http://localhost").pathname;
+  const updateRequest = pathname === '/version.json' || pathname === '/sableen-offline.js';
+  if (updateRequest) {
+    console.log('Update request:', pathname, deployment.has(pathname) ? 'fixture' : 'archive');
+  }
   if (deployment.has(pathname)) {
     res.writeHead(200, {
       'Content-Type': mime[path.extname(pathname)],
       'Cache-Control': 'no-store',
+      'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'credentialless',
     }).end(deployment.get(pathname));
     return;
@@ -48,7 +53,7 @@ const server = http.createServer((req, res) => {
     "Content-Type": mime[path.extname(file)] || "application/octet-stream",
     "Content-Length": size,
     "Accept-Ranges": "bytes",
-    ...(path.extname(file) === ".mp4" ? {"Cache-Control": "no-store"} : {}),
+    ...(path.extname(file) === '.mp4' || updateRequest ? { 'Cache-Control': 'no-store' } : {}),
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Embedder-Policy": "credentialless",
   };
@@ -519,7 +524,48 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
   }
 }
 
+async function workerState(page) {
+  return page.evaluate(async () => {
+    const workers = navigator.serviceWorker;
+    const registration = await workers.getRegistration();
+    const state = worker => worker && `${new URL(worker.scriptURL).pathname} (${worker.state})`;
+    return {
+      controller: state(workers.controller),
+      installing: state(registration?.installing),
+      waiting: state(registration?.waiting),
+      active: state(registration?.active),
+      caches: await caches.keys(),
+      storage: await navigator.storage.estimate(),
+    };
+  });
+}
+
+async function installPreviousShell(page) {
+  // Only the predecessor is synthetic. Upgrade to the exact archived worker,
+  // without reserving space for two copies of the fonts, Wasm and catalogs.
+  const index = fs.readFileSync(path.join(root, 'index.html'));
+  const integrity = 'sha256-' + createHash('sha256').update(index).digest('base64');
+  const template = fs.readFileSync(path.join(__dirname, '../offline_worker.js'), 'utf8');
+  deployment.set('/sableen-offline.js', template
+    .replace('__SABLEEN_ASSETS__', JSON.stringify([['index.html', integrity, index.length]]))
+    .replace('__SABLEEN_VERSION__', 'previous'));
+  const scope = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.register(
+      new URL('sableen-offline.js', document.baseURI), {updateViaCache: 'none'},
+    );
+    return registration.scope;
+  });
+  await page.waitForFunction(() => {
+    const worker = navigator.serviceWorker.controller;
+    return worker?.scriptURL.endsWith('/sableen-offline.js') && worker.state === 'activated';
+  }, undefined, {polling: 200, timeout: 120000});
+  const previous = `sableen-shell:${scope}:previous`;
+  assert.deepEqual(await page.evaluate(() => caches.keys()), [previous]);
+  return previous;
+}
+
 async function checkUpdate(page) {
+  const releaseEndpoint = 'https://api.github.com/repos/HyperionAura/Sableen/releases/latest';
   const version = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8'));
   const next = {...version, build_number: String(Number(version.build_number) + 1)};
   if (next.build_number === '100') {
@@ -527,41 +573,81 @@ async function checkUpdate(page) {
     next.version = `${Math.floor(code / 10000)}.${Math.floor(code / 100) % 100}.${code % 100}`;
     next.build_number = '1';
   }
-  const tag = `v${next.version}+${next.build_number}`;
-  const endpoint = 'https://api.github.com/repos/HyperionAura/Sableen/releases/latest';
-  await page.route(endpoint, route => route.fulfill({
-    headers: {'Access-Control-Allow-Origin': '*'},
-    json: {tag_name: tag, draft: false, prerelease: false, assets: [], body: 'Web update'},
-  }));
+  // A failed installing worker disappears from getRegistration() before the
+  // app renders its error. Retain Chrome's lifecycle and error details.
+  const session = await page.context().newCDPSession(page);
+  const transitions = new Map();
+  session.on('ServiceWorker.workerVersionUpdated', ({versions}) => {
+    for (const {scriptURL, versionId, status} of versions) {
+      if (!scriptURL.endsWith('/sableen-offline.js')) continue;
+      const states = transitions.get(versionId) ?? [];
+      if (states.at(-1) !== status) states.push(status);
+      transitions.set(versionId, states);
+    }
+  });
+  session.on('ServiceWorker.workerErrorReported', ({errorMessage}) => {
+    console.error('Worker error:', errorMessage);
+  });
   try {
+    await session.send('ServiceWorker.enable');
+    const previous = await installPreviousShell(page);
+    // Routing disables Chrome's HTTP cache. Scope it to the manual GitHub
+    // check, after the range tests and before the real worker update.
+    const advertised = `${next.version}+${next.build_number}`;
+    await page.route(releaseEndpoint, route => route.fulfill({
+      headers: {'Access-Control-Allow-Origin': '*'},
+      json: {tag_name: `v${advertised}`, draft: false, prerelease: false, assets: [], body: 'Web update'},
+    }));
     await page.getByRole('tab', {name: /设置/}).press('Enter');
     await page.getByRole('button', {name: /关于软件/}).press('Enter');
-    await page.getByRole('button', {name: '检查更新'}).press('Enter');
-    const reload = page.getByRole('button', {name: '更新并刷新'});
-    await reload.press('Enter');
-    await page.getByLabel(/当前站点尚未部署可用更新/).waitFor({timeout: 10000});
-    // Serve a new worker with its own cache, keeping the same verified assets.
-    const script = fs.readFileSync(path.join(root, 'sableen-offline.js'), 'utf8');
-    deployment.set('/sableen-offline.js', script.replace('${prefix}', '${prefix}updated-'));
-    deployment.set('/version.json', JSON.stringify(next));
-    // The update is complete once the browser has created the new document
-    // and Flutter has mounted. A full `load` event can remain pending on a
-    // GitHub runner when an unrelated media request is slow or interrupted.
+    const check = page.getByRole('button', {name: '检查更新', exact: true});
+    await check.waitFor(); // The startup check may still be running.
     await Promise.all([
-      page.waitForEvent('domcontentloaded', {timeout: 120000}),
-      reload.press('Enter'),
+      page.waitForResponse(releaseEndpoint, {timeout: 10000}),
+      check.press('Enter'),
     ]);
-    await page.locator('flt-glass-pane').waitFor({state: 'attached', timeout: 120000});
-    const caches = await page.evaluate(() => window.caches.keys());
-    assert.equal(caches.filter(k => k.startsWith('sableen-shell:')).length, 1);
-    assert(caches.some(k => k.includes(':updated-')), 'The new offline worker did not activate');
+    await page.getByLabel(`发现新版本 ${advertised}`).waitFor({timeout: 10000});
+    await page.unroute(releaseEndpoint);
+    const reload = page.getByRole('button', {name: '更新并刷新', exact: true});
+    const unavailable = page.getByLabel(/当前站点尚未部署可用更新/);
+    const versionUrl = new URL('/version.json', page.url()).href;
+    async function requestUpdate(expected) {
+      const [response] = await Promise.all([
+        page.waitForResponse(versionUrl, {timeout: 10000}),
+        reload.evaluate(button => button.click()),
+      ]);
+      assert.equal(response.status(), 200);
+      assert.deepEqual(await response.json(), expected);
+    }
+    await requestUpdate(version);
+    await unavailable.waitFor({timeout: 10000});
+    assert.deepEqual(await page.evaluate(() => caches.keys()), [previous]);
+
+    deployment.delete('/sableen-offline.js');
+    deployment.set('/version.json', JSON.stringify(next));
+    const before = await page.evaluate(() => performance.timeOrigin);
+    await requestUpdate(next);
+    await unavailable.waitFor({state: 'hidden', timeout: 5000});
+    // openCatalog removed the old document's semantics placeholder. A failed
+    // installation restores the error instead of navigating to a new document.
+    const mounted = page.locator('flt-semantics-placeholder');
+    await mounted.or(unavailable).first().waitFor({state: 'attached', timeout: 120000});
+    assert.equal(await unavailable.count(), 0, 'The app rejected the deployed update');
+    assert.notEqual(await page.evaluate(() => performance.timeOrigin), before, 'No new document');
+    const state = await workerState(page);
+    assert.equal(state.controller, '/sableen-offline.js (activated)');
+    const shells = state.caches.filter(k => k.startsWith('sableen-shell:'));
+    assert.equal(shells.length, 1);
+    assert.notEqual(shells[0], previous, 'Previous offline cache survived the upgrade');
     console.log('Verified About, deployment checks and offline worker activation');
   } catch (error) {
-    console.error('Update page state', await page.locator('body').ariaSnapshot().catch(() => null));
+    console.error('Worker transitions', Object.fromEntries(transitions));
+    console.error('Update worker state', await workerState(page).catch(() => null));
+    console.error('Update page state', await page.locator('body').ariaSnapshot({timeout: 2000}).catch(() => null));
     throw error;
   } finally {
     deployment.clear();
-    await page.unroute(endpoint);
+    await session.detach();
   }
 }
 
@@ -639,37 +725,15 @@ async function checkStreamingRanges(browser, appUrl) {
       assert.deepEqual(credentials, [], 'Media requests must omit credentials');
       assert.deepEqual(await page.evaluate(() => caches.keys()), []);
     }
-    await page.evaluate(() => navigator.serviceWorker.register(
-      new URL('sableen-offline.js', document.baseURI),
-    ).then(() => undefined));
-    try {
-      await page.waitForFunction(() => {
-        const controller = navigator.serviceWorker.controller;
-        return controller?.scriptURL.endsWith('/sableen-offline.js') &&
-          controller.state === 'activated';
-      }, undefined, { polling: 200, timeout: 120000 });
-    } catch (error) {
-      const workerState = await page.evaluate(async () => {
-        const workers = navigator.serviceWorker;
-        const registration = await workers.getRegistration();
-        const state = worker => worker && `${new URL(worker.scriptURL).pathname} (${worker.state})`;
-        return {
-          controller: state(workers.controller),
-          installing: state(registration?.installing),
-          waiting: state(registration?.waiting),
-          active: state(registration?.active),
-          caches: await caches.keys(),
-        };
-      }).catch(() => null);
-      console.error('Offline worker did not take control:', workerState);
-      throw error;
-    }
     await checkUpdate(page);
     await context.setOffline(true);
-    await page.reload();
+    const offline = await page.reload({waitUntil: 'domcontentloaded'});
+    assert(offline?.ok() && offline.fromServiceWorker(), 'Offline navigation missed the updated shell');
     await waitForMediaBootstrap();
     assert.equal(await page.evaluate(() => window.sableenMediaReady()), true);
-    assert(await page.evaluate(async () => (await caches.keys()).some(name => name.startsWith('sableen-shell:'))));
+    await openCatalog(page);
+    await selectedChannel(page, '猜你喜欢').waitFor();
+    console.log('Verified offline startup and catalog after the upgrade');
   } finally {
     await context.close();
     publisher.close();
@@ -685,6 +749,17 @@ async function test() {
     if (!previewsOnly) {
       await checkStreamingRanges(browser, url);
       await checkOnlineDiscovery(browser, url);
+    }
+    const catalogs = readCatalogs();
+    const charts = catalogs.map(([label, dramas]) => [label, dramas[0]]);
+    const renditions = JSON.parse(fs.readFileSync(
+      path.join(root, 'assets/assets/renditions/index.json'), 'utf8',
+    ));
+    const verifyPlayback = !previewsOnly && process.env.SABLEEN_VERIFY_PLAYBACK !== 'false';
+    // Finish the isolated autoplay check before allocating another Flutter
+    // renderer, Wasm worker pool and video decoder for the main session.
+    if (verifyPlayback) {
+      await checkEpisodeTransition(browser, url, charts[0][1], renditions);
     }
     const context = await browser.newContext({
       locale: 'zh-CN',
@@ -713,7 +788,6 @@ async function test() {
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await openCatalog(page);
-    const catalogs = readCatalogs();
     if (previewsOnly) {
       await checkPreviews(page, catalogs);
       assert.deepEqual(errors, []);
@@ -724,13 +798,6 @@ async function test() {
     await selectChannel(page, '红果短剧');
     await selectChannel(page, '红果漫剧');
     await selectChannel(page, '猜你喜欢');
-    const renditions = JSON.parse(
-      fs.readFileSync(
-        path.join(root, "assets/assets/renditions/index.json"),
-        "utf8",
-      ),
-    );
-    const charts = catalogs.map(([label, dramas]) => [label, dramas[0]]);
     const cards = charts.map(([, drama]) =>
       page.getByRole("button", { name: drama.title, exact: false }).first(),
     );
@@ -778,8 +845,10 @@ async function test() {
       throw error;
     }
     await page.getByRole('tab', { name: '剧场', exact: true }).press('Enter');
+    await page.getByRole('tab', { name: '剧场', exact: true, selected: true }).waitFor();
+    await recommended.waitFor();
     assert.deepEqual(errors, []);
-    if (process.env.SABLEEN_VERIFY_PLAYBACK === "false") {
+    if (!verifyPlayback) {
       if (process.env.SABLEEN_VERIFY_PREVIEWS === 'true') {
         await checkPreviews(page, catalogs);
         assert.deepEqual(errors, []);
@@ -818,7 +887,6 @@ async function test() {
         drama.published_ids.indexOf(episode.id),
       ];
     });
-    await checkEpisodeTransition(browser, page.url(), charts[0][1], renditions);
     const savedSizes = new Map();
     for (const [publisher, title, episode, total, index] of titles) {
       console.log("Testing", publisher, title);

@@ -51,12 +51,14 @@ pub fn stage(root: &Path) -> Result<()> {
             ),
         };
         if included {
-            let hash = if relative == "index.html" {
-                digest(html.as_bytes())?
+            let (hash, size) = if relative == "index.html" {
+                (digest(html.as_bytes())?, html.len() as u64)
             } else {
-                digest(File::open(file)?)?
+                let input = File::open(file)?;
+                let size = input.metadata()?.len();
+                (digest(input)?, size)
             };
-            assets.push((relative, format!("sha256-{}", STANDARD.encode(hash))));
+            assets.push((relative, format!("sha256-{}", STANDARD.encode(hash)), size));
         }
     }
     assets.sort_unstable();
@@ -85,9 +87,12 @@ mod tests {
         fs::write(root.join("assets/catalog.json"), "{}")?;
         stage(root)?;
         let first = fs::read_to_string(root.join("sableen-offline.js"))?;
-        let html = fs::read(root.join("index.html"))?;
-        assert!(first.contains(&format!("sha256-{}", STANDARD.encode(digest(&*html)?))));
-        assert!(first.contains("assets/catalog.json"));
+        for name in ["index.html", "assets/catalog.json"] {
+            let bytes = fs::read(root.join(name))?;
+            let integrity = format!("sha256-{}", STANDARD.encode(digest(&*bytes)?));
+            let entry = serde_json::to_string(&(name, integrity, bytes.len()))?;
+            assert!(first.contains(&entry), "missing or incorrect entry: {name}");
+        }
         assert!(!first.contains("assets/show.mp4"));
         stage(root)?;
         assert_eq!(fs::read_to_string(root.join("sableen-offline.js"))?, first);

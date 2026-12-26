@@ -4,9 +4,25 @@ const assets = __SABLEEN_ASSETS__;
 const base = self.registration.scope;
 const prefix = `sableen-shell:${base}:`;
 const cacheName = `${prefix}__SABLEEN_VERSION__`;
-const files = new Map(
-  assets.map(([file, integrity]) => [new URL(file, base).href, integrity]),
-);
+const files = new Set(assets.map(([file]) => new URL(file, base).href));
+
+// Cache.addAll buffers the entire batch for integrity verification. A large
+// font or Wasm module can occupy a batch by itself. Only an activated worker
+// serves this version's cache, so partial batches never replace the old shell.
+async function cacheShell(cache) {
+  const batch = [];
+  let bytes = 0;
+  for (const [file, integrity, size] of assets) {
+    if (batch.length && (batch.length >= 8 || bytes + size > 8 * 1024 * 1024)) {
+      await cache.addAll(batch);
+      batch.length = 0;
+      bytes = 0;
+    }
+    batch.push(new Request(new URL(file, base), { integrity, cache: 'reload' }));
+    bytes += size;
+  }
+  if (batch.length) await cache.addAll(batch);
+}
 
 self.addEventListener('message', event => {
   if (event.data === 'sableen-activate') event.waitUntil(self.skipWaiting());
@@ -17,11 +33,7 @@ self.addEventListener("install", (event) => {
     (async () => {
       const cache = await caches.open(cacheName);
       try {
-        const requests = [...files].map(
-          ([url, integrity]) =>
-            new Request(url, { integrity, cache: "reload" }),
-        );
-        await cache.addAll(requests);
+        await cacheShell(cache);
         if (self.registration.active?.scriptURL !== self.location.href)
           await self.skipWaiting();
       } catch (error) {

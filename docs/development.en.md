@@ -526,7 +526,11 @@ On 2026-12-26, the `1.0.7+1` Web release passed integrity checks for 47 bundled 
 
 At 51% and 81% of the fixture, contiguous prefixes for the next three episodes measured 1.5, 1 and 0.5 MiB, then 2.5, 2 and 1.5 MiB. Autoplay continued episode 2 from byte offset 2,621,440. Bidirectional swipes, quality changes, downloads, offline playback and picture-in-picture passed. A separate online check sampled three drama premieres at 360×640 and three animated premieres at 640×360. The Web sample covers public videos only.
 
-Run the Chrome checks from the project root. The script loads the release build and uses the Theater button when the startup player appears. The consecutive search check waits for the editor to restore its text and verifies both queries against fixed chart and search responses. The offline check waits for service worker activation independently of animation frames and reports registration and cache state on timeout. The Android smoke test uses system Back to leave the startup player, then checks the catalog channels. [Chrome checks](../tool/ci/web.cjs) · [Android checks](../tool/ci-rs/src/android.rs)
+Run the Chrome checks from the project root. The script loads the release build and uses the Theater button when the startup player appears. The consecutive search check waits for the editor to restore its text and verifies both queries against fixed chart and search responses. The Android smoke test uses system Back to leave the startup player, then checks the catalog channels. [Chrome checks](../tool/ci/web.cjs) · [Android checks](../tool/ci-rs/src/android.rs)
+
+During an upgrade the service worker verifies and caches up to eight files and 8 MiB per batch. Larger files are processed individually. If installation fails, the worker removes the incomplete cache and the previous worker continues serving the app. The origin needs room for both caches during installation.
+
+The update test starts with a previous worker that caches only `index.html` so the test does not store the entire distribution twice. It simulates a GitHub release followed by site deployment, checks both `version.json` responses and uses **Update and reload** to install the unmodified worker from the archive. It verifies a new document, replacement of the old cache and access to Theater offline. On failure, check `Update request`, `Worker error` and `Worker transitions` to distinguish missing requests, version mismatches and installation failures.
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

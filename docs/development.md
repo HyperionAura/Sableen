@@ -526,7 +526,11 @@ Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`�
 
 样片在 51% 和 81% 两处测得后三集的连续预取量分别为 1.5、1、0.5 MiB 和 2.5、2、1.5 MiB。第 2 集接播时从第 2,621,440 字节继续请求。双向切集、切档、下载、离线播放和画中画通过。另随机检查了三部短剧和三部漫剧的官网首集，实际尺寸分别为 360×640 和 640×360。Web 抽样不覆盖 App 按需片源。
 
-在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。连续搜索检查等待编辑器恢复文本，并用固定的榜单和搜索响应验证两次查询。离线检查独立于浏览器的动画帧等待 Service Worker 激活，超时时输出注册和缓存状态。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
+在项目根目录运行 Chrome 回归。脚本加载正式 Web 构建，在启动播放器出现时通过「剧场」按钮进入目录。连续搜索检查等待编辑器恢复文本，并用固定的榜单和搜索响应验证两次查询。Android 冒烟测试通过系统返回退出启动播放器，然后验证剧场频道。[Chrome 测试](../tool/ci/web.cjs) · [Android 测试](../tool/ci-rs/src/android.rs)
+
+升级时，Service Worker 按清单逐批校验并写入新版缓存，每批最多 8 个文件、合计不超过 8 MiB，单个超限文件独立处理。安装失败时清理新版缓存，旧版继续提供服务。新旧缓存共存期间需要足够的站点存储空间。
+
+更新测试先安装只缓存 `index.html` 的旧版 Service Worker，避免在测试环境重复存储整套资源。脚本模拟 GitHub 先发布、站点随后部署，核对两次 `version.json` 响应，再通过「更新并刷新」安装发行包中的原始 Worker。测试核对新文档、缓存替换和断网进入剧场。失败时优先查看 `Update request`、`Worker error` 和 `Worker transitions`，区分点击未触发请求、版本不符和安装失败。
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

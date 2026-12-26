@@ -8,6 +8,7 @@ import 'package:web/web.dart' as web;
 
 import 'download_status.dart';
 import 'episode_media.dart';
+import 'offline_web_worker.dart';
 import 'playback_source.dart';
 import 'src/rust/api/library.dart';
 
@@ -183,11 +184,13 @@ class DownloadQueue extends ChangeNotifier {
         .querySelector('meta[name="sableen-offline-worker"]')
         ?.getAttribute('content');
     if (filename == null) return;
-    final script = Uri.parse(web.document.baseURI).resolve(filename);
-    final registration = await web.window.navigator.serviceWorker
-        .register(script.toString().toJS)
-        .toDart;
-    if (registration.active?.scriptURL == script.toString()) return;
+    final base = Uri.parse(web.document.baseURI);
+    final workers = web.window.navigator.serviceWorker;
+    final current = await workers.getRegistration(base.toString()).toDart;
+    if (isOfflineWorker(base, current?.active?.scriptURL)) return;
+    final script = base.resolve(filename);
+    final registration = await workers.register(script.toString().toJS).toDart;
+    if (isOfflineWorker(base, registration.active?.scriptURL)) return;
     final worker = registration.installing ?? registration.waiting;
     if (worker == null) throw StateError('Offline installation unavailable');
     final ready = Completer<void>();

@@ -6,8 +6,14 @@ async function prepareMediaRequests() {
   if (!workers) return false;
   const scope = new URL('.', document.baseURI);
   const stream = new URL('sableen-stream.js', scope).href;
-  const offline = new URL('sableen-offline.js', scope).href;
-  const controlsMedia = () => [stream, offline].includes(workers.controller?.scriptURL);
+  const controlsMedia = () => {
+    const script = workers.controller?.scriptURL;
+    if (script === stream) return true;
+    if (!script) return false;
+    const filename = new URL(script).pathname.split('/').at(-1);
+    return /^sableen-offline(?:-[a-f0-9]{64})?\.js$/.test(filename) &&
+      script === new URL(filename, scope).href;
+  };
   if (!controlsMedia()) {
     const registration = await workers.getRegistration(document.baseURI);
     if (registration?.scope !== scope.href) await workers.register(stream);

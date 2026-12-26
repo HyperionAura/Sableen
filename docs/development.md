@@ -530,7 +530,9 @@ Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`�
 
 升级时，Service Worker 按清单逐批校验并写入新版缓存，每批最多 8 个文件、合计不超过 8 MiB，单个超限文件独立处理。安装失败时清理新版缓存，旧版继续提供服务。新旧缓存共存期间需要足够的站点存储空间。
 
-更新测试先安装只缓存 `index.html` 的旧版 Service Worker，避免在测试环境重复存储整套资源。脚本模拟 GitHub 先发布、站点随后部署，核对两次 `version.json` 响应，再通过「更新并刷新」安装发行包中的原始 Worker。测试核对新文档、缓存替换和断网进入剧场。失败时优先查看 `Update request`、`Worker error` 和 `Worker transitions`，区分点击未触发请求、版本不符和安装失败。
+打包工具把离线资源清单对应的 Worker 文件名写入 `version.json` 的 `offline_worker` 字段。已有离线缓存的用户点击「更新并刷新」时，应用从该 URL 注册新版 Worker，等它激活后再刷新。部署时应随发行包一起上传 `version.json` 及其指向的 Worker 文件。
+
+更新测试先安装只缓存 `index.html` 的旧版 Service Worker，并在固定脚本 URL 保留这份旧脚本。脚本模拟 GitHub 先发布、站点随后部署，核对两次 `version.json` 响应，再通过「更新并刷新」安装发行包中的新版 Worker。测试核对接管页面的脚本、新文档、缓存替换和断网进入剧场。失败时可查看 `Update request`、`Worker error` 和 `Worker transitions`。
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

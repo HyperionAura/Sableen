@@ -33,7 +33,11 @@ self.addEventListener("install", (event) => {
     (async () => {
       const cache = await caches.open(cacheName);
       try {
-        await cacheShell(cache);
+        // The fixed and versioned script URLs can refer to the same shell.
+        const cached = await cache.keys();
+        if (cached.length !== files.size || !cached.every(request => files.has(request.url))) {
+          await cacheShell(cache);
+        }
         if (self.registration.active?.scriptURL !== self.location.href)
           await self.skipWaiting();
       } catch (error) {

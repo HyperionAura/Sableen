@@ -530,7 +530,9 @@ Run the Chrome checks from the project root. The script loads the release build 
 
 During an upgrade the service worker verifies and caches up to eight files and 8 MiB per batch. Larger files are processed individually. If installation fails, the worker removes the incomplete cache and the previous worker continues serving the app. The origin needs room for both caches during installation.
 
-The update test starts with a previous worker that caches only `index.html` so the test does not store the entire distribution twice. It simulates a GitHub release followed by site deployment, checks both `version.json` responses and uses **Update and reload** to install the unmodified worker from the archive. It verifies a new document, replacement of the old cache and access to Theater offline. On failure, check `Update request`, `Worker error` and `Worker transitions` to distinguish missing requests, version mismatches and installation failures.
+Staging records the offline worker filename for the asset manifest in the `offline_worker` field of `version.json`. For users with an offline cache, **Update and reload** registers the worker at that URL and waits for activation before reloading. Deploy `version.json` and the worker it names together with the rest of the archive.
+
+The update check installs a test predecessor that caches only `index.html` and keeps serving it at the fixed script URL. It simulates a GitHub release followed by site deployment, checks both `version.json` responses, and uses **Update and reload** to install the new worker from the archive. It verifies the page controller, a new document, cache replacement, and offline catalog startup. On failure, check `Update request`, `Worker error`, and `Worker transitions`.
 
 ```sh
 npm ci --prefix tool/ci --ignore-scripts

@@ -16,13 +16,14 @@ const mime = {
 let disconnected = false;
 const mediaRanges = new Map();
 const deployment = new Map();
+const offlineWorkerPath = /\/sableen-offline(?:-[a-f0-9]{64})?\.js$/;
 const server = http.createServer((req, res) => {
   if (disconnected) {
     req.socket.destroy();
     return;
   }
   const pathname = new URL(req.url, "http://localhost").pathname;
-  const updateRequest = pathname === '/version.json' || pathname === '/sableen-offline.js';
+  const updateRequest = pathname === '/version.json' || offlineWorkerPath.test(pathname);
   if (updateRequest) {
     console.log('Update request:', pathname, deployment.has(pathname) ? 'fixture' : 'archive');
   }
@@ -567,6 +568,7 @@ async function installPreviousShell(page) {
 async function checkUpdate(page) {
   const releaseEndpoint = 'https://api.github.com/repos/HyperionAura/Sableen/releases/latest';
   const version = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8'));
+  assert.match(version.offline_worker, /^sableen-offline-[a-f0-9]{64}\.js$/);
   const next = {...version, build_number: String(Number(version.build_number) + 1)};
   if (next.build_number === '100') {
     const code = version.version.split('.').reduce((v, n) => v * 100 + Number(n), 0) + 1;
@@ -579,7 +581,7 @@ async function checkUpdate(page) {
   const transitions = new Map();
   session.on('ServiceWorker.workerVersionUpdated', ({versions}) => {
     for (const {scriptURL, versionId, status} of versions) {
-      if (!scriptURL.endsWith('/sableen-offline.js')) continue;
+      if (!offlineWorkerPath.test(scriptURL)) continue;
       const states = transitions.get(versionId) ?? [];
       if (states.at(-1) !== status) states.push(status);
       transitions.set(versionId, states);
@@ -623,7 +625,8 @@ async function checkUpdate(page) {
     await unavailable.waitFor({timeout: 10000});
     assert.deepEqual(await page.evaluate(() => caches.keys()), [previous]);
 
-    deployment.delete('/sableen-offline.js');
+    // Keep the predecessor at the fixed URL. The deployment metadata must
+    // direct the app to the exact worker shipped in the archive.
     deployment.set('/version.json', JSON.stringify(next));
     const before = await page.evaluate(() => performance.timeOrigin);
     await requestUpdate(next);
@@ -635,10 +638,10 @@ async function checkUpdate(page) {
     assert.equal(await unavailable.count(), 0, 'The app rejected the deployed update');
     assert.notEqual(await page.evaluate(() => performance.timeOrigin), before, 'No new document');
     const state = await workerState(page);
-    assert.equal(state.controller, '/sableen-offline.js (activated)');
+    assert.equal(state.controller, `/${version.offline_worker} (activated)`);
     const shells = state.caches.filter(k => k.startsWith('sableen-shell:'));
-    assert.equal(shells.length, 1);
-    assert.notEqual(shells[0], previous, 'Previous offline cache survived the upgrade');
+    const revision = version.offline_worker.slice('sableen-offline-'.length, -'.js'.length);
+    assert.deepEqual(shells, [previous.replace(/previous$/, revision)]);
     console.log('Verified About, deployment checks and offline worker activation');
   } catch (error) {
     console.error('Worker transitions', Object.fromEntries(transitions));

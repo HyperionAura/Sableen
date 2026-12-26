@@ -5,6 +5,7 @@ import 'dart:js_interop';
 import 'package:http/http.dart' as http;
 import 'package:web/web.dart' as web;
 
+import '../offline_web_worker.dart';
 import 'platform.dart';
 import 'release.dart';
 
@@ -61,32 +62,62 @@ class _WebUpdates implements UpdatePlatform {
     }
     final workers = web.window.navigator.serviceWorker;
     final registration = await workers.getRegistration(base.toString()).toDart;
-    if (registration?.active?.scriptURL ==
-        base.resolve('sableen-offline.js').toString()) {
-      await registration!.update().toDart.timeout(const Duration(seconds: 30));
-      final worker = registration.waiting ?? registration.installing;
+    final previous = registration?.active;
+    if (registration != null && isOfflineWorker(base, previous?.scriptURL)) {
+      final filename = info['offline_worker'];
+      final web.ServiceWorker? worker;
+      if (filename == null) {
+        // Support sites still deploying the fixed worker URL.
+        await registration.update().toDart.timeout(const Duration(seconds: 30));
+        worker =
+            registration.installing ??
+            registration.waiting ??
+            (registration.active != previous ? registration.active : null);
+      } else {
+        if (filename is! String || !versionedOfflineWorker.hasMatch(filename)) {
+          throw UpdateFailure.deployment;
+        }
+        final script = base.resolve(filename).toString();
+        // Register the exact shell named by the site's deployed build.
+        final update = await workers
+            .register(
+              script.toJS,
+              web.RegistrationOptions(updateViaCache: 'none'),
+            )
+            .toDart
+            .timeout(const Duration(seconds: 30));
+        worker = [
+          update.installing,
+          update.waiting,
+          update.active,
+        ].where((candidate) => candidate?.scriptURL == script).firstOrNull;
+      }
       if (worker == null) throw UpdateFailure.deployment;
-      final ready = Completer<void>();
-      void changed(web.Event? _) {
-        if (ready.isCompleted) return;
-        if (worker.state == 'installed') {
-          worker.postMessage('sableen-activate'.toJS);
-        }
-        if (worker.state == 'activated' || worker.state == 'redundant') {
-          ready.complete();
-        }
-      }
-
-      final listener = changed.toJS;
-      worker.addEventListener('statechange', listener);
-      try {
-        changed(null);
-        await ready.future.timeout(const Duration(minutes: 3));
-      } finally {
-        worker.removeEventListener('statechange', listener);
-      }
-      if (worker.state != 'activated') throw UpdateFailure.deployment;
+      await _activate(worker);
     }
     web.window.location.reload();
+  }
+
+  Future<void> _activate(web.ServiceWorker worker) async {
+    final ready = Completer<void>();
+    void changed(web.Event? _) {
+      if (ready.isCompleted) return;
+      if (worker.state == 'installed') {
+        worker.postMessage('sableen-activate'.toJS);
+      }
+      if (worker.state == 'activated' || worker.state == 'redundant') {
+        ready.complete();
+      }
+    }
+
+    final listener = changed.toJS;
+    worker.addEventListener('statechange', listener);
+    try {
+      changed(null);
+      await ready.future.timeout(const Duration(minutes: 3));
+    } finally {
+      worker.removeEventListener('statechange', listener);
+    }
+    if (worker.state != 'activated') throw UpdateFailure.deployment;
   }
 }

@@ -20,6 +20,8 @@ fn write(root: &Path, name: &str, contents: &str) -> Result<()> {
 }
 
 pub fn stage(root: &Path) -> Result<()> {
+    let mut metadata: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_reader(File::open(root.join("version.json"))?)?;
     let index = fs::read_to_string(root.join("index.html"))?;
     let html = if index.contains(MARKER) {
         index
@@ -65,12 +67,13 @@ pub fn stage(root: &Path) -> Result<()> {
     let worker = include_str!("../../offline_worker.js")
         .replace("__SABLEEN_ASSETS__", &serde_json::to_string(&assets)?);
     let version = hex::encode(digest(worker.as_bytes())?);
-    write(
-        root,
-        "sableen-offline.js",
-        &worker.replace("__SABLEEN_VERSION__", &version),
-    )?;
-    write(root, "index.html", &html)
+    let worker_file = format!("sableen-offline-{version}.js");
+    let worker = worker.replace("__SABLEEN_VERSION__", &version);
+    write(root, &worker_file, &worker)?;
+    write(root, "sableen-offline.js", &worker)?;
+    write(root, "index.html", &html)?;
+    metadata.insert("offline_worker".into(), worker_file.into());
+    write(root, "version.json", &serde_json::to_string(&metadata)?)
 }
 
 #[cfg(test)]
@@ -82,6 +85,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         fs::write(root.join("index.html"), "<head></head>")?;
+        fs::write(root.join("version.json"), r#"{"app_name":"sableen"}"#)?;
         fs::create_dir(root.join("assets"))?;
         fs::write(root.join("assets/show.mp4"), "media")?;
         fs::write(root.join("assets/catalog.json"), "{}")?;
@@ -94,8 +98,19 @@ mod tests {
             assert!(first.contains(&entry), "missing or incorrect entry: {name}");
         }
         assert!(!first.contains("assets/show.mp4"));
+        let metadata = fs::read_to_string(root.join("version.json"))?;
+        let version: serde_json::Value = serde_json::from_str(&metadata)?;
+        assert_eq!(version["app_name"], "sableen");
+        let worker_file = version["offline_worker"].as_str().unwrap();
+        assert_eq!(fs::read_to_string(root.join(worker_file))?, first);
         stage(root)?;
         assert_eq!(fs::read_to_string(root.join("sableen-offline.js"))?, first);
+        assert_eq!(fs::read_to_string(root.join("version.json"))?, metadata);
+        fs::write(root.join("assets/catalog.json"), r#"{"updated":true}"#)?;
+        stage(root)?;
+        let next: serde_json::Value =
+            serde_json::from_reader(File::open(root.join("version.json"))?)?;
+        assert_ne!(next["offline_worker"], version["offline_worker"]);
         Ok(())
     }
 }

@@ -544,10 +544,14 @@ async function checkUpdate(page) {
     const script = fs.readFileSync(path.join(root, 'sableen-offline.js'), 'utf8');
     deployment.set('/sableen-offline.js', script.replace('${prefix}', '${prefix}updated-'));
     deployment.set('/version.json', JSON.stringify(next));
+    // The update is complete once the browser has created the new document
+    // and Flutter has mounted. A full `load` event can remain pending on a
+    // GitHub runner when an unrelated media request is slow or interrupted.
     await Promise.all([
-      page.waitForEvent('load', {timeout: 120000}),
+      page.waitForEvent('domcontentloaded', {timeout: 120000}),
       reload.press('Enter'),
     ]);
+    await page.locator('flt-glass-pane').waitFor({state: 'attached', timeout: 120000});
     const caches = await page.evaluate(() => window.caches.keys());
     assert.equal(caches.filter(k => k.startsWith('sableen-shell:')).length, 1);
     assert(caches.some(k => k.includes(':updated-')), 'The new offline worker did not activate');

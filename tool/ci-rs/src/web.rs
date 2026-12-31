@@ -1,10 +1,13 @@
 use crate::{
     assets::{files, relative_name},
     digest,
+    document::read,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Error, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use nextjson::{Value, formats::Json};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::Write,
     path::Path,
@@ -20,8 +23,7 @@ fn write(root: &Path, name: &str, contents: &str) -> Result<()> {
 }
 
 pub fn stage(root: &Path) -> Result<()> {
-    let mut metadata: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_reader(File::open(root.join("version.json"))?)?;
+    let mut metadata: BTreeMap<String, Value> = read(root.join("version.json"), Json)?;
     let index = fs::read_to_string(root.join("index.html"))?;
     let html = if index.contains(MARKER) {
         index
@@ -64,8 +66,8 @@ pub fn stage(root: &Path) -> Result<()> {
         }
     }
     assets.sort_unstable();
-    let worker = include_str!("../../offline_worker.js")
-        .replace("__SABLEEN_ASSETS__", &serde_json::to_string(&assets)?);
+    let assets = nextjson::to_string(&assets).map_err(Error::msg)?;
+    let worker = include_str!("../../offline_worker.js").replace("__SABLEEN_ASSETS__", &assets);
     let version = hex::encode(digest(worker.as_bytes())?);
     let worker_file = format!("sableen-offline-{version}.js");
     let worker = worker.replace("__SABLEEN_VERSION__", &version);
@@ -73,7 +75,8 @@ pub fn stage(root: &Path) -> Result<()> {
     write(root, "sableen-offline.js", &worker)?;
     write(root, "index.html", &html)?;
     metadata.insert("offline_worker".into(), worker_file.into());
-    write(root, "version.json", &serde_json::to_string(&metadata)?)
+    let metadata = nextjson::to_string(&metadata).map_err(Error::msg)?;
+    write(root, "version.json", &metadata)
 }
 
 #[cfg(test)]
@@ -85,7 +88,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         fs::write(root.join("index.html"), "<head></head>")?;
-        fs::write(root.join("version.json"), r#"{"app_name":"sableen"}"#)?;
+        let version_path = root.join("version.json");
+        fs::write(
+            &version_path,
+            r#"{"build_number":"3","app_name":"sableen"}"#,
+        )?;
         fs::create_dir(root.join("assets"))?;
         fs::write(root.join("assets/show.mp4"), "media")?;
         fs::write(root.join("assets/catalog.json"), "{}")?;
@@ -94,22 +101,22 @@ mod tests {
         for name in ["index.html", "assets/catalog.json"] {
             let bytes = fs::read(root.join(name))?;
             let integrity = format!("sha256-{}", STANDARD.encode(digest(&*bytes)?));
-            let entry = serde_json::to_string(&(name, integrity, bytes.len()))?;
+            let entry = format!(r#"["{name}","{integrity}",{}]"#, bytes.len());
             assert!(first.contains(&entry), "missing or incorrect entry: {name}");
         }
         assert!(!first.contains("assets/show.mp4"));
-        let metadata = fs::read_to_string(root.join("version.json"))?;
-        let version: serde_json::Value = serde_json::from_str(&metadata)?;
-        assert_eq!(version["app_name"], "sableen");
+        let metadata = fs::read_to_string(&version_path)?;
+        let version: Value = read(&version_path, Json)?;
+        assert_eq!(version["app_name"].as_str(), Some("sableen"));
+        assert_eq!(version["build_number"].as_str(), Some("3"));
         let worker_file = version["offline_worker"].as_str().unwrap();
         assert_eq!(fs::read_to_string(root.join(worker_file))?, first);
         stage(root)?;
         assert_eq!(fs::read_to_string(root.join("sableen-offline.js"))?, first);
-        assert_eq!(fs::read_to_string(root.join("version.json"))?, metadata);
+        assert_eq!(fs::read_to_string(&version_path)?, metadata);
         fs::write(root.join("assets/catalog.json"), r#"{"updated":true}"#)?;
         stage(root)?;
-        let next: serde_json::Value =
-            serde_json::from_reader(File::open(root.join("version.json"))?)?;
+        let next: Value = read(&version_path, Json)?;
         assert_ne!(next["offline_worker"], version["offline_worker"]);
         Ok(())
     }

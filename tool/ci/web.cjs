@@ -405,6 +405,61 @@ async function checkStagedRanges(element, upcoming) {
   return previous[0];
 }
 
+async function checkPortraitStage(page) {
+  const original = page.viewportSize();
+  try {
+    for (const [width, height] of [[360, 800], [900, 1280], [1600, 900]]) {
+      await page.setViewportSize({width, height});
+      await page.waitForFunction(() => {
+        const v = document.querySelector('video');
+        if (!v?.paused || v.videoWidth * 16 !== v.videoHeight * 9) return false;
+        const r = v.getBoundingClientRect();
+        const width = Math.min(innerWidth, innerHeight * 9 / 16);
+        return Math.abs(r.width - width) < 2 && Math.abs(r.height - width * 16 / 9) < 2 &&
+          Math.abs(r.left + r.width / 2 - innerWidth / 2) < 2 &&
+          Math.abs(r.top + r.height / 2 - innerHeight / 2) < 2;
+      }, null, {timeout: 8000});
+    }
+    console.log('Verified centered 9:16 playback in phone, tablet and desktop viewports.');
+  } finally {
+    await page.setViewportSize(original);
+  }
+}
+
+async function checkPlaybackKeys(page, element, previous, next) {
+  const waitForEpisode = source => page.waitForFunction(
+    ({ video, source }) => video.isConnected && video.currentSrc === source &&
+      !video.paused && video.videoWidth > 0 && video.currentTime > .25,
+    {video: element, source},
+  );
+  await page.keyboard.press('Space');
+  await page.waitForFunction(v => v.paused && !v.seeking, element);
+  const start = await element.evaluate(v => v.currentTime);
+  const {width, height} = page.viewportSize();
+  const expectSeek = delta => page.waitForFunction(
+      ({v, target}) => v.paused && !v.seeking && Math.abs(v.currentTime - target) < .55,
+      {v: element, target: start + delta},
+  );
+  await page.keyboard.press('ArrowRight');
+  await expectSeek(5);
+  await page.keyboard.press('ArrowLeft');
+  await expectSeek(0);
+  await page.mouse.click(width * .85, height * .5);
+  await expectSeek(5);
+  await page.mouse.click(width * .15, height * .5);
+  await expectSeek(0);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expectSeek(10);
+  await page.keyboard.press('Space');
+  await waitForEpisode(next);
+  await page.keyboard.press('ArrowUp');
+  await waitForEpisode(previous);
+  await page.keyboard.press('ArrowDown');
+  await waitForEpisode(next);
+  console.log('Verified pause, five-second seeks by key and pointer, and episode keys.');
+}
+
 async function checkEpisodeTransition(browser, url, drama, renditions) {
   const episodes = fullEpisodes(drama);
   const index = episodes.findIndex(Boolean);
@@ -459,6 +514,7 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
       assert.equal(ranges.at(-1), tail, 'Playback did not continue at the cached boundary');
       console.log('Verified three staged prefixes and autoplay after', prefix, 'cached bytes.');
       mediaRanges.clear();
+      await checkPlaybackKeys(page, element, original, next);
     }
     const { width, height } = await page.evaluate(() => ({
       width: innerWidth,
@@ -981,6 +1037,9 @@ async function test() {
         );
         saved = alternate;
         savedSizes.set(title, [alternate.width, alternate.height]);
+        if (process.env.SABLEEN_VERIFY_PREFETCH === 'true' && alternate.height > alternate.width) {
+          await checkPortraitStage(page);
+        }
       }
       await page.mouse.move(70, 70);
       await page

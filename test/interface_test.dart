@@ -1553,7 +1553,7 @@ void main() {
       expect(fullscreenToggles, 1);
       expect(pickerToggles, 1);
       expect(episodes, [1, -1]);
-      expect(seeks, [-10000, 10000]);
+      expect(seeks, [-5000, 5000]);
     },
   );
 

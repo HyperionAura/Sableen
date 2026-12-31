@@ -1,8 +1,11 @@
 use super::*;
-use crate::assets::{read_json, rows, text};
+use crate::{
+    assets::{rows, text},
+    document::{field, read, unsigned},
+};
 use image::{RgbImage, imageops};
+use nextjson::{Value, formats::Json};
 use rust_lib_sableen::api::theater::{fetch_publisher_playlist, fetch_publisher_segments};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
@@ -12,8 +15,8 @@ static CONNECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?im)Active default network:\s*(none|null)\s*$").unwrap());
 
 fn first_title(key: &str) -> Result<Value> {
-    let catalog = read_json(format!("assets/catalogs/{key}.json"))?;
-    rows(&catalog["dramas"])?
+    let catalog = read(format!("assets/catalogs/{key}.json"), Json)?;
+    rows(field(&catalog, "dramas"))?
         .first()
         .cloned()
         .context("Empty Android catalog")
@@ -59,46 +62,42 @@ fn find_title(category: &str, title: &str) -> Result<Node> {
 }
 
 fn publisher_episode(title: &Value) -> Result<(Value, Value)> {
-    let edition_sources = read_json("assets/publishers/flickreels-sources.json")?;
-    let editions = read_json("assets/publishers/flickreels.json")?;
+    let edition_sources = read("assets/publishers/flickreels-sources.json", Json)?;
+    let editions = read("assets/publishers/flickreels.json", Json)?;
+    let title_id = field(title, "id");
     let source = rows(&edition_sources)?
         .iter()
-        .find(|source| source["catalogId"] == title["id"]);
+        .find(|source| field(source, "catalogId") == title_id);
     let edition = source.and_then(|source| {
-        rows(&editions["dramas"])
+        rows(field(&editions, "dramas"))
             .ok()?
             .iter()
-            .find(|edition| edition["id"] == source["editionId"])
+            .find(|edition| field(edition, "id") == field(source, "editionId"))
     });
-    let full = rows(&title["episodes"])?
+    let full = rows(field(title, "episodes"))?
         .iter()
         .filter(|episode| {
-            episode["durationMs"]
-                .as_u64()
-                .zip(episode["listedMs"].as_u64())
+            unsigned(field(episode, "durationMs"))
+                .zip(unsigned(field(episode, "listedMs")))
                 .is_some_and(|(actual, listed)| {
                     actual > 0 && listed > 0 && actual.abs_diff(listed) <= 1000
                 })
-                && episode["bytes"].as_u64().is_some_and(|bytes| bytes > 0)
-                && episode["sha256"]
+                && unsigned(field(episode, "bytes")).is_some_and(|bytes| bytes > 0)
+                && field(episode, "sha256")
                     .as_str()
                     .is_some_and(crate::assets::valid_hash)
         })
         .collect::<Vec<_>>();
-    let separate = full.is_empty() && edition.is_some_and(|edition| edition["id"] != title["id"]);
-    let order = if separate {
-        rows(&edition.unwrap()["published_ids"])?
-    } else {
-        rows(&title["published_ids"])?
-    };
-    for id in order {
-        if let Some(episode) = full.iter().find(|episode| episode["id"] == *id) {
+    let separate = edition.filter(|edition| full.is_empty() && field(edition, "id") != title_id);
+    for id in rows(field(separate.unwrap_or(title), "published_ids"))? {
+        if let Some(episode) = full.iter().find(|episode| field(episode, "id") == id) {
             return Ok(((*episode).clone(), Value::Null));
         }
-        if let Some(edition) = edition.filter(|edition| separate || edition["id"] == title["id"])
-            && let Some(episode) = rows(&edition["episodes"])?
+        if let Some(edition) =
+            edition.filter(|edition| separate.is_some() || field(edition, "id") == title_id)
+            && let Some(episode) = rows(field(edition, "episodes"))?
                 .iter()
-                .find(|episode| episode["id"] == *id)
+                .find(|episode| field(episode, "id") == id)
         {
             return Ok((
                 episode.clone(),
@@ -112,7 +111,7 @@ fn publisher_episode(title: &Value) -> Result<(Value, Value)> {
 }
 
 fn reference_input(episode: &Value, source: &Value, scratch: &Path) -> Result<String> {
-    let renditions = read_json("assets/renditions/index.json")?;
+    let renditions: Value = read("assets/renditions/index.json", Json)?;
     if let Some(converted) = renditions.get(text(episode, "sha256")?) {
         return Ok(format!(
             "assets/renditions/{}.mp4",
@@ -129,18 +128,14 @@ fn reference_input(episode: &Value, source: &Value, scratch: &Path) -> Result<St
         .1
         .parse()?;
     let name = text(source, "episodeName")?.replace("{n}", &number.to_string());
-    let duration = u32::try_from(
-        episode["listedMs"]
-            .as_u64()
-            .context("Missing listed duration")?,
-    )?;
+    let duration =
+        u32::try_from(unsigned(field(episode, "listedMs")).context("Missing listed duration")?)?;
     let playlist = fetch_publisher_playlist(url.into(), name, duration, "DIRECT".into())
         .map_err(anyhow::Error::msg)?;
     let segments = fetch_publisher_segments(playlist, duration, "DIRECT".into())
         .map_err(anyhow::Error::msg)?;
-    let mut remaining = episode["bytes"]
-        .as_u64()
-        .context("Missing publisher byte count")?;
+    let mut remaining =
+        unsigned(field(episode, "bytes")).context("Missing publisher byte count")?;
     let mut digest = Sha256::new();
     let path = scratch.join("publisher.ts");
     let mut file = fs::File::create(&path)?;
@@ -234,11 +229,17 @@ fn reference_frames(episode: &Value, source: &Value) -> Result<Reference> {
         ],
         30,
     )?;
-    let info: Value = serde_json::from_slice(&probe)?;
-    let width = info["streams"][0]["width"]
+    let info: Value = nextjson::from_slice(&probe)
+        .map_err(anyhow::Error::msg)
+        .context("Parse ffprobe JSON")?;
+    let stream = field(&info, "streams")
+        .as_array()
+        .and_then(|streams| streams.first())
+        .context("Missing video stream")?;
+    let width = field(stream, "width")
         .as_f64()
         .context("Missing video width")?;
-    let height = info["streams"][0]["height"]
+    let height = field(stream, "height")
         .as_f64()
         .context("Missing video height")?;
     ensure!(width > 0.0 && height > 0.0, "Invalid reference dimensions");
@@ -276,7 +277,7 @@ fn reference_frames(episode: &Value, source: &Value) -> Result<Reference> {
         .chunks_exact(stride)
         .map(|frame| signature(&RgbImage::from_raw(32, 32, frame.to_vec()).unwrap()))
         .collect();
-    let minimum = if episode["durationMs"].as_u64().unwrap_or(0) > 15_000 {
+    let minimum = if unsigned(field(episode, "durationMs")).unwrap_or(0) > 15_000 {
         Duration::from_secs(10)
     } else {
         Duration::ZERO

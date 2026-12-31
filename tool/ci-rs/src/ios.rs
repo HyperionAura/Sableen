@@ -1,6 +1,7 @@
-use anyhow::{Context, Result, bail, ensure};
+use crate::document::field;
+use anyhow::{Context, Error, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::Value;
+use nextjson::Value;
 use std::{
     env, fs, io,
     process::Command,
@@ -12,7 +13,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn device(devices: &Value) -> Result<&str> {
     let prefix = "com.apple.CoreSimulator.SimRuntime.iOS-";
-    let mut runtimes = devices["devices"]
+    let mut runtimes = field(devices, "devices")
         .as_object()
         .context("Missing simulator runtimes")?
         .iter()
@@ -35,21 +36,26 @@ fn device(devices: &Value) -> Result<&str> {
         if let Some(phone) = entries
             .iter()
             .filter(|device| {
-                device["isAvailable"] == true
-                    && device["name"]
+                field(device, "isAvailable").as_bool() == Some(true)
+                    && field(device, "name")
                         .as_str()
                         .is_some_and(|name| name.starts_with("iPhone"))
             })
-            .min_by_key(|device| device["state"] != "Booted")
+            .min_by_key(|device| field(device, "state").as_str() != Some("Booted"))
         {
-            return phone["udid"].as_str().context("Missing simulator UDID");
+            return field(phone, "udid")
+                .as_str()
+                .context("Missing simulator UDID");
         }
     }
     bail!("No available iPhone simulator")
 }
 
 pub fn select_device() -> Result<()> {
-    let list = serde_json::from_reader(io::stdin().lock())?;
+    let input = io::read_to_string(io::stdin().lock())?;
+    let list = nextjson::from_str(&input)
+        .map_err(Error::msg)
+        .context("Parse simulator JSON")?;
     println!("{}", device(&list)?);
     Ok(())
 }
@@ -179,7 +185,7 @@ mod tests {
 
     #[test]
     fn newest_ios_runtime_wins_and_booted_iphone_is_preferred() {
-        let device_list = serde_json::json!({"devices": {
+        let device_list = nextjson::json!({"devices": {
             "com.apple.CoreSimulator.SimRuntime.iOS-18-9": [{"udid":"old","isAvailable":true,"name":"iPhone","state":"Booted"}],
             "com.apple.CoreSimulator.SimRuntime.iOS-18-10": [
                 {"udid":"off","isAvailable":true,"name":"iPhone","state":"Shutdown"},

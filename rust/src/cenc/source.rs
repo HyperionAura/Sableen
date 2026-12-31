@@ -5,14 +5,25 @@ use courierust::courierust_client::Client;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::thread;
 
 pub(super) const BLOCK: usize = 256 * 1024;
 const PLAYBACK_BLOCKS: usize = MEDIA_RANGES / 2;
 const PREFIX_LIMIT: usize = 64 << 20;
+const BLOCK_SIZE: NonZeroUsize = NonZeroUsize::new(BLOCK).unwrap();
+
+fn check_open(closed: &AtomicBool) -> io::Result<()> {
+    if closed.load(Ordering::Acquire) {
+        Err(io::Error::other("closed media session"))
+    } else {
+        Ok(())
+    }
+}
 
 struct CachedBlock {
     start: usize,
@@ -42,6 +53,54 @@ pub(crate) enum Source {
 }
 
 impl Source {
+    /// The consumer borrows the producer's allocation. A cached ciphertext block
+    /// must stay immutable, so only those hits need a private playback buffer.
+    pub fn stream(
+        &self,
+        size: usize,
+        range: Range<usize>,
+        closed: &AtomicBool,
+        mut consume: impl FnMut(usize, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if range.end > size || range.start > range.end {
+            return Err(io::Error::other("read outside MP4"));
+        }
+        check_open(closed)?;
+        if let Self::Https(remote) = self
+            && !remote.has_prefix(range.start)
+        {
+            return remote.stream(size, range, closed, consume);
+        }
+        let mut pos = range.start;
+        let mut scratch = Vec::new();
+        for part in sableen_media_core::block_ranges(range.clone(), BLOCK_SIZE) {
+            check_open(closed)?;
+            scratch.resize(part.len(), 0);
+            match self {
+                Self::File(_) => self.read(size, pos, &mut scratch, closed)?,
+                Self::Https(remote) => {
+                    let ready = remote.read_prefix(pos, &mut scratch);
+                    if ready == 0 {
+                        break;
+                    }
+                    scratch.truncate(ready);
+                }
+            }
+            check_open(closed)?;
+            consume(pos, &mut scratch)?;
+            pos += scratch.len();
+            if pos < part.end {
+                break;
+            }
+        }
+        if pos < range.end
+            && let Self::Https(remote) = self
+        {
+            remote.stream(size, pos..range.end, closed, consume)?;
+        }
+        Ok(())
+    }
+
     pub fn open(source: String, size: usize, route: &str) -> io::Result<Self> {
         if Path::new(&source).is_absolute() {
             let file = File::open(source)?;
@@ -91,22 +150,13 @@ impl Source {
         let Self::Https(remote) = self else {
             return Ok(true);
         };
-        // Only writers serialize. Playback can read a committed prefix or join
-        // the one outstanding range it needs while the other lanes are busy.
+
         let _writer = remote
             .writer
             .lock()
             .map_err(|_| io::Error::other("prefetch lock"))?;
-        let check_open = || {
-            if closed.load(Ordering::Acquire) {
-                Err(io::Error::other("closed media session"))
-            } else {
-                Ok(())
-            }
-        };
-        check_open()?;
-        // Cache upstream bytes only. Content keys and decrypted media never
-        // leave the session. The OS removes this file on close or process exit.
+        check_open(closed)?;
+
         let lock = || {
             remote
                 .prefix
@@ -132,13 +182,15 @@ impl Source {
         let stop = target.min(start + lanes * BLOCK);
         let load = |pos| {
             let _lane = remote.lane(pos)?;
-            check_open()?;
-            remote.block(size, pos, BLOCK.min(stop - pos), true, closed)
+            check_open(closed)?;
+            remote.block(size, pos, BLOCK.min(stop - pos), true, || {
+                closed.load(Ordering::Acquire)
+            })
         };
         let commit = |pos, bytes: Bytes| -> io::Result<()> {
             let _lane = remote.lane(pos)?;
             let mut guard = lock()?;
-            check_open()?;
+            check_open(closed)?;
             let prefix = guard.as_mut().unwrap();
             debug_assert_eq!(pos, prefix.len);
             prefix.file.seek(SeekFrom::Start(pos as u64))?;
@@ -153,7 +205,7 @@ impl Source {
         let result = thread::scope(|scope| {
             let mut tasks = Vec::with_capacity((stop - start - 1) / BLOCK);
             for pos in (start + BLOCK..stop).step_by(BLOCK) {
-                check_open()?;
+                check_open(closed)?;
                 let task = thread::Builder::new()
                     .name("media-range".into())
                     .spawn_scoped(scope, move || load(pos))?;
@@ -210,6 +262,98 @@ impl Remote {
         }
     }
 
+    fn has_prefix(&self, pos: usize) -> bool {
+        self.prefix
+            .lock()
+            .is_ok_and(|guard| guard.as_ref().is_some_and(|p| pos < p.len))
+    }
+
+    fn playback_block(
+        &self,
+        size: usize,
+        part: &Range<usize>,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Vec<u8>> {
+        let _lane = self.lane(part.start)?;
+        if cancelled() {
+            return Err(io::Error::other("cancelled media range"));
+        }
+        if self.has_prefix(part.start) {
+            let mut bytes = vec![0; part.len()];
+            if self.read_prefix(part.start, &mut bytes) == part.len() {
+                return Ok(bytes);
+            }
+        }
+        let data = self.block(size, part.start, part.len(), false, &cancelled)?;
+        if cancelled() {
+            return Err(io::Error::other("cancelled media range"));
+        }
+        Ok(data.into_vec())
+    }
+
+    /// One ordered stream per decoder request. Each lane hands off its block
+    /// before starting the next, so socket backpressure also bounds read-ahead.
+    fn stream(
+        &self,
+        size: usize,
+        range: Range<usize>,
+        closed: &AtomicBool,
+        mut consume: impl FnMut(usize, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let count = (range.end - 1) / BLOCK - range.start / BLOCK + 1;
+        let stopped = AtomicBool::new(false);
+        // A seek closes this decoder response while the session stays usable.
+        // Check both signals inside the lane lock and before every HTTP retry.
+        let cancelled = || stopped.load(Ordering::Acquire) || closed.load(Ordering::Acquire);
+        if count == 1 {
+            let mut bytes = self.playback_block(size, &range, cancelled)?;
+            check_open(closed)?;
+            return consume(range.start, &mut bytes);
+        }
+        let lanes = count.min(MEDIA_RANGES);
+        thread::scope(|scope| {
+            let mut readers = Vec::with_capacity(lanes);
+            for lane in 0..lanes {
+                check_open(closed)?;
+                let (send, recv) = mpsc::sync_channel(0);
+                let demand = range.clone();
+                thread::Builder::new()
+                    .name("playback-range".into())
+                    .spawn_scoped(scope, move || {
+                        for part in sableen_media_core::block_ranges(demand, BLOCK_SIZE)
+                            .skip(lane)
+                            .step_by(lanes)
+                        {
+                            if cancelled() {
+                                break;
+                            }
+                            let result = self.playback_block(size, &part, cancelled);
+                            let failed = result.is_err();
+                            if send.send(result).is_err() || failed {
+                                break;
+                            }
+                        }
+                    })?;
+                readers.push(recv);
+            }
+            let result = sableen_media_core::block_ranges(range, BLOCK_SIZE)
+                .zip(readers.iter().cycle())
+                .try_for_each(|(part, ready)| {
+                    check_open(closed)?;
+                    let mut data = ready
+                        .recv()
+                        .map_err(|_| io::Error::other("range worker stopped"))??;
+                    check_open(closed)?;
+                    consume(part.start, &mut data)
+                });
+            stopped.store(true, Ordering::Release);
+            result
+        })
+    }
+
     fn read_prefix(&self, pos: usize, out: &mut [u8]) -> usize {
         if let Ok(mut guard) = self.prefix.lock()
             && let Some(prefix) = guard.as_mut()
@@ -226,21 +370,30 @@ impl Remote {
     }
 
     fn read(&self, size: usize, pos: usize, out: &mut [u8], closed: &AtomicBool) -> io::Result<()> {
-        let mut copied = self.read_prefix(pos, out);
-        while copied < out.len() {
-            let start = pos + copied;
-            let _lane = self.lane(start)?;
-            // The writer may have published and evicted this block while we
-            // waited for its request. Use the file instead of downloading twice.
-            let ready = self.read_prefix(start, &mut out[copied..]);
-            if ready > 0 {
-                copied += ready;
-                continue;
-            }
-            let count = (out.len() - copied).min(BLOCK - start % BLOCK);
-            out[copied..copied + count]
-                .copy_from_slice(&self.block(size, start, count, false, closed)?);
-            copied += count;
+        let copied = self.read_prefix(pos, out);
+        if copied == out.len() {
+            return Ok(());
+        }
+        let start = pos + copied;
+        let end = pos + out.len();
+        // Large moov tables use the same bounded pipeline as decoder reads.
+        // Small header probes copy straight from the immutable probe cache.
+        if start / BLOCK != (end - 1) / BLOCK {
+            return self.stream(size, start..end, closed, |offset, bytes| {
+                let i = offset - pos;
+                out[i..i + bytes.len()].copy_from_slice(bytes);
+                Ok(())
+            });
+        }
+        let _lane = self.lane(start)?;
+        check_open(closed)?;
+        // A waiting reader can race the writer's promotion from RAM to disk.
+        let rest = &mut out[copied..];
+        if self.read_prefix(start, rest) < rest.len() {
+            let bytes = self.block(size, start, rest.len(), false, || {
+                closed.load(Ordering::Acquire)
+            })?;
+            rest.copy_from_slice(&bytes);
         }
         Ok(())
     }
@@ -264,7 +417,7 @@ impl Remote {
         pos: usize,
         count: usize,
         prefetch: bool,
-        closed: &AtomicBool,
+        cancelled: impl Fn() -> bool,
     ) -> io::Result<Bytes> {
         let offset = pos % BLOCK;
         let start = pos - offset;
@@ -278,11 +431,11 @@ impl Remote {
         }
         let purpose = RangeRequest::Read {
             etag: self.etag.as_deref(),
-            closed,
+            cancelled: &cancelled,
         };
-        // Untagged demand reads use only the exact requested bytes. An aligned
-        // prefetch already owns the whole block, so share it until it commits.
-        if self.etag.is_none() && !prefetch {
+        // Give complete demand blocks to the decoder exclusively. Retain a
+        // tagged partial read for nearby probes, and prefetch until it commits.
+        if !prefetch && (self.etag.is_none() || offset == 0 && count == BLOCK.min(size - start)) {
             return fetch(&self.client, &self.url, size, pos, count, purpose).map(|(data, _)| data);
         }
         let (data, _) = fetch(
@@ -293,8 +446,8 @@ impl Remote {
             BLOCK.min(size - start),
             purpose,
         )?;
-        if closed.load(Ordering::Acquire) {
-            return Err(io::Error::other("closed media session"));
+        if cancelled() {
+            return Err(io::Error::other("cancelled media range"));
         }
         let bytes = data.slice(range);
         let mut blocks = self.cache()?;
@@ -417,7 +570,6 @@ mod tests {
             })
             .unwrap();
         let client = Client::new();
-        let closed = AtomicBool::new(false);
         let read = |path: &str| {
             fetch(
                 &client,
@@ -427,7 +579,7 @@ mod tests {
                 4,
                 RangeRequest::Read {
                     etag: Some("\"v1\""),
-                    closed: &closed,
+                    cancelled: &|| false,
                 },
             )
         };
@@ -564,13 +716,11 @@ mod tests {
     }
 
     #[test]
-    fn prefetch_uses_the_platform_range_budget_with_a_bounded_client_pool() {
+    fn foreground_and_prefetch_each_saturate_eight_ranges_on_one_client() {
+        assert_eq!(MEDIA_RANGES, 8);
         let tail = MEDIA_RANGES + 1;
         let size = BLOCK * tail + 7;
         let full_mask = (1usize << MEDIA_RANGES) - 1;
-        // The event scheduler handles a batch of ready sockets on one worker.
-        // Give each connection its own worker so the barrier cannot block
-        // another request from the same batch, even on a two-core runner.
         let server = Server::bind_with_config(
             "127.0.0.1:0",
             ServerConfig {
@@ -590,8 +740,6 @@ mod tests {
                 observed_requests.fetch_add(1, Ordering::Relaxed);
                 let range = req.headers.get("range").unwrap().to_str().unwrap();
                 let (lo, hi) = byte_range(range, size as u64).unwrap();
-                // Require all distinct middle ranges before returning
-                // any response. A serial implementation fails with a timeout.
                 if lo > 0 && lo < (tail * BLOCK) as u64 {
                     let (mask, ready) = &*batch;
                     let mut seen = mask.lock().unwrap();
@@ -614,7 +762,7 @@ mod tests {
                     format!("bytes {lo}-{hi}/{size}").into(),
                 );
                 reply.headers.insert("etag".into(), "\"v1\"".into());
-                reply.body = vec![0; (hi - lo + 1) as usize].into();
+                reply.body = vec![(lo as usize / BLOCK) as u8; (hi - lo + 1) as usize].into();
                 reply
             })
             .unwrap();
@@ -625,6 +773,32 @@ mod tests {
             Some("\"v1\"".into()),
         )));
         let closed = AtomicBool::new(false);
+        let start = BLOCK + 17;
+        let mut cursor = start;
+        let started = std::time::Instant::now();
+        source
+            .stream(size, start..size, &closed, |pos, bytes| {
+                assert_eq!(pos, cursor);
+                assert!(bytes.iter().all(|&byte| usize::from(byte) == pos / BLOCK));
+                cursor += bytes.len();
+                Ok(())
+            })
+            .unwrap();
+        eprintln!(
+            "foreground: {} bytes in {:?}, eight lanes reached the origin",
+            size - start,
+            started.elapsed()
+        );
+        assert_eq!(cursor, size);
+        assert_eq!(requests.load(Ordering::Relaxed), tail);
+        assert_eq!(*gate.0.lock().unwrap(), full_mask);
+        // A fresh session must independently pass the same barrier for prefetch.
+        let Source::Https(remote) = &source else {
+            unreachable!()
+        };
+        remote.cache().unwrap().clear();
+        *gate.0.lock().unwrap() = 0;
+        requests.store(0, Ordering::Relaxed);
         let directory = cache.path().to_str().unwrap();
         assert!(
             !source
@@ -649,7 +823,6 @@ mod tests {
             unreachable!()
         };
         assert!(remote.cache().unwrap().is_empty());
-        // Discard the prefix to exercise the foreground cache independently.
         *remote.prefix.lock().unwrap() = None;
         for block in 0..MEDIA_RANGES {
             source.read(size, block * BLOCK, &mut [0], &closed).unwrap();
@@ -658,8 +831,6 @@ mod tests {
         source
             .read(size, (MEDIA_RANGES - 1) * BLOCK + 3, &mut [0], &closed)
             .unwrap();
-        // A foreground reader waiting on a lane must not start another HTTP
-        // request if the session was revoked while it waited.
         closed.store(true, Ordering::Release);
         assert!(
             source
@@ -668,6 +839,87 @@ mod tests {
         );
         assert_eq!(requests.load(Ordering::Relaxed), tail + 1 + MEDIA_RANGES);
         drop(source);
+        server.stop();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn playback_delivers_first_block_before_tail_and_stops_on_output_or_range_error() {
+        let size = BLOCK * MEDIA_RANGES * 3;
+        let origin = Server::bind_with_config(
+            "127.0.0.1:0",
+            ServerConfig {
+                event_driven: false,
+                threads: MEDIA_RANGES,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", origin.local_addr().unwrap());
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let pending = gate.clone();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let server = origin
+            .serve_background(move |req: Request<Body>| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                let range = req.headers.get("range").unwrap().to_str().unwrap();
+                let (lo, hi) = byte_range(range, size as u64).unwrap();
+                if lo != 0 {
+                    // No later response can finish until the decoder gets byte 0.
+                    let (first, ready) = &*pending;
+                    let (_guard, timed) = ready
+                        .wait_timeout_while(first.lock().unwrap(), Duration::from_secs(3), |sent| {
+                            !*sent
+                        })
+                        .unwrap();
+                    assert!(!timed.timed_out(), "first block waited for a later range");
+                    if lo == BLOCK as u64 && req.uri.path() == "/denied" {
+                        return Response::with_status(403.into());
+                    }
+                }
+                let mut reply = Response::with_status(206.into());
+                reply.headers.insert(
+                    "content-range".into(),
+                    format!("bytes {lo}-{hi}/{size}").into(),
+                );
+                reply.body = vec![0; (hi - lo + 1) as usize].into();
+                reply
+            })
+            .unwrap();
+        let closed = AtomicBool::new(false);
+        for path in ["denied", "disconnect", "close"] {
+            let source = Source::Https(Box::new(Remote::new(
+                media_clients("DIRECT").next().unwrap(),
+                format!("{base}/{path}"),
+                None,
+            )));
+            *gate.0.lock().unwrap() = false;
+            requests.store(0, Ordering::Relaxed);
+            let mut delivered = 0;
+            let error = source
+                .stream(size, 0..size, &closed, |pos, bytes| {
+                    assert_eq!(pos, 0);
+                    delivered += bytes.len();
+                    *gate.0.lock().unwrap() = true;
+                    gate.1.notify_all();
+                    match path {
+                        "disconnect" => Err(io::ErrorKind::BrokenPipe.into()),
+                        "close" => {
+                            closed.store(true, Ordering::Release);
+                            Ok(())
+                        }
+                        _ => Ok(()),
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(delivered, BLOCK);
+            assert!(requests.load(Ordering::Relaxed) <= MEDIA_RANGES + 1);
+            if path == "disconnect" {
+                assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+                assert!(!closed.load(Ordering::Acquire));
+            }
+        }
         server.stop();
         server.join().unwrap();
     }
@@ -884,7 +1136,7 @@ mod tests {
                 1,
                 RangeRequest::Read {
                     etag: tag.as_deref(),
-                    closed: &AtomicBool::new(false),
+                    cancelled: &|| false,
                 }
             )
             .is_err()
@@ -898,7 +1150,7 @@ mod tests {
                 1,
                 RangeRequest::Read {
                     etag: tag.as_deref(),
-                    closed: &AtomicBool::new(false),
+                    cancelled: &|| false,
                 }
             )
             .is_err()

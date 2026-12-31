@@ -1,7 +1,29 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 use core::num::NonZeroUsize;
+use core::ops::Range;
+
+pub mod mp4;
+
+/// Partition a half-open seek without rounding either end into another request.
+pub fn block_ranges(
+    range: Range<usize>,
+    block: NonZeroUsize,
+) -> impl Iterator<Item = Range<usize>> {
+    let mut start = range.start;
+    core::iter::from_fn(move || {
+        if start >= range.end {
+            return None;
+        }
+        let count = (range.end - start).min(block.get() - start % block);
+        let part = start..start + count;
+        start = part.end;
+        Some(part)
+    })
+}
 
 /// Inclusive bounds for one HTTP byte range, clipped to the representation.
 pub fn byte_range(header: &str, size: u64) -> Option<(u64, u64)> {
@@ -49,6 +71,15 @@ pub fn chunk_lengths(mut remaining: u64, limit: NonZeroUsize) -> impl Iterator<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeks_preserve_partial_edges_without_overflow() {
+        let block = NonZeroUsize::new(4).unwrap();
+        assert!(block_ranges(2..11, block).eq([2..4, 4..8, 8..11]));
+        assert!(block_ranges(9..9, block).next().is_none());
+        let end = usize::MAX;
+        assert!(block_ranges(end - 4..end, block).eq([end - 4..end - 3, end - 3..end]));
+    }
 
     #[test]
     fn range_bounds_clip_without_wrapping() {

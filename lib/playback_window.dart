@@ -114,6 +114,14 @@ bool playbackOnPhone(BuildContext context) {
   return display.size.shortestSide / display.devicePixelRatio < 600;
 }
 
+/// Keep the full height of a vertical drama and leave the gutters available
+/// for the controls. A wider portrait original must also fit without cropping.
+double playbackStageWidth(Size viewport, double aspect) {
+  if (aspect >= 1 || viewport.isEmpty) return viewport.width;
+  final frame = viewport.height * math.max(aspect, 9 / 16);
+  return math.min(viewport.width, frame);
+}
+
 /// Selects the largest continuous area, keeping a tied pane stable by position.
 Rect playbackPane(MediaQueryData data) {
   final viewport = Offset.zero & data.size;

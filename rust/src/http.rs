@@ -6,16 +6,11 @@ use courierust::courierust_error::ErrorKind;
 use courierust::courierust_http::{method::Method, response::Response};
 use courierust::courierust_tls::{RootStore, system_roots};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) const MAX_PAGE: usize = 2 << 20;
-pub(crate) const MEDIA_RANGES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
-    4
-} else {
-    8
-};
+pub(crate) const MEDIA_RANGES: usize = 8;
 const DEFAULT_CONNECTIONS: usize = 3;
 
 static ROOTS: LazyLock<RootStore> = LazyLock::new(|| {
@@ -57,8 +52,6 @@ fn client_with(
         handshake_timeout: Some(Duration::from_secs(5)),
         read_timeout: Some(read_timeout),
         max_connections_per_host,
-        // Ranges must refer to the original file bytes. Do not inflate an
-        // unexpected encoded response before the range validator sees it.
         accept_encoding: !media,
         max_redirects: 0,
         max_body,
@@ -87,8 +80,6 @@ pub(crate) fn routed_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
 
 pub(crate) fn media_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
     proxies(route).map(|proxy| {
-        // Media CDN edges reject the sparse default ClientHello under
-        // concurrent ranges with a TLS decode alert. Use a browser profile.
         client_with(
             proxy,
             Vec::new(),
@@ -118,7 +109,6 @@ impl std::fmt::Debug for RangeRedirect {
 impl std::error::Error for RangeRedirect {}
 
 fn cdn_redirect(origin: &str, location: &str) -> Option<RangeRedirect> {
-    // Disjoint host suffixes allow one hop per URL supplied by the player API.
     fn under(address: &str, suffix: &str) -> bool {
         crate::api::library::valid_address(address)
             && url::Url::parse(address).is_ok_and(|u| {
@@ -165,7 +155,7 @@ pub(crate) enum RangeRequest<'a> {
     Probe,
     Read {
         etag: Option<&'a str>,
-        closed: &'a AtomicBool,
+        cancelled: &'a dyn Fn() -> bool,
     },
 }
 
@@ -178,13 +168,11 @@ pub(crate) fn request_range<T>(
     purpose: RangeRequest<'_>,
     consume: impl Fn(Response<Body>) -> io::Result<T>,
 ) -> io::Result<T> {
-    // A failed range can end the decoder's entire HTTP response. Retry only
-    // the missing range, never forwarding the validator to another host.
     let check_open = || {
-        if let RangeRequest::Read { closed, .. } = purpose
-            && closed.load(Ordering::Acquire)
+        if let RangeRequest::Read { cancelled, .. } = purpose
+            && cancelled()
         {
-            return Err(io::Error::other("closed media session"));
+            return Err(io::Error::other("cancelled media range"));
         }
         Ok(())
     };
@@ -212,8 +200,6 @@ pub(crate) fn request_range<T>(
             }
             request.send()
         };
-        // Courierust already retries transport failures before handing us a
-        // response. Status and short-body failures share one separate budget.
         let error = match send() {
             Ok(response) => {
                 check_open()?;
@@ -305,8 +291,6 @@ fn range_error(url: &str, response: &Response<Body>) -> io::Error {
         404 | 410 => io::ErrorKind::NotFound,
         408 | 504 => io::ErrorKind::TimedOut,
         500 | 502 | 503 => io::ErrorKind::ResourceBusy,
-        // A server returning an unusable redirect cannot serve this range.
-        // Only a mirror supplied by the original model may be tried instead.
         200 | 302 | 416 => io::ErrorKind::Unsupported,
         _ => io::ErrorKind::Other,
     };
@@ -463,6 +447,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn cdn_dispatch_is_one_way_and_redacts_signed_addresses() {
@@ -538,14 +523,13 @@ mod tests {
             }
         });
         let client = media_clients("DIRECT").next().unwrap();
-        let closed = AtomicBool::new(false);
         let result = request_range(
             &client,
             &format!("{origin}/movie"),
             "4-7",
             RangeRequest::Read {
                 etag: Some("\"v1\""),
-                closed: &closed,
+                cancelled: &|| false,
             },
             |response| Ok(response.status.as_u16()),
         )
@@ -655,7 +639,7 @@ mod tests {
                 "64-95",
                 RangeRequest::Read {
                     etag: (path != "untagged").then_some("\"movie\""),
-                    closed: &closed,
+                    cancelled: &|| closed.load(Ordering::Acquire),
                 },
                 Ok,
             )
@@ -725,7 +709,6 @@ mod tests {
             })
             .unwrap();
         let client = media_clients("DIRECT").next().unwrap();
-        let closed = AtomicBool::new(false);
         for (path, count, success) in [
             ("/408", 2, true),
             ("/500", 2, true),
@@ -743,7 +726,7 @@ mod tests {
             } else {
                 RangeRequest::Read {
                     etag: Some("\"v1\""),
-                    closed: &closed,
+                    cancelled: &|| false,
                 }
             };
             let result = request_range(&client, &format!("{origin}{path}"), "4-7", purpose, Ok);

@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/brand/sableen.png" width="76" alt="Sableen"></p>
 <h1 align="center">Sableen 红果剧场</h1>
-<p align="center">短剧与漫剧播放器 · Flutter + Rust · 1.0.7</p>
+<p align="center">短剧与漫剧播放器 · Flutter + Rust · 1.0.8</p>
 <p align="center"><a href="README_EN.md">English</a> · <a href="https://github.com/HyperionAura/Sableen/releases">下载安装</a> · <a href="docs/development.md">开发指南</a> · <a href="docs/development.md#android-预缓冲测量">真机实测</a></p>
 
 Sableen 支持以访客身份浏览红果短剧和漫剧。打开应用即可看一部推荐作品，也可以按剧名或题材搜索，从上次看到的那一集继续。收藏、观看进度、推荐偏好和搜索记录保存在本机。
@@ -49,11 +49,13 @@ Sableen 支持以访客身份浏览红果短剧和漫剧。打开应用即可看
 | :---: | :---: |
 | <img src="docs/screenshots/windows-playback.webp" width="480" alt="Windows 播放竖屏短剧时的底部控制栏"> | <img src="docs/screenshots/windows-episodes.webp" width="480" alt="Windows 播放器右侧展开分集列表"> |
 
+9:16 竖屏短剧默认等比居中，宽屏上的控件靠近画面。手机、平板和电脑都支持点按画面中部的左侧快退 5 秒、右侧快进 5 秒，点正中播放或暂停。接入键盘后，`↑`、`↓` 始终按集序切换，开场推荐期间也适用。
+
 | 操作 | 快捷键 |
 | --- | --- |
 | 播放或暂停 | `Space` / `K` |
 | 上一集、下一集 | `↑` / `↓` 或 `Page Up` / `Page Down` |
-| 快退、快进 10 秒 | `←` / `→` |
+| 快退、快进 5 秒 | `←` / `→` |
 | 全屏、选集、显示或隐藏控件 | `F`、`J`、`C` |
 
 - **接力续看**　点分享图标，复制接力链接或展示二维码。另一台设备可以扫码、粘贴链接，支持的手机还可用 NFC。接收端自行查找片源。分享链接包含剧目、分集和播放进度，请只发给信任的人。

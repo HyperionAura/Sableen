@@ -110,6 +110,7 @@ class PlaybackChrome extends StatefulWidget {
     required this.transport,
     required this.onPickEpisode,
     this.portrait = false,
+    this.pictureWidth,
     this.onOpenCatalog,
     this.onNextRecommendation,
     this.quickSetting,
@@ -128,6 +129,7 @@ class PlaybackChrome extends StatefulWidget {
   final VoidCallback? onOpenCatalog;
   final VoidCallback? onNextRecommendation;
   final bool portrait;
+  final double? pictureWidth;
   final Widget? quickSetting;
   final VoidCallback? onWatchLandscape;
   final double? videoAspectRatio;
@@ -355,10 +357,19 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                   final aspect = widget.videoAspectRatio;
                   final size = constraints.biggest;
                   final gesture = MediaQuery.systemGestureInsetsOf(context);
+                  // Keep the actions close to the picture with a 72 dp gutter
+                  // on each side. Short landscape windows need room for the
+                  // action row so the timeline stays above the bottom edge.
+                  final frame = widget.pictureWidth ?? size.width;
+                  final stage = (frame + 144).clamp(600.0, double.infinity);
+                  final sideInset = ((size.width - stage) / 2).clamp(
+                    12.0,
+                    double.infinity,
+                  );
                   final minimum = EdgeInsets.fromLTRB(
-                    gesture.left.clamp(12.0, double.infinity),
+                    gesture.left.clamp(sideInset, double.infinity),
                     8,
-                    gesture.right.clamp(12.0, double.infinity),
+                    gesture.right.clamp(sideInset, double.infinity),
                     gesture.bottom.clamp(12.0, double.infinity),
                   );
                   final padding = MediaQuery.paddingOf(context);

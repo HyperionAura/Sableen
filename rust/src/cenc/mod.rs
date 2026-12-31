@@ -10,9 +10,9 @@ use courierust::courierust_http::{
     header::HeaderMap, method::Method, status::StatusCode, version::Version,
 };
 use courierust::courierust_io;
-use source::{BLOCK, Source};
+use source::Source;
 use std::collections::HashMap;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{
     Arc, Mutex,
@@ -180,47 +180,23 @@ pub(crate) fn close(url: &str) {
     }
 }
 
-struct MovieRange<'a> {
-    movie: &'a Movie,
-    pos: usize,
-    end: usize,
-}
-
-impl Read for MovieRange<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        // A seek can start in the middle of a cached block. Return its tail
-        // immediately instead of waiting for the next upstream range too.
-        let len = buf
-            .len()
-            .min(self.end - self.pos)
-            .min(BLOCK - self.pos % BLOCK);
-        if len > 0 {
-            self.movie.read(self.pos, &mut buf[..len])?;
-            self.pos += len;
-        }
-        Ok(len)
-    }
-}
-
-struct SessionReader<'a, R> {
-    data: R,
+/// Check revocation again at the socket boundary, including after a short
+/// write. Hand the same native slice to TCP without a decoder staging buffer.
+struct SessionWriter<'a, W> {
+    sink: W,
     closed: &'a AtomicBool,
 }
 
-impl<R: Read> Read for SessionReader<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        // Revocation also applies to prefetched bytes and in-flight requests.
-        let check_open = || {
-            if self.closed.load(Ordering::Acquire) {
-                Err(io::Error::other("closed media session"))
-            } else {
-                Ok(())
-            }
-        };
-        check_open()?;
-        let count = self.data.read(buf)?;
-        check_open()?;
-        Ok(count)
+impl<W: Write> Write for SessionWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::other("closed media session"));
+        }
+        self.sink.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.sink.flush()
     }
 }
 
@@ -336,26 +312,20 @@ fn serve_connection(
     if request.method == Method::HEAD {
         return Ok(());
     }
-    let mut reader = SessionReader {
-        data: BufReader::with_capacity(
-            BLOCK.min(end - start),
-            MovieRange {
-                movie: &movie,
-                pos: start,
-                end,
-            },
-        ),
-        closed: &movie.closed,
-    };
-    // A connection belongs to this response. Dropping it also terminates a
-    // partially written body if an upstream read fails.
-    io::copy(&mut reader, &mut stream).map(|_| ())
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    movie.write_range(
+        start..end,
+        &mut SessionWriter {
+            sink: stream,
+            closed: &movie.closed,
+        },
+    )
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::io::{BufRead, Write};
+    use std::io::{BufRead, BufReader};
     use std::net::{Ipv4Addr, TcpStream};
     use std::time::Duration;
 
@@ -406,16 +376,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn revocation_stops_reads_from_an_already_filled_buffer() {
+    fn revocation_stops_writes_from_an_already_filled_buffer() {
         let closed = AtomicBool::new(false);
-        let mut reader = SessionReader {
-            data: BufReader::new(b"media".as_slice()),
+        let mut writer = SessionWriter {
+            sink: Vec::new(),
             closed: &closed,
         };
-        let mut byte = [0];
-        reader.read_exact(&mut byte).unwrap();
-        assert_eq!(reader.data.buffer(), b"edia");
+        writer.write_all(b"m").unwrap();
         closed.store(true, Ordering::Release);
-        assert!(reader.read(&mut byte).is_err());
+        assert!(writer.write_all(b"edia").is_err());
+        assert_eq!(writer.sink, b"m");
     }
 }

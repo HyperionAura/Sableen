@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/brand/sableen.png" width="76" alt="Sableen"></p>
 <h1 align="center">Sableen</h1>
-<p align="center">Short dramas and animated series · Flutter + Rust · 1.0.7</p>
+<p align="center">Short dramas and animated series · Flutter + Rust · 1.0.8</p>
 <p align="center"><a href="README.md">简体中文</a> · <a href="https://github.com/HyperionAura/Sableen/releases">Downloads</a> · <a href="docs/development.en.md">Developer guide</a> · <a href="docs/development.en.md#android-prefetch-measurements">Device results</a></p>
 
 Sableen lets you browse Hongguo short dramas and animated series as a guest. Start with a recommendation, search by title or genre, or resume the episode you last watched. Favorites, watch progress, recommendation preferences and recent searches stay on your device.
@@ -49,11 +49,13 @@ The bundled catalogs index [1,596 episodes across 20 live-action titles](assets/
 | :---: | :---: |
 | <img src="docs/screenshots/windows-playback.webp" width="480" alt="Windows playback controls below a portrait video"> | <img src="docs/screenshots/windows-episodes.webp" width="480" alt="Episode list beside a video in the Windows player"> |
 
+The player centers 9:16 dramas at their original aspect ratio and keeps controls close to the picture on wide displays. On phones, tablets and computers, tap or click midway up the left or right side to seek back or forward five seconds. Tap the center to play or pause. With a keyboard, `↑` and `↓` follow episode order even during the opening recommendation.
+
 | Action | Shortcut |
 | --- | --- |
 | Play or pause | `Space` / `K` |
 | Previous or next episode | `↑` / `↓` or `Page Up` / `Page Down` |
-| Seek back or forward ten seconds | `←` / `→` |
+| Seek back or forward five seconds | `←` / `→` |
 | Toggle fullscreen, episode picker or controls | `F`, `J`, `C` respectively |
 
 - **Handoff.** Use Share to copy a link or display a QR code. The other device can scan, paste or use NFC on supported phones. It resolves the video independently. A link reveals the title and episode identifiers and your position, so share it only with people you trust.

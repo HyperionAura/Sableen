@@ -6,6 +6,8 @@
 
 CI 固定 Flutter `3.50.2`、Dart `3.14.2`、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。版本检查、验包和发布由 `sableen-ci` 执行。现有片源维护脚本及其测试使用 Python 3.11 或更高版本。在仓库根目录按锁文件恢复 Flutter 和 Cargokit 依赖。Flutter、Rust crate、FFI 插件和 Apple Pod 的发行版本由 CI 核对，应用构建号以 `pubspec.yaml` 为准。[工具链配置](../.github/actions/setup/action.yml)
 
+`sableen-ci` 用 NextJSON 读取 Flutter 的 YAML 配置、Cargo 的 TOML 清单和鸿蒙的 JSON5 配置，也用它处理资产清单、命令输出和发布流程中的 JSON。
+
 ```sh
 flutter pub get --enforce-lockfile
 dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
@@ -160,7 +162,9 @@ flutter test --no-pub -d DEVICE --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=tr
 
 `TheaterMotion` 集中定义 Material 3 Expressive 弹簧、面板过渡和海报航迹。按钮、图标按钮和链接按钮启用 Expressive 形态与状态过渡；切回剧场标签时使用强调减速曲线回到顶部。顶部、底部控件和遮罩共用一个动画时钟，切集弹簧继承抬手时的位移和速度。系统开启减少动态效果时，控件和面板直接切换，滑动仍可切集，等待加载时显示静态状态图标。Flutter 的 Hero 图层处理海报过渡，视频纹理持续挂载。[动效参数](../lib/theater_motion.dart) · [切集手势](../lib/episode_swipe.dart)
 
-点按画面中央播放或暂停，点按周围区域或按 `C` 显示、隐藏控件。播放时控件闲置 3 秒后收起，缓冲和播放器状态通知不会重新开始计时。暂停、拖动时间轴和打开面板时保留控件，更多菜单与辅助功能操作都提供主动隐藏入口。自动接播保持底栏收起。面板打开期间遇到片尾时，关闭面板后继续接播。[播放状态](../lib/playback.dart) · [播放器控件](../lib/playback_chrome.dart)
+9:16 短剧按可用宽高等比居中显示，宽屏上的控件靠近画面边缘。点按画面中段的左侧或右侧可快退或快进 5 秒。点正中或按空格播放、暂停。左右方向键每次跳转 5 秒，连续按键会合并待执行的定位。上下方向键按集序切换，开场的上滑手势仍可换剧。[键盘与点击](../lib/playback_shortcuts.dart)
+
+点按画面上方、下方或按 `C` 显示、隐藏控件。播放时控件闲置 3 秒后收起，缓冲和播放器状态通知不会重新开始计时。暂停、拖动时间轴和打开面板时保留控件，更多菜单与辅助功能操作都提供主动隐藏入口。自动接播保持底栏收起。面板打开期间遇到片尾时，关闭面板后继续接播。[播放状态](../lib/playback.dart) · [播放器控件](../lib/playback_chrome.dart)
 
 Android 真机播放红果按需视频时，优先使用 `mediacodec` 硬解和 `mediacodec_embed` 直接输出。切换清晰度时，播放器在打开新片源前按所选档位调整视频表面尺寸，再从原进度开始解码，避免首帧触发表面重建并重置进度。若起播后只有声音、无法取得画面尺寸，恢复流程可在原有重试额度内切换到通用 GPU 输出。[视频表面](../lib/playback_window.dart) · [片源切换](../lib/playback.dart)
 
@@ -188,9 +192,15 @@ Flutter 图片缓存上限为移动端 24 项、6 MiB，桌面端 64 项、16 Mi
 
 原生播放器拿到首帧即起播，数据耗尽后等待约 2 秒可播放数据再恢复。预缓冲不创建额外解码器。当前集已缓冲至片尾，或按当前倍速至少还能播放 5 秒时，才申请下一批预取。暂停、拖动和缓冲会暂停新块请求。待用会话 5 分钟后过期，退到后台、切换清晰度、退出或发生内存压力时回收。
 
-[MP4 时间索引](../rust/src/mp4.rs)根据音视频采样时间和文件偏移计算所需范围。原生端按 256 KiB 块写入匿名临时文件，加密内容保持密文。片方 HLS 按 `EXTINF` 累加至完整分段，播放时从本机读取已缓存分段，其余按需请求。原生端每集临时数据上限为 64 MiB。Web 对允许跨域读取 Range 的 MP4 使用每集最多 32 MiB 的 Blob，交由当前页面的 Service Worker 接续读取。未命中或准备失败时走常规播放流程。[原生实现](../lib/playback_prefetch_native.dart) · [Web 实现](../lib/playback_prefetch_web.dart)
+[MP4 时间索引](../rust/media-core/src/mp4.rs)根据音视频采样时间和文件偏移计算所需范围。原生端按 256 KiB 块写入匿名临时文件，加密内容保持密文。片方 HLS 按 `EXTINF` 累加至完整分段，播放时从本机读取已缓存分段，其余按需请求。原生端每集临时数据上限为 64 MiB。Web 对允许跨域读取 Range 的 MP4 使用每集最多 32 MiB 的 Blob，交由当前页面的 Service Worker 接续读取。未命中或准备失败时走常规播放流程。[原生实现](../lib/playback_prefetch_native.dart) · [Web 实现](../lib/playback_prefetch_web.dart)
 
-原生 MP4 每块 256 KiB。Android 和 iOS 每批最多并行读取 4 块（1 MiB），常规读取及批次结束后每个远程会话最多保留 2 块（512 KiB）。桌面端分别为 8 块和 4 块。Rust 按文件顺序写入临时文件，每块写完即可读取并释放对应的内存缓存。这些上限只计算媒体块，解码器、纹理、网络连接和文件索引单独占用内存。
+原生远程 MP4 和 CENC 播放按 256 KiB 对齐。每个媒体会话的前台读取和预取共用 8 个 Range 请求通道。单块请求直接读取，长请求按文件偏移顺序输出，首块就绪即可交付。每路交出一块才开始下一块，播放器读取变慢时会限制后续下载。开场预热先取一块，后续每批最多取 8 块，按序写入临时文件。[原生分块实现](../rust/src/cenc/source.rs)
+
+每个前台响应最多有 8 块在下载或等待交付，外加 1 块正在写入，合计最多 2.25 MiB 有效载荷。会话通常最多缓存 4 块，预取时最多 8 块，写入临时文件后即可释放。上述数字按媒体字节计算，进程还需要线程栈、传输缓冲、文件索引和解码器内存。
+
+Rust 从 HTTP 客户端接管独占的完整块，在同一块内存上原位处理 CENC 并直接写入回环套接字。共享缓存中的密文需要私有可写副本。文件读取复用一块缓冲区。HTTP 收包、系统网络栈和播放器解码仍可能复制数据。运行 `cargo test --locked --manifest-path rust/Cargo.toml foreground_and_prefetch -- --nocapture`，本地测试源会等 8 个不同的 Range 到齐后才响应，测试同时检查未对齐的起点、跨轮次顺序和短尾块。
+
+Windows x64 本地回环测试使用 Rust Debug 构建，独立启动测试进程 5 次。前台按序交付 2,097,142 字节，耗时中位数 9.97 ms，范围 8.78–40.65 ms。用 `GetProcessMemoryInfo` 读取的最高工作集为 15.75 MiB，包含本地源站、前台读取和预取测试。计时范围是 `Source::stream` 到最后一块校验完成。外网、真机解码和首帧耗时需单独测量。
 
 快速切集时，已取消的同步操作可能仍在等待网络返回。每个播放器将仍在执行的预取取址和写入分别限制为两项，包含已取消且尚未返回的任务。前台打开剧集独立执行。关闭会话后禁止继续提交媒体块。HLS 本机服务校验回环主机、端口和随机会话路径，拒绝附加查询参数的请求。
 
@@ -364,7 +374,7 @@ python tool/ci/android_memory.py -s DEVICE --count 60 --interval 3
 
 #### 早期设备测试
 
-早期核对 `assets/catalogs` 中的 20 个红果短剧文件和 19 个漫剧文件时，均为 10 秒公开预览。相同网址后来可能提供更长版本。PLK110 的一次 Profile 联测从两个目录各取一个样本，短剧（360×640）和漫剧（640×360）分别在 1,543 ms 和 1,476 ms 起播。两个样本均使用 `mediacodec`，验证了暂停、拖动、播放至结束、下载校验和离线解码。该机还通过了 11 项 ARM64 Rust 原生测试，当时的并发测试要求 8 个不同的 Range 同时到达本机测试服务。1.0.7 的移动端并发上限已调整为 4。
+早期核对 `assets/catalogs` 中的 20 个红果短剧文件和 19 个漫剧文件时，均为 10 秒公开预览。相同网址后来可能提供更长版本。PLK110 的一次 Profile 联测从两个目录各取一个样本，短剧（360×640）和漫剧（640×360）分别在 1,543 ms 和 1,476 ms 起播。两个样本均使用 `mediacodec`，验证了暂停、拖动、播放至结束、下载校验和离线解码。该机还通过了 11 项 ARM64 Rust 原生测试，当时的并发测试要求 8 个不同的 Range 同时到达本机测试服务。1.0.7 曾把移动端预取上限调为 4，以上实测数据来自旧版。
 
 在 PLK110 真机（Android 17、ARM64）上，1.0.5+1 Profile 构建按顺序播完了 101 个各自编码的 2 秒竖屏 CENC 样片（720×1280）。样片在计时前已传到手机。播放器复用同一个 `Player`，每集均报告 `mediacodec-copy`。第 50 集触发一次 Flutter 模拟内存压力。第 100、101 集采样时，`dumpsys media.resource_manager` 各显示一个 `c2.qti.avc.decoder`，退出播放器后为零。101 集均有完成记录，退出后 104 个播放和预取地址逐一返回 HTTP 404。
 
@@ -555,7 +565,7 @@ node tool/ci/web-playback.cjs build/web
 
 ### 本地 Web 服务
 
-`sableen-media-core` 只依赖 `core`，负责 HTTP 字节范围解析和有界分块。原生端和 Web 服务共用解析器。Web 服务使用文件元数据和静态切片回复小范围 HEAD 请求，省去读取文件内容和分配临时缓冲区。[区间核心](../rust/media-core/src/lib.rs)
+`sableen-media-core` 使用 `#![no_std]`，禁止 `unsafe`，依赖 Rust 自带的 `core` 和 `alloc`。[区间核心](../rust/media-core/src/lib.rs)负责 HTTP 字节范围和有界分块。[MP4 索引](../rust/media-core/src/mp4.rs)借用 `moov` 中的样本表，按需读取样本大小，建立 CENC 区间索引并计算音视频预取边界。文件、网络和密钥处理由原生层负责。Web 服务共用字节范围解析器，用元数据和静态切片回复小范围 HEAD 请求。
 
 本地服务提供静态资源、实时榜单、搜索和演职员接口。默认监听 `127.0.0.1:8080`，可用 `SABLEEN_LISTEN` 覆盖。生产部署可在应用的同一 HTTPS 站点转发 `/api/discovery`、`/api/search` 和 `/api/series/{id}/cast`。Web 搜索依赖官网索引，接口不可用时保留本机匹配项。可选的 `SABLEEN_MEDIA_DIR` 指向获准分发的媒体目录，服务通过 `/authorized-media/` 提供只读 MP4 与 Range 请求。[Web 服务](../rust/src/bin/web.rs)
 

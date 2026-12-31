@@ -1,5 +1,6 @@
 mod android;
 mod assets;
+mod document;
 mod ios;
 mod metadata;
 mod release;

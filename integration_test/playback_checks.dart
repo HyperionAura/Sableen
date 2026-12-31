@@ -61,8 +61,6 @@ void _registerPlaybackChecks() {
       final catalog = <Drama>[];
       for (final source in sources) {
         final edition = library.byId[source.editionId]!;
-        // Stop at the end of the verified, contiguous public run. Keep the
-        // published order so the last clip cannot advance to a different cut.
         final clips = edition.episodes
             .takeWhile(
               (episode) =>
@@ -227,7 +225,7 @@ void _registerPlaybackChecks() {
       await run.key(LogicalKeyboardKey.space);
       await run.waitFor('pause', () => !player.state.playing);
       final start = player.state.position.inMilliseconds;
-      for (final delta in [10000, 0, 10000]) {
+      for (final delta in [5000, 0, 5000]) {
         await run.key(
           delta == 0
               ? LogicalKeyboardKey.arrowLeft
@@ -239,6 +237,22 @@ void _registerPlaybackChecks() {
               (player.state.position.inMilliseconds - start - delta).abs() <
                   550 &&
               !player.state.buffering,
+        );
+      }
+      final picture = tester.getCenter(find.byType(Video));
+      final reach = Offset(viewport.width * .38, 0);
+      for (final (where, delta) in [
+        (picture - reach, 0),
+        (picture + reach, 5000),
+      ]) {
+        await tester.tapAt(where);
+        await run.waitFor(
+          'tap seek $delta',
+          () =>
+              !player.state.playing &&
+              !player.state.buffering &&
+              (player.state.position.inMilliseconds - start - delta).abs() <
+                  550,
         );
       }
       final paused = player.state.position;

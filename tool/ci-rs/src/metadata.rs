@@ -1,6 +1,10 @@
-use anyhow::{Context, Result, ensure};
+use crate::document::{field, read, unsigned};
+use anyhow::{Context, Error, Result, ensure};
+use nextjson::{
+    Value,
+    formats::{self, Json, Json5, Toml, Yaml},
+};
 use regex_lite::Regex;
-use serde_json::Value;
 use std::{
     env,
     fs::{self, OpenOptions},
@@ -48,10 +52,30 @@ pub fn flutter_version(value: &str) -> Result<(&str, [u8; 4])> {
     Ok((base, [major, minor, patch, revision]))
 }
 
+fn pubspec_version(text: &str) -> Result<String> {
+    let document = formats::to_value(text.as_bytes(), Yaml).map_err(Error::msg)?;
+    // NextJSON 0.1.6 keeps the last value of repeated YAML keys.
+    let version_keys = text.lines().filter(|line| {
+        line.split_once(':').is_some_and(|(key, _)| {
+            matches!(key.trim_end(), "version" | "'version'" | "\"version\"")
+        })
+    });
+    ensure!(version_keys.take(2).count() < 2, "Duplicate versions");
+    field(&document, "version")
+        .as_str()
+        .map(str::to_owned)
+        .context("Expected a version string")
+}
+
+fn read_pubspec_version(path: &str) -> Result<String> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+    pubspec_version(&text).with_context(|| format!("parse {path}"))
+}
+
 pub fn checked_version() -> Result<String> {
-    fn declared(path: &str, pattern: &str) -> Result<String> {
-        let text = fs::read_to_string(path)?;
-        let regex = Regex::new(pattern)?;
+    fn podspec_version(path: &str) -> Result<String> {
+        let text = fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+        let regex = Regex::new(r"(?m)^[ \t]*s\.version[ \t]*=[ \t]*'([0-9.]+)'\r?$")?;
         let mut matches = regex.captures_iter(&text);
         let declaration = matches
             .next()
@@ -60,15 +84,17 @@ pub fn checked_version() -> Result<String> {
         Ok(declaration[1].to_owned())
     }
 
-    let full = declared("pubspec.yaml", r"(?m)^version:[ \t]*([^\r\n]*)\r?$")?;
+    let full = read_pubspec_version("pubspec.yaml")?;
     let (version, components) = flutter_version(&full)?;
     let manifest = "ohos/AppScope/app.json5";
-    let harmony = crate::assets::read_json(manifest)?;
+    let harmony = read(manifest, Json5)?;
+    let app = field(&harmony, "app");
     let code = components
         .into_iter()
-        .fold(0u32, |code, component| code * 100 + u32::from(component));
+        .fold(0u64, |code, component| code * 100 + u64::from(component));
     ensure!(
-        harmony["app"]["versionName"] == version && harmony["app"]["versionCode"] == code,
+        field(app, "versionName").as_str() == Some(version)
+            && unsigned(field(app, "versionCode")) == Some(code),
         "{manifest} must declare versionName {version} and versionCode {code}"
     );
     for path in [
@@ -76,29 +102,23 @@ pub fn checked_version() -> Result<String> {
         "rust/media-core/Cargo.toml",
         "tool/ci-rs/Cargo.toml",
     ] {
-        let cargo: toml::Table = fs::read_to_string(path)?.parse()?;
+        let cargo: Value = read(path, Toml)?;
         ensure!(
-            cargo
-                .get("package")
-                .and_then(|p| p.get("version"))
-                .and_then(toml::Value::as_str)
-                == Some(version),
+            cargo.pointer("/package/version").and_then(Value::as_str) == Some(version),
             "{path} must declare {version}"
         );
     }
-    for (path, pattern) in [
-        ("rust_builder/pubspec.yaml", r"(?m)^version: ([0-9.]+)\r?$"),
-        (
-            "rust_builder/ios/rust_lib_sableen.podspec",
-            r"(?m)^[ \t]*s\.version[ \t]*=[ \t]*'([0-9.]+)'\r?$",
-        ),
-        (
-            "rust_builder/macos/rust_lib_sableen.podspec",
-            r"(?m)^[ \t]*s\.version[ \t]*=[ \t]*'([0-9.]+)'\r?$",
-        ),
+    let builder = "rust_builder/pubspec.yaml";
+    ensure!(
+        read_pubspec_version(builder)? == version,
+        "{builder} must declare {version}"
+    );
+    for path in [
+        "rust_builder/ios/rust_lib_sableen.podspec",
+        "rust_builder/macos/rust_lib_sableen.podspec",
     ] {
         ensure!(
-            declared(path, pattern)? == version,
+            podspec_version(path)? == version,
             "{path} must declare {version}"
         );
     }
@@ -110,19 +130,24 @@ pub fn version() -> Result<()> {
 }
 
 pub fn flutter_revision(expected: &str) -> Result<()> {
-    let version: Value = serde_json::from_reader(io::stdin().lock())?;
+    let input = io::read_to_string(io::stdin().lock())?;
+    let version = nextjson::from_str(&input)
+        .map_err(Error::msg)
+        .context("Parse Flutter version JSON")?;
+    let revision = field(&version, "frameworkRevision");
     ensure!(
-        version["frameworkRevision"].as_str() == Some(expected),
-        "Wrong Flutter revision: expected {expected}, found {}",
-        version["frameworkRevision"]
+        revision.as_str() == Some(expected),
+        "Wrong Flutter revision: expected {expected}, found {revision}"
     );
     Ok(())
 }
 
 pub fn source_outputs(path: &Path) -> Result<()> {
-    let plan: Value = serde_json::from_reader(fs::File::open(path)?)?;
+    let plan = read(path, Json)?;
     let shard = Regex::new(r"^(hongguo|comic)-[0-9]+$")?;
-    let shards = plan["shards"].as_array().context("Missing source shards")?;
+    let shards = field(&plan, "shards")
+        .as_array()
+        .context("Missing source shards")?;
     ensure!(
         (1..=256).contains(&shards.len())
             && shards
@@ -130,17 +155,33 @@ pub fn source_outputs(path: &Path) -> Result<()> {
                 .all(|s| s.as_str().is_some_and(|s| shard.is_match(s))),
         "Invalid source shards"
     );
-    let hash = plan["feed_sha256"]
+    let hash = field(&plan, "feed_sha256")
         .as_str()
         .filter(|hash| crate::assets::valid_hash(hash))
         .context("Invalid feed checksum")?;
-    output("shards", &serde_json::to_string(shards)?)?;
+    output("shards", &nextjson::to_string(shards).map_err(Error::msg)?)?;
     output("feed_sha256", hash)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pubspec_version_uses_the_top_level_yaml_string() -> Result<()> {
+        let yaml = "---\r\nname: sableen\r\n'version': '1.0.8+3' # release\r\nmetadata:\r\n  version: ignored\r\n";
+        assert_eq!(pubspec_version(yaml)?, "1.0.8+3");
+        assert!(pubspec_version("metadata:\n  version: 1.0.8\n").is_err());
+        assert!(pubspec_version("version: 100\n").is_err());
+        assert!(pubspec_version("version: 1.0.8\nbroken: [\n").is_err());
+        assert_eq!(
+            pubspec_version("version: 1.0.7\n\"version\": 1.0.8\n")
+                .unwrap_err()
+                .to_string(),
+            "Duplicate versions"
+        );
+        Ok(())
+    }
 
     #[test]
     fn flutter_build_numbers_are_part_of_release_order() -> Result<()> {

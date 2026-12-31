@@ -1,9 +1,10 @@
 use crate::{
+    document::{field, unsigned},
     file_digest,
     metadata::{checked_version, flutter_version},
 };
-use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use anyhow::{Context, Error, Result, ensure};
+use nextjson::{NsonDeserialize, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -121,9 +122,14 @@ fn gh(arguments: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+fn gh_json<T: for<'de> NsonDeserialize<'de>>(arguments: &[&str]) -> Result<T> {
+    nextjson::from_str(&gh(arguments)?)
+        .map_err(Error::msg)
+        .context("Parse GitHub CLI JSON response")
+}
+
 fn pages(endpoint: &str) -> Result<Vec<Value>> {
-    let pages: Vec<Vec<Value>> =
-        serde_json::from_str(&gh(&["api", "--paginate", "--slurp", endpoint])?)?;
+    let pages: Vec<Vec<Value>> = gh_json(&["api", "--paginate", "--slurp", endpoint])?;
     Ok(pages.into_iter().flatten().collect())
 }
 
@@ -131,13 +137,14 @@ fn verify_tag(api: &str, tag: &str, sha: &str) -> Result<()> {
     // matching-refs also returns +10 when looking up +1. Only the exact ref
     // can conflict. Resolve annotated tags to the commit they point to.
     let reference = format!("refs/tags/{tag}");
-    let refs: Vec<Value> = serde_json::from_str(&gh(&[
-        "api",
-        &format!("{api}/git/matching-refs/tags/{tag}"),
-    ])?)?;
-    if let Some(found) = refs.iter().find(|r| r["ref"] == reference) {
-        let commit = if found["object"]["type"] == "commit" {
-            found["object"]["sha"]
+    let refs: Vec<Value> = gh_json(&["api", &format!("{api}/git/matching-refs/tags/{tag}")])?;
+    if let Some(found) = refs
+        .iter()
+        .find(|r| field(r, "ref").as_str() == Some(reference.as_str()))
+    {
+        let object = field(found, "object");
+        let commit = if field(object, "type").as_str() == Some("commit") {
+            field(object, "sha")
                 .as_str()
                 .context("Missing tag commit")?
                 .to_owned()
@@ -154,27 +161,30 @@ fn verify_tag(api: &str, tag: &str, sha: &str) -> Result<()> {
 
 fn validate_draft(release: &Value, tag: &str, sha: &str) -> Result<u64> {
     ensure!(
-        release["tag_name"] == tag
-            && release["draft"] == true
-            && release["target_commitish"] == sha
-            && release["author"]["login"] == "github-actions[bot]",
+        field(release, "tag_name").as_str() == Some(tag)
+            && field(release, "draft").as_bool() == Some(true)
+            && field(release, "target_commitish").as_str() == Some(sha)
+            && release.pointer("/author/login").and_then(Value::as_str)
+                == Some("github-actions[bot]"),
         "Release draft for {tag} belongs to a different build or author"
     );
-    release["id"].as_u64().context("Missing draft ID")
+    unsigned(field(release, "id")).context("Missing draft ID")
 }
 
 fn release_plan<'a>(releases: &'a [Value], tag: &str) -> Result<(Option<&'a Value>, bool)> {
     let current = flutter_version(tag.strip_prefix('v').context("Invalid release tag")?)?.1;
-    let mut matching = releases.iter().filter(|r| r["tag_name"] == tag);
+    let mut matching = releases
+        .iter()
+        .filter(|r| field(r, "tag_name").as_str() == Some(tag));
     let existing = matching.next();
     ensure!(
         matching.next().is_none(),
         "Multiple releases or drafts for {tag}"
     );
     let latest = !releases.iter().any(|r| {
-        r["draft"] == false
-            && r["prerelease"] == false
-            && r["tag_name"]
+        field(r, "draft").as_bool() == Some(false)
+            && field(r, "prerelease").as_bool() == Some(false)
+            && field(r, "tag_name")
                 .as_str()
                 .and_then(|s| s.strip_prefix('v'))
                 .and_then(|s| flutter_version(s).ok())
@@ -218,7 +228,7 @@ pub fn publish() -> Result<()> {
     let releases = pages(&release_list)?;
     let (existing, latest) = release_plan(&releases, &tag)?;
     if let Some(release) = existing
-        && release["draft"] == false
+        && field(release, "draft").as_bool() == Some(false)
     {
         println!(
             "::notice::{tag} is already published and will stay unchanged. Increment the Flutter build number in pubspec.yaml for another release."
@@ -262,7 +272,7 @@ pub fn publish() -> Result<()> {
     let id = match existing {
         Some(release) => validate_draft(release, &tag, &sha)?,
         None => {
-            let draft = serde_json::from_str(&gh(&[
+            let draft = gh_json(&[
                 "api",
                 "--method",
                 "POST",
@@ -277,7 +287,7 @@ pub fn publish() -> Result<()> {
                 &format!("body={notes}"),
                 "-F",
                 "draft=true",
-            ])?)?;
+            ])?;
             validate_draft(&draft, &tag, &sha)?
         }
     };
@@ -285,10 +295,10 @@ pub fn publish() -> Result<()> {
     let assets = || -> Result<BTreeMap<String, String>> {
         let mut assets = BTreeMap::new();
         for asset in pages(&format!("{endpoint}/assets?per_page=100"))? {
-            let name = asset["name"]
+            let name = field(&asset, "name")
                 .as_str()
                 .context("Missing GitHub asset name")?;
-            let digest = asset["digest"].as_str().unwrap_or_default();
+            let digest = field(&asset, "digest").as_str().unwrap_or_default();
             ensure!(
                 assets.insert(name.to_owned(), digest.to_owned()).is_none(),
                 "Duplicate uploaded asset {name}"
@@ -318,7 +328,7 @@ pub fn publish() -> Result<()> {
         assets()? == local,
         "GitHub draft asset hashes differ from the verified packages"
     );
-    let draft = serde_json::from_str(&gh(&["api", &endpoint])?)?;
+    let draft = gh_json(&["api", &endpoint])?;
     ensure!(
         validate_draft(&draft, &tag, &sha)? == id,
         "Draft changed during upload"
@@ -348,6 +358,7 @@ pub fn publish() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nextjson::json;
 
     #[test]
     fn exact_packages_and_builder_digests_are_required() -> Result<()> {
@@ -405,14 +416,13 @@ mod tests {
     #[test]
     fn incremental_builds_are_distinct_and_replays_keep_their_release() -> Result<()> {
         let releases = ["v1.0.7", "v1.0.7+1"].map(|tag| {
-            serde_json::json!({
+            json!({
                 "tag_name": tag, "draft": false, "prerelease": false
             })
         });
         assert_eq!(release_plan(&releases, "v1.0.7+2")?, (None, true));
         assert_eq!(release_plan(&releases, "v1.0.7+1")?.0, Some(&releases[1]));
-        let newer =
-            [serde_json::json!({"tag_name":"v1.0.7+10", "draft":false, "prerelease":false})];
+        let newer = [json!({"tag_name":"v1.0.7+10", "draft":false, "prerelease":false})];
         assert_eq!(release_plan(&newer, "v1.0.7+1")?, (None, false));
         Ok(())
     }
@@ -420,18 +430,22 @@ mod tests {
     #[test]
     fn only_resume_an_unambiguous_actions_draft_for_this_build() -> Result<()> {
         let tag = "v1.0.7+2";
-        let draft = serde_json::json!({"tag_name": tag, "draft": true, "target_commitish":"abc",
+        let draft = json!({"tag_name": tag, "draft": true, "target_commitish":"abc",
             "author":{"login":"github-actions[bot]"}, "id": 42});
         assert_eq!(validate_draft(&draft, tag, "abc")?, 42);
         assert!(validate_draft(&draft, tag, "def").is_err());
         assert!(validate_draft(&draft, "v1.0.7+1", "abc").is_err());
         assert!(release_plan(&[draft.clone(), draft.clone()], tag).is_err());
-        let mut other = draft.clone();
-        other["author"]["login"] = "maintainer".into();
-        assert!(validate_draft(&other, tag, "abc").is_err());
-        other = draft;
-        other["draft"] = false.into();
-        assert!(validate_draft(&other, tag, "abc").is_err());
+        for (key, value) in [
+            ("author", json!({"login": "maintainer"})),
+            ("author", Value::Null),
+            ("draft", false.into()),
+            ("id", 42.5.into()),
+        ] {
+            let mut other = draft.clone();
+            *other.get_mut(key).unwrap() = value;
+            assert!(validate_draft(&other, tag, "abc").is_err(), "{other}");
+        }
         Ok(())
     }
 }

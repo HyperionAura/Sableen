@@ -1,7 +1,11 @@
-use crate::{digest, file_digest};
+use crate::{
+    digest,
+    document::{field, read, unsigned},
+    file_digest,
+};
 use anyhow::{Context, Result, ensure};
+use nextjson::{Map, Value, formats::Json};
 use regex_lite::Regex;
-use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File},
@@ -23,59 +27,72 @@ pub fn valid_hash(hash: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub fn read_json(path: impl AsRef<Path>) -> Result<Value> {
-    let path = path.as_ref();
-    serde_json::from_reader(File::open(path).with_context(|| format!("open {}", path.display()))?)
-        .with_context(|| format!("parse {}", path.display()))
-}
-
 pub fn rows(value: &Value) -> Result<&[Value]> {
-    Ok(value.as_array().context("Expected an array")?)
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .context("Expected an array")
 }
 
 pub fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value[key]
+    field(value, key)
         .as_str()
         .with_context(|| format!("Expected a string in {key}"))
 }
 
 fn positives(value: &Value, key: &str) -> Result<u64> {
-    value[key]
-        .as_u64()
+    unsigned(field(value, key))
         .filter(|&n| n > 0)
         .with_context(|| format!("Expected a positive integer in {key}"))
 }
 
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left.iter().all(|(key, value)| {
+                    right.get(key).is_some_and(|other| same_value(value, other))
+                })
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_value(a, b))
+        }
+        _ => left == right,
+    }
+}
+
 fn check_guests(originals: &HashMap<String, Value>) -> Result<()> {
-    let guests = read_json(GUESTS)?;
-    let series = guests["series"]
+    let guests = read(GUESTS, Json)?;
+    let series = field(&guests, "series")
         .as_object()
         .context("Missing guest page index")?;
     ensure!(
-        guests["version"] == 1 && series.len() == originals.len(),
+        unsigned(field(&guests, "version")) == Some(1) && series.len() == originals.len(),
         "Guest pages differ from the catalog"
     );
     let player = Regex::new(
         r"^https://hongguoduanju\.com/player/([0-9]+)(?:/([0-9]+|v1_[A-Za-z0-9_-]{8,128}))?$",
     )?;
     for (id, drama) in originals {
-        let published = rows(&drama["published_ids"])?;
+        let published = rows(field(drama, "published_ids"))?;
         let pages = series
             .get(id)
             .and_then(Value::as_object)
             .context("Series missing from guest page index")?;
         let mut seen = HashSet::new();
-        for (episode, address) in pages {
+        for (episode, address) in pages.iter() {
             let address = address.as_str().context("Invalid guest URL")?;
             let route = player
                 .captures(address)
                 .context("Invalid guest player route")?;
             ensure!(
                 seen.insert(address)
-                    && published.iter().any(|value| value == episode)
+                    && published
+                        .iter()
+                        .any(|value| value.as_str() == Some(episode))
                     && route[1] == *id
                     && (route.get(2).is_some()
-                        || published.first().is_some_and(|value| value == episode)),
+                        || published.first().and_then(Value::as_str) == Some(episode)),
                 "Incorrect guest page for {id}/{episode}"
             );
         }
@@ -84,11 +101,12 @@ fn check_guests(originals: &HashMap<String, Value>) -> Result<()> {
 }
 
 fn check_editions(originals: &HashMap<String, Value>) -> Result<()> {
-    let sources = read_json(SOURCES)?;
-    let catalog = read_json(EDITIONS)?;
-    let editions = rows(&catalog["dramas"])?;
+    let sources = read(SOURCES, Json)?;
+    let catalog = read(EDITIONS, Json)?;
+    let editions = rows(field(&catalog, "dramas"))?;
+    let sources = rows(&sources)?;
     ensure!(
-        catalog["version"] == 1 && editions.len() == rows(&sources)?.len(),
+        unsigned(field(&catalog, "version")) == Some(1) && editions.len() == sources.len(),
         "Publisher sources and editions differ"
     );
     let id_pattern = Regex::new(r"^[a-z0-9-]{1,64}$")?;
@@ -96,7 +114,7 @@ fn check_editions(originals: &HashMap<String, Value>) -> Result<()> {
         Regex::new(r"^https://www\.flickreels\.net/(?:tc/)?playlist/[^/?#]+/[0-9]+/episode-$")?;
     let mut seen = HashSet::new();
     let mut hashes = HashSet::new();
-    for (source, drama) in rows(&sources)?.iter().zip(editions) {
+    for (source, drama) in sources.iter().zip(editions) {
         let original_id = text(source, "catalogId")?;
         let original = originals
             .get(original_id)
@@ -120,7 +138,7 @@ fn check_editions(originals: &HashMap<String, Value>) -> Result<()> {
             "Invalid publisher source {edition}"
         );
         let ids = if is_original {
-            let ids = rows(&original["published_ids"])?;
+            let ids = rows(field(original, "published_ids"))?;
             ensure!(
                 ids.len() as u64 == count,
                 "Original episode count differs for {edition}"
@@ -128,32 +146,50 @@ fn check_editions(originals: &HashMap<String, Value>) -> Result<()> {
             ids.to_vec()
         } else {
             (1..=count)
-                .map(|n| json!(format!("{edition}-{n}")))
+                .map(|n| Value::from(format!("{edition}-{n}")))
                 .collect()
         };
-        let mut expected = json!({"id": edition, "title": original["title"], "tags": original["tags"], "episodes": drama["episodes"]});
+        let mut expected: Map = [
+            ("id", edition.into()),
+            ("title", field(original, "title").clone()),
+            ("tags", field(original, "tags").clone()),
+        ]
+        .into_iter()
+        .collect();
         if !is_original {
-            expected["episode_count"] = json!(count);
-            expected["published_ids"] = json!(ids);
-            if !original["series_group"].is_null() {
-                expected["series_group"] = original["series_group"].clone();
-                expected["season_number"] = original["season_number"].clone();
+            expected.insert("episode_count".into(), count.into());
+            expected.insert("published_ids".into(), ids.clone().into());
+            let group = field(original, "series_group");
+            if !group.is_null() {
+                expected.insert("series_group".into(), group.clone());
+                expected.insert(
+                    "season_number".into(),
+                    field(original, "season_number").clone(),
+                );
             }
         }
-        let episodes = rows(&drama["episodes"])?;
+        let episodes = rows(field(drama, "episodes"))?;
         ensure!(
-            drama == &expected && episodes.len() as u64 == through,
+            episodes.len() as u64 == through
+                && drama.as_object().is_some_and(|object| {
+                    object.len() == expected.len() + 1
+                        && expected.iter().all(|(key, value)| {
+                            object
+                                .get(key)
+                                .is_some_and(|actual| same_value(actual, value))
+                        })
+                }),
             "Publisher coverage differs for {edition}"
         );
-        for (index, (episode, id)) in episodes.iter().zip(ids).enumerate() {
+        for (index, (episode, id)) in episodes.iter().zip(&ids).enumerate() {
             let number = index + 1;
             let url = Url::parse(&format!("{page}{number}"))?;
             let hash = text(episode, "sha256")?;
             ensure!(
                 episode.as_object().is_some_and(|entry| entry.len() == 7)
-                    && episode["id"] == id
-                    && episode["title"] == format!("第{number}集")
-                    && episode["url"] == url.as_str()
+                    && same_value(field(episode, "id"), id)
+                    && field(episode, "title").as_str() == Some(format!("第{number}集").as_str())
+                    && field(episode, "url").as_str() == Some(url.as_str())
                     && positives(episode, "bytes")?.is_multiple_of(188)
                     && positives(episode, "durationMs")?.abs_diff(positives(episode, "listedMs")?)
                         <= 1000
@@ -177,38 +213,42 @@ fn inventory() -> Result<BTreeSet<String>> {
     let poster_key = Regex::new(r"^[0-9]+$")?;
     for category in ["hongguo", "comic"] {
         let path = format!("assets/catalogs/{category}.json");
-        let data = read_json(&path)?;
+        let data = read(&path, Json)?;
         expected.insert(path);
-        for drama in rows(&data["dramas"])? {
+        for drama in rows(field(&data, "dramas"))? {
             let id = text(drama, "id")?;
             ensure!(
                 originals.insert(id.to_owned(), drama.clone()).is_none(),
                 "Duplicate title {id}"
             );
-            let episodes = rows(&drama["episodes"])?;
-            let first = drama["published_ids"]
-                .get(0)
+            let episodes = rows(field(drama, "episodes"))?;
+            let first = field(drama, "published_ids")
+                .as_array()
+                .and_then(|ids| ids.first())
                 .and_then(Value::as_str)
-                .or_else(|| episodes.first().and_then(|ep| ep["id"].as_str()))
+                .or_else(|| episodes.first().and_then(|ep| field(ep, "id").as_str()))
                 .filter(|value| poster_key.is_match(value))
                 .context("Missing or invalid poster key")?;
             expected.insert(format!("assets/posters/{category}-{first}.webp"));
             for episode in episodes {
                 for file in std::iter::once(episode)
-                    .chain(episode["encodings"].as_array().into_iter().flatten())
+                    .chain(field(episode, "encodings").as_array().into_iter().flatten())
                 {
                     hashes.insert(text(file, "sha256")?.to_owned());
                 }
             }
         }
     }
-    let synopsis_file = read_json(SYNOPSES)?;
-    ensure!(synopsis_file["version"] == 1, "Invalid synopsis version");
-    let synopses = synopsis_file["synopses"]
+    let synopsis_file = read(SYNOPSES, Json)?;
+    ensure!(
+        unsigned(field(&synopsis_file, "version")) == Some(1),
+        "Invalid synopsis version"
+    );
+    let synopses = field(&synopsis_file, "synopses")
         .as_object()
         .context("Invalid synopsis index")?;
     ensure!(!synopses.is_empty(), "Missing catalog synopses");
-    for (id, value) in synopses {
+    for (id, value) in synopses.iter() {
         ensure!(
             originals.contains_key(id)
                 && value
@@ -219,8 +259,12 @@ fn inventory() -> Result<BTreeSet<String>> {
     }
     check_editions(&originals)?;
     check_guests(&originals)?;
-    let renditions = read_json(RENDITIONS)?;
-    for (source_hash, rendition) in renditions.as_object().context("Invalid rendition index")? {
+    let renditions: Value = read(RENDITIONS, Json)?;
+    for (source_hash, rendition) in renditions
+        .as_object()
+        .context("Invalid rendition index")?
+        .iter()
+    {
         let hash = text(rendition, "sha256")?;
         ensure!(
             hashes.contains(source_hash) && valid_hash(hash),
@@ -347,4 +391,19 @@ pub fn verify(target: &Path) -> Result<()> {
         target.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nextjson::json;
+
+    #[test]
+    fn edition_values_compare_object_keys_independently_of_order() {
+        let original = json!({"tags": [{"label": "Drama", "weight": 1}, "new"]});
+        let reordered = json!({"tags": [{"weight": 1, "label": "Drama"}, "new"]});
+        let changed = json!({"tags": ["new", {"weight": 1, "label": "Drama"}]});
+        assert!(same_value(&original, &reordered));
+        assert!(!same_value(&original, &changed));
+    }
 }

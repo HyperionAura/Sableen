@@ -106,6 +106,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool _recoveryPaused = false;
   bool _openingVideo = false;
   bool background = false, seeking = false;
+  int? _queuedJump;
+  Timer? _jumpTimer;
+  int? _jumpDirection;
   bool choosingNext = false;
   bool advancePending = false;
   bool showControls = true, smallWindow = false, supportsPip = false;
@@ -876,6 +879,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     completed = false;
     advancePending = false;
     dragging = null;
+    _queuedJump = null;
+    _jumpTimer?.cancel();
+    _jumpDirection = null;
     if (series != null) {
       drama = series;
       playedInSession.remove(drama.id);
@@ -946,8 +952,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (directOutput &&
           !_androidEmulator &&
           (outputFailed || !episode.needsHongguoAppStream)) {
-        // VideoController binds its output driver to the lifetime of its
-        // surface. Switch to the general path for other formats or recovery.
         final oldPlayer = player;
         replacedPlayerRate = oldPlayer.state.rate;
         for (final subscription in subscriptions) {
@@ -1016,7 +1020,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         } catch (error) {
           if (!current()) return;
           if (isPlaybackRequestDenied(error)) rethrow;
-          // A CDN may support direct playback but not HEAD or exact ranges.
         }
       }
       final stored = widget.library.latest(drama.id, episode.id);
@@ -1051,8 +1054,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }
       cencSource = cenc;
       if (_usingHongguoPublicVideo) {
-        // The publisher can update the cut served at this URL. Restore only
-        // progress for the cut the decoder actually opened.
         _restorePublicPosition = (duration) {
           final prior =
               stored != null && (stored.durationMs - duration).abs() <= 1000
@@ -1086,8 +1087,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           directOutput &&
           await prepareAndroidSurface(player, cenc, local, current);
       if (!current()) return;
-      // Unknown emulator surfaces need a first frame before a playing seek.
-      // Paused switches have no advancing clock, so start at the requested frame.
       final deferSeek =
           deferInitialSeek ||
           _usingHongguoPublicVideo ||
@@ -1102,8 +1101,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (source.trim().isEmpty) throw const PlaybackSourceUnavailable();
       final http =
           source.startsWith('https://') || source.startsWith('http://');
-      // libmpv can go idle after an HTTP read timeout before emitting any
-      // metadata. Keep the bounded startup watchdog alive in that state.
       awaitingNetworkStart = http && play && !background;
       _openingVideo = true;
       _update();
@@ -1386,6 +1383,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       );
       return true;
     }
+    return _stepWithinSeries(offset);
+  }
+
+  // Keyboard navigation always follows episode order, even during the
+  // recommendation intro when vertical swipes still browse other titles.
+  bool _stepWithinSeries(int offset) {
     if (!_canStepEpisode) return false;
     if (_adjacentEpisode(offset) case final target?) {
       selectionFeedback();
@@ -1404,17 +1407,38 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   void _seekBy(int offsetMs) {
     if (opening ||
         choosingNext ||
-        seeking ||
         closed ||
         background ||
-        completed ||
+        (completed && offsetMs > 0) ||
         failed ||
         dragging != null ||
         player.state.duration <= Duration.zero) {
       return;
     }
+    final from =
+        _queuedJump ??
+        (seeking || _jumpDirection != null
+            ? timeline.value
+            : player.state.position.inMilliseconds);
+    final target = (from + offsetMs).clamp(
+      0,
+      player.state.duration.inMilliseconds,
+    );
+    if (target == from) return;
+    _jumpDirection = offsetMs.sign;
+    _jumpTimer?.cancel();
+    _jumpTimer = Timer(const Duration(milliseconds: 650), () {
+      _jumpDirection = null;
+      _update();
+    });
     _reveal();
-    unawaited(_seek(player.state.position.inMilliseconds + offsetMs));
+    if (seeking) {
+      // Collapse rapid key repeats into one pending decoder seek.
+      _queuedJump = target;
+      _update();
+    } else {
+      unawaited(_seek(target));
+    }
   }
 
   int lastTick = 0;
@@ -1429,14 +1453,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (closed || seeking || opening) return;
     seeking = true;
     stall.suspend();
-    final currentIndex = index;
+    final revision = openRevision;
     target = target.clamp(0, player.state.duration.inMilliseconds);
     timeline.value = target;
     _resetEvidence();
     _update();
     try {
       await player.seek(Duration(milliseconds: target));
-      if (!closed && index == currentIndex) {
+      if (!closed && revision == openRevision) {
         if (target < player.state.duration.inMilliseconds) {
           completed = false;
           advancePending = false;
@@ -1445,18 +1469,29 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _save(userSeek: true);
       }
     } catch (_) {
-      if (!closed && index == currentIndex) {
+      if (!closed && revision == openRevision) {
+        _queuedJump = null;
         timeline.value = previous;
         _recover();
       }
     } finally {
       if (!closed) {
         seeking = false;
+        final queued = _queuedJump;
+        _queuedJump = null;
         _resetEvidence();
         _scheduleControls();
         _cadence();
         _update();
-        if (advancePending) unawaited(_advance());
+        if (queued != null &&
+            revision == openRevision &&
+            !background &&
+            !failed &&
+            queued != target) {
+          unawaited(_seek(queued));
+        } else if (advancePending) {
+          unawaited(_advance());
+        }
       }
     }
   }
@@ -1747,6 +1782,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   @override
   void dispose() {
     closed = true;
+    _jumpTimer?.cancel();
     prefetch.cancel();
     retryTimer?.cancel();
     removePipListener();
@@ -1809,7 +1845,17 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         !waitingForLandscape &&
         !smallWindow &&
         pane.height > pane.width;
-    final portrait = !rotate && pane.height >= pane.width && pane.width < 600;
+    final viewport = rotate ? pane.size.flipped : pane.size;
+    final width = player.state.width ?? 0;
+    final height = player.state.height ?? 0;
+    final aspect = width > 0 && height > 0 ? width / height : 9 / 16;
+    final frameWidth = smallWindow
+        ? viewport.width
+        : playbackStageWidth(viewport, aspect);
+    final portrait =
+        !rotate &&
+        pane.height >= pane.width &&
+        (pane.width < 600 || aspect < 1);
     final playing = retryPending || player.state.playing && !failed;
     final controls = Row(
       children: [
@@ -1909,11 +1955,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       ],
     );
     final seasons = widget.library.seasonsFor(drama);
-    final width = player.state.width ?? 0;
-    final height = player.state.height ?? 0;
     final handset = playbackOnPhone(context);
     final letterboxed = portrait && !fill && width > height && height > 0;
-    final aspect = width > 0 && height > 0 ? width / height : 9 / 16;
     final alignment = letterboxed
         ? portraitWideVideoAlignment
         : Alignment.center;
@@ -1975,24 +2018,36 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             picture: Stack(
               fit: StackFit.expand,
               children: [
-                ClipRect(
-                  child: FittedBox(
-                    fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
-                    alignment: smallWindow ? Alignment.center : alignment,
-                    clipBehavior: Clip.hardEdge,
-                    child: SizedBox(
-                      width: width > 0 && height > 0 ? width.toDouble() : 360,
-                      height: width > 0 && height > 0 ? height.toDouble() : 640,
-                      child: videoSurface,
+                Center(
+                  child: SizedBox(
+                    width: frameWidth,
+                    height: viewport.height,
+                    child: FittedBox(
+                      fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
+                      alignment: smallWindow ? Alignment.center : alignment,
+                      clipBehavior: Clip.hardEdge,
+                      child: SizedBox(
+                        width: width > 0 && height > 0 ? width.toDouble() : 360,
+                        height: width > 0 && height > 0
+                            ? height.toDouble()
+                            : 640,
+                        child: videoSurface,
+                      ),
                     ),
                   ),
                 ),
                 if (!smallWindow)
-                  PlaybackWait(
-                    key: ValueKey(openRevision),
-                    label: waiting,
-                    poster: loadingPoster,
-                    showPosterImmediately: _showOpeningPoster,
+                  Center(
+                    child: SizedBox(
+                      width: frameWidth,
+                      height: viewport.height,
+                      child: PlaybackWait(
+                        key: ValueKey(openRevision),
+                        label: waiting,
+                        poster: loadingPoster,
+                        showPosterImmediately: _showOpeningPoster,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -2045,39 +2100,68 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     excludeFromSemantics: true,
                     onTap: _toggleControls,
                   ),
-                  Center(
-                    child: FractionallySizedBox(
-                      widthFactor: .45,
-                      heightFactor: .45,
-                      child: GestureDetector(
-                        key: const ValueKey('center-playback'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _togglePlaying,
-                        onDoubleTap: _toggleFullscreen,
-                        child: Semantics(
-                          button: true,
-                          customSemanticsActions: {
-                            CustomSemanticsAction(
-                              label: showControls
-                                  ? context.tr(
-                                      '隐藏播放控件',
-                                      '隱藏播放控制項',
-                                      'Hide playback controls',
-                                    )
-                                  : context.tr(
-                                      '显示播放控件',
-                                      '顯示播放控制項',
-                                      'Show playback controls',
-                                    ),
-                            ): _toggleControls,
-                          },
-                          label: playing
-                              ? context.tr('暂停', '暫停', 'Pause')
-                              : context.tr('播放', '播放', 'Play'),
-                        ),
+                  PlaybackTapZones(
+                    pictureWidth: frameWidth,
+                    onSeek: _seekBy,
+                    child: GestureDetector(
+                      key: const ValueKey('center-playback'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _togglePlaying,
+                      onDoubleTap: _toggleFullscreen,
+                      child: Semantics(
+                        button: true,
+                        customSemanticsActions: {
+                          CustomSemanticsAction(
+                            label: context.tr(
+                              '快退 5 秒',
+                              '快退 5 秒',
+                              'Back 5 seconds',
+                            ),
+                          ): () =>
+                              _seekBy(-playbackStepMs),
+                          CustomSemanticsAction(
+                            label: context.tr(
+                              '快进 5 秒',
+                              '快進 5 秒',
+                              'Forward 5 seconds',
+                            ),
+                          ): () =>
+                              _seekBy(playbackStepMs),
+                          CustomSemanticsAction(
+                            label: showControls
+                                ? context.tr(
+                                    '隐藏播放控件',
+                                    '隱藏播放控制項',
+                                    'Hide playback controls',
+                                  )
+                                : context.tr(
+                                    '显示播放控件',
+                                    '顯示播放控制項',
+                                    'Show playback controls',
+                                  ),
+                          ): _toggleControls,
+                        },
+                        label: playing
+                            ? context.tr('暂停', '暫停', 'Pause')
+                            : context.tr('播放', '播放', 'Play'),
                       ),
                     ),
                   ),
+                  if (_jumpDirection case final direction?)
+                    IgnorePointer(
+                      child: Align(
+                        alignment: Alignment(direction * .64, -.25),
+                        child: PlaybackBadge(
+                          leading: Icon(
+                            direction < 0
+                                ? Icons.fast_rewind_rounded
+                                : Icons.fast_forward_rounded,
+                          ),
+                          label:
+                              '${direction < 0 ? '−' : '+'}${playbackStepMs ~/ 1000} s',
+                        ),
+                      ),
+                    ),
                   if (failed && !retryPending && !_recoveryPaused)
                     PlaybackFailure(
                       key: ValueKey(openRevision),
@@ -2089,6 +2173,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       retry: opening ? null : _togglePlaying,
                     ),
                   PlaybackChrome(
+                    pictureWidth: frameWidth,
                     visible: showControls,
                     portrait: portrait,
                     videoAspectRatio: letterboxed ? aspect : null,
@@ -2391,7 +2476,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     return PlaybackShortcuts(
       enabled: !smallWindow,
       onToggle: _togglePlaying,
-      onEpisode: _stepEpisode,
+      onEpisode: _stepWithinSeries,
       onSeek: _seekBy,
       onFullscreen: _toggleFullscreen,
       onControls: _toggleControls,
@@ -2438,8 +2523,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }
       PlaybackSource? replacement;
       if (choice.file == null) {
-        // Keep the current decoder running during lookup. Only hand ownership
-        // to _open after the new stream is ready and still wanted.
         replacement = await widget.openCenc(
           episode,
           null,

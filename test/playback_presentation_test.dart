@@ -6,10 +6,76 @@ import 'package:sableen/design.dart';
 import 'package:sableen/episode_swipe.dart';
 import 'package:sableen/playback_chrome.dart';
 import 'package:sableen/playback_feedback.dart';
+import 'package:sableen/playback_shortcuts.dart';
 import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_sheet.dart';
 
 void main() {
+  test(
+    'Portrait dramas fit a 9:16 stage without stretching wide originals',
+    () {
+      expect(playbackStageWidth(const Size(1920, 1080), 9 / 16), 607.5);
+      expect(playbackStageWidth(const Size(900, 1280), 9 / 16), 720);
+      expect(playbackStageWidth(const Size(360, 800), 9 / 16), 360);
+      expect(playbackStageWidth(const Size(1200, 800), 3 / 4), 600);
+      expect(playbackStageWidth(const Size(1200, 800), 16 / 9), 1200);
+    },
+  );
+
+  for (final screen in const [
+    Size(360, 820),
+    Size(900, 1280),
+    Size(1600, 900),
+  ]) {
+    testWidgets('Tap edges, pause and vertical swipes coexist on $screen', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(screen);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final seeks = <int>[];
+      final steps = <int>[];
+      var toggles = 0;
+      final width = playbackStageWidth(screen, 9 / 16);
+      const frame = ValueKey('portrait-frame');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EpisodeSwipe(
+            enabled: true,
+            preview: (_) => (series: 'a', episode: '2', label: 'Next'),
+            onStep: (offset) {
+              steps.add(offset);
+              return true;
+            },
+            picture: Center(
+              child: SizedBox(
+                width: width,
+                child: const AspectRatio(key: frame, aspectRatio: 9 / 16),
+              ),
+            ),
+            overlay: PlaybackTapZones(
+              pictureWidth: width,
+              onSeek: seeks.add,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => toggles++,
+              ),
+            ),
+          ),
+        ),
+      );
+      final center = tester.getCenter(find.byKey(frame));
+      final edge = Offset(width * .38, 0);
+      await tester.tapAt(center - edge);
+      await tester.tapAt(center);
+      await tester.tapAt(center + edge);
+      await tester.dragFrom(center + edge, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(seeks, [-5000, 5000]);
+      expect(toggles, 1);
+      expect(steps, [1]);
+    });
+  }
+
   testWidgets(
     'terminal failures offer actions without a countdown at large text sizes',
     (tester) async {
@@ -414,6 +480,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       var activations = 0;
+      final pictureWidth = playbackStageWidth(size, 9 / 16);
       await tester.pumpWidget(
         MaterialApp(
           theme: theaterTheme(Brightness.dark, null, Palette.monet),
@@ -426,6 +493,7 @@ void main() {
             body: PlaybackChrome(
               visible: true,
               portrait: size.height > size.width,
+              pictureWidth: pictureWidth,
               quickSetting: TextButton.icon(
                 onPressed: () {},
                 icon: const Icon(Icons.tune_rounded),
@@ -469,6 +537,11 @@ void main() {
       await tester.tap(find.byTooltip('选集'));
       expect(activations, 3);
       expect(find.byType(Slider).hitTestable(), findsOneWidget);
+      final transport = tester.getRect(find.byType(Slider));
+      expect(transport.center.dx, closeTo(size.width / 2, .01));
+      if (size.width > 1000) {
+        expect(transport.width, lessThanOrEqualTo(pictureWidth + 144));
+      }
       expect(tester.takeException(), isNull);
     });
   }
